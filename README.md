@@ -83,11 +83,17 @@ Start here. The documents are the project at this stage.
 
 ## Three decisions worth skipping to
 
-**[ADR-0006](docs/adr/0006-audio-delivery.md) — two-second HLS segments.** The
-industry default is 6–10 seconds. But seek granularity is bounded by segment
-duration, and synchronized room playback needs sub-250ms accuracy — so a
-conventional ladder would make the entire thesis feature impossible. A week-3
-media decision constrained by a week-6 product requirement.
+**[ADR-0006](docs/adr/0006-audio-delivery.md) → [ADR-0016](docs/adr/0016-segment-length-remeasured.md)
+— two-second HLS segments, and why that reasoning was wrong.** The original
+argument was that seek granularity is bounded by segment duration, so a
+conventional 6–10 second ladder would make synchronized rooms impossible. It
+was reasoned, written down, linked to a product requirement, load-bearing for
+three other documents — and false. Measured in a real browser, a seek 2.226 s
+into a six-second segment landed within 73 ms of the target
+([`spikes/hls-sync/`](spikes/hls-sync/README.md)). Segment duration bounds how
+much data must be fetched before audio resumes, not where inside a segment the
+player may land; for audio there is no keyframe constraint at all. The decision
+is reopened, and the lesson is in ADR-0016's last section.
 
 **[ADR-0007](docs/adr/0007-transactional-outbox.md) — the transactional
 outbox.** Commit to Postgres, then publish to Kafka as a second step, crash in

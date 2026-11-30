@@ -12,7 +12,7 @@ Format: Context → Options → Decision → Consequences.
 | [0003](0003-catalog-source.md) | Creative Commons seed catalog plus user uploads | Accepted |
 | [0004](0004-infrastructure.md) | Docker Compose for development, k3s for production | Accepted |
 | [0005](0005-service-decomposition.md) | Five services, shared Postgres with schema-per-service | Accepted |
-| [0006](0006-audio-delivery.md) | HLS with AAC, three renditions, two-second segments | Accepted |
+| [0006](0006-audio-delivery.md) | HLS with AAC, three renditions, two-second segments | Rationale falsified by measurement; segment length reopened in 0016 |
 | [0007](0007-transactional-outbox.md) | Transactional outbox for all event publishing | Accepted |
 | [0008](0008-design-direction.md) | Direction C ("Signal") as the design system, light and dark | Superseded: palette by 0010, visual language by 0012 |
 | [0009](0009-timurid-palette.md) | Timurid turquoise as the brand colour | Superseded by 0010 |
@@ -22,3 +22,4 @@ Format: Context → Options → Decision → Consequences.
 | [0013](0013-direction-a-night-palette.md) | Direction A's night palette, cyan accent | Superseded by 0014 |
 | [0014](0014-violet-tinted-grounds.md) | Violet accent on accent-tinted grounds | Accepted; grounds superseded by 0015 |
 | [0015](0015-violet-grounds.md) | Violet grounds, and no white in the system | Accepted |
+| [0016](0016-segment-length-remeasured.md) | Segment length re-decided after measurement — recommends four seconds | **Proposed — your choice** |

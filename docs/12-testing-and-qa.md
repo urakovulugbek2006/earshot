@@ -223,9 +223,30 @@ are wrong, and every later drawing built on them is wrong too. Paper cannot
 answer it: the answer depends on how a real browser's media element behaves at
 a segment boundary.
 
-Measuring it needs one audio file, ffmpeg, a static file server and two browser
-contexts — all of which exist in this container today. It is roughly a day, and
-it either confirms ADR-0006 or supersedes it **while superseding it is still
-cheap**.
+**Run on 2026-11-30. The bet lost.** Seek granularity is not bounded by segment
+duration: a seek 2.226 s into a six-second segment landed within 73 ms of the
+target. Start spread and inter-player drift were identical between a 2 s and a
+6 s ladder. See [`spikes/hls-sync/`](../spikes/hls-sync/README.md) and
+[ADR-0016](adr/0016-segment-length-remeasured.md).
 
-That is the one piece of running software that should not wait.
+Three things about *how* it went are worth more than the result:
+
+1. **The first pass produced a confident, meaningless number.** It seeked, read
+   `currentTime` back, and reported 0.0 ms error on every target in both
+   ladders. The HTML5 setter moves the official playback position immediately,
+   so it was reading its own assignment. A result too clean to be true usually
+   is — and a measurement you cannot explain the *mechanism* of is not a
+   measurement.
+2. **One run of the 2 s vs 6 s comparison showed a real-looking difference**
+   (0.2 ms against 16.7 ms of start spread). Three runs showed the same value
+   appearing in both ladders: it was one noisy sample, quantized by the 60 Hz
+   sampler. Two extra minutes bought the difference between a finding and a
+   fiction.
+3. **A four-second window suggested the media clock ran 0.12% fast** — 74 ms
+   per minute, which would have eaten the entire sync budget on its own. A
+   ninety-second least-squares fit put it at 0 ppm with a worst residual under
+   1 ms. *A rate error cannot be measured in a window shorter than the error.*
+
+And the honest limit, which is now the week-6 task: two browser contexts on one
+machine share one audio clock, so **inter-machine skew — the drift the whole
+correction loop exists for — was not measurable at all.**

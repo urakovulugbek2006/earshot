@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HLS sync harness</title>
+<audio id="a"></audio>
+<pre id="log"></pre>
+<script src="hls.min.js"></script>
+<script>
+const a = document.getElementById('a');
+let hls = null, samples = [], timer = null;
+
+/* Wall clock shared by every browser context on this machine. performance.now()
+   cannot be compared across contexts -- each has its own time origin -- so the
+   sub-millisecond wall clock is timeOrigin + now(). */
+const wall = () => performance.timeOrigin + performance.now();
+
+window.H = {
+  load(url) {
+    return new Promise((resolve, reject) => {
+      hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+      let levels = 0;
+      hls.on(Hls.Events.MANIFEST_PARSED, (_e, d) => { levels = d.levels.length; });
+      hls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) reject(new Error(d.details)); });
+      hls.once(Hls.Events.FRAG_BUFFERED, () => resolve({ levels, duration: a.duration }));
+      hls.loadSource(url);
+      hls.attachMedia(a);
+    });
+  },
+
+  /* Start playing as close to a shared wall-clock instant as the platform
+     allows, and report when audio actually began -- not when play() returned. */
+  async startAt(wallMs) {
+    const gap = wallMs - wall();
+    if (gap > 25) await new Promise((r) => setTimeout(r, gap - 20));
+    while (wall() < wallMs) { /* spin the last 20 ms for precision */ }
+    const calledAt = wall();
+    await a.play();
+    const t0 = a.currentTime;
+    let firstAdvance = null;
+    await new Promise((resolve) => {
+      const tick = () => {
+        if (a.currentTime > t0) { firstAdvance = wall(); return resolve(); }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    return { requested: wallMs, calledAt, firstAdvance, lateBy: firstAdvance - wallMs };
+  },
+
+  startSampling(hz = 20) {
+    samples = [];
+    timer = setInterval(() => samples.push([wall(), a.currentTime]), 1000 / hz);
+  },
+  stopSampling() { clearInterval(timer); timer = null; return samples; },
+
+  /* Sample every animation frame for a fixed window -- this is what reveals a
+     stall, which a 20 Hz sampler would step straight over. */
+  sampleFrames(ms) {
+    return new Promise((resolve) => {
+      const out = [];
+      const end = wall() + ms;
+      const tick = () => {
+        out.push([wall(), a.currentTime]);
+        if (wall() < end) requestAnimationFrame(tick); else resolve(out);
+      };
+      requestAnimationFrame(tick);
+    });
+  },
+
+  async seek(target) {
+    const asked = wall();
+    a.currentTime = target;
+    await new Promise((r) => a.addEventListener('seeked', r, { once: true }));
+    const seekedAt = wall();
+    const landed = a.currentTime;
+    /* 'seeked' fires when the element has a position; it does not promise the
+       data is there. Wait for currentTime to actually advance, which is the
+       moment a listener would hear sound again. */
+    let resumedAt = null;
+    if (!a.paused) {
+      const t0 = a.currentTime;
+      await new Promise((resolve) => {
+        const tick = () => {
+          if (a.currentTime > t0 + 0.001) { resumedAt = wall(); return resolve(); }
+          if (wall() - seekedAt > 8000) return resolve();
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    }
+    return {
+      target, landed,
+      errorMs: (landed - target) * 1000,
+      seekedMs: seekedAt - asked,
+      resumeMs: resumedAt ? resumedAt - asked : null,
+    };
+  },
+
+
+  /* Ground truth. Reading currentTime back after a seek proves nothing: the
+     HTML5 setter sets the "official playback position" immediately, so you are
+     reading your own assignment. The source has a 30 ms 4 kHz click at every
+     whole second, so routing the element through an AnalyserNode and detecting
+     those clicks measures where the audio *actually is*. */
+  async detectClicks(ms, threshold = 0.3) {
+    if (!window.__ac) {
+      window.__ac = new AudioContext();
+      const src = window.__ac.createMediaElementSource(a);
+      window.__an = window.__ac.createAnalyser();
+      window.__an.fftSize = 2048;
+      src.connect(window.__an);
+      window.__an.connect(window.__ac.destination);
+    }
+    await window.__ac.resume();
+    const buf = new Float32Array(window.__an.fftSize);
+    const hits = [];
+    const end = wall() + ms;
+    let armed = true, lastHit = -1e9;
+    return new Promise((resolve) => {
+      const tick = () => {
+        window.__an.getFloatTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > peak) peak = v; }
+        const w = wall();
+        if (peak > threshold && armed && w - lastHit > 200) {
+          hits.push([w, a.currentTime, peak]); lastHit = w; armed = false;
+        } else if (peak < threshold * 0.6) armed = true;
+        if (w < end) requestAnimationFrame(tick);
+        else resolve({ hits, acState: window.__ac.state, sampleRate: window.__ac.sampleRate,
+                       baseLatency: window.__ac.baseLatency, outputLatency: window.__ac.outputLatency });
+      };
+      requestAnimationFrame(tick);
+    });
+  },
+
+  setRate(r) { a.playbackRate = r; return { rate: a.playbackRate, at: wall(), ct: a.currentTime }; },
+  now() { return { wall: wall(), ct: a.currentTime, rate: a.playbackRate, paused: a.paused }; },
+  pause() { a.pause(); },
+  destroy() { if (hls) hls.destroy(); },
+};
+</script>

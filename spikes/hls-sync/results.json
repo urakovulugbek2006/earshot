@@ -1,0 +1,162 @@
+{
+  "seg2s": {
+    "seek": [
+      {
+        "target": 10.37,
+        "landed": 10.37,
+        "errorMs": 0,
+        "seekedMs": 1.699951171875,
+        "resumeMs": 13.89990234375
+      },
+      {
+        "target": 23.91,
+        "landed": 23.91,
+        "errorMs": 0,
+        "seekedMs": 0.900146484375,
+        "resumeMs": 14.7001953125
+      },
+      {
+        "target": 45.13,
+        "landed": 45.13,
+        "errorMs": 0,
+        "seekedMs": 1,
+        "resumeMs": 31.800048828125
+      },
+      {
+        "target": 61.77,
+        "landed": 61.77,
+        "errorMs": 0,
+        "seekedMs": 0.89990234375,
+        "resumeMs": 15.2998046875
+      },
+      {
+        "target": 88.44,
+        "landed": 88.44,
+        "errorMs": 0,
+        "seekedMs": 2.10009765625,
+        "resumeMs": 13.10009765625
+      },
+      {
+        "target": 10.034999999999998,
+        "landed": 10.034999,
+        "errorMs": -0.0009999999992515995,
+        "seekedMs": 0.699951171875,
+        "resumeMs": 14.5
+      },
+      {
+        "target": 14.025,
+        "landed": 14.025,
+        "errorMs": 0,
+        "seekedMs": 0.5,
+        "resumeMs": 31.5
+      }
+    ],
+    "seekMaxErr": 0.0009999999992515995,
+    "start": {
+      "aLate": 18.60009765625,
+      "bLate": 18.7998046875,
+      "spread": 0.19970703125
+    },
+    "drift": {
+      "n": 899,
+      "max": 2.675430945740409,
+      "p95": 1.9387272842461556,
+      "mean": 1.8033707660066218
+    },
+    "rates": [
+      {
+        "asked": 1.02,
+        "observed": null
+      },
+      {
+        "asked": 0.98,
+        "observed": null
+      },
+      {
+        "asked": 1,
+        "observed": null
+      }
+    ],
+    "stalls": []
+  },
+  "seg6s": {
+    "seek": [
+      {
+        "target": 10.37,
+        "landed": 10.37,
+        "errorMs": 0,
+        "seekedMs": 1.400146484375,
+        "resumeMs": 15.10009765625
+      },
+      {
+        "target": 23.91,
+        "landed": 23.91,
+        "errorMs": 0,
+        "seekedMs": 0.60009765625,
+        "resumeMs": 15.60009765625
+      },
+      {
+        "target": 45.13,
+        "landed": 45.13,
+        "errorMs": 0,
+        "seekedMs": 0.800048828125,
+        "resumeMs": 32.39990234375
+      },
+      {
+        "target": 61.77,
+        "landed": 61.77,
+        "errorMs": 0,
+        "seekedMs": 0.60009765625,
+        "resumeMs": 15.60009765625
+      },
+      {
+        "target": 88.44,
+        "landed": 88.44,
+        "errorMs": 0,
+        "seekedMs": 1,
+        "resumeMs": 15.199951171875
+      },
+      {
+        "target": 30.01,
+        "landed": 30.01,
+        "errorMs": 0,
+        "seekedMs": 0.39990234375,
+        "resumeMs": 32.10009765625
+      },
+      {
+        "target": 41.99,
+        "landed": 41.99,
+        "errorMs": 0,
+        "seekedMs": 0.39990234375,
+        "resumeMs": 15.300048828125
+      }
+    ],
+    "seekMaxErr": 0,
+    "start": {
+      "aLate": 34.7998046875,
+      "bLate": 18.099853515625,
+      "spread": 16.699951171875
+    },
+    "drift": {
+      "n": 900,
+      "max": 17.723851518560707,
+      "p95": 14.597999999999445,
+      "mean": 14.449629878956515
+    },
+    "rates": [
+      {
+        "asked": 1.02,
+        "observed": null
+      },
+      {
+        "asked": 0.98,
+        "observed": null
+      },
+      {
+        "asked": 1,
+        "observed": null
+      }
+    ],
+    "stalls": []
+  }
+}
