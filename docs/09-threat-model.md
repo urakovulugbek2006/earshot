@@ -110,7 +110,7 @@ reads" stops being a rule people remember and becomes an error message.
 
 ## Part 4 — decisions you need to make
 
-### S1 — how media URLs are protected  *(blocks week 3)*
+### S1 — how media URLs are protected  *(decided: option A — [ADR-0017](adr/0017-signed-playlists.md))*
 
 | Option | How it works | Cost |
 |---|---|---|
@@ -118,9 +118,11 @@ reads" stops being a rule people remember and becomes an error message.
 | B. Signed cookie | Cookie scoped to the media path; CDN validates it | Needs media served from the same site; fiddly across subdomains |
 | C. No protection | Obscure URLs only | Free, and wrong — a shared link is permanent |
 
-**Recommendation: A.** A playlist is ~30 lines of text we generate anyway, so
-signing the segments while we write it costs nothing. Expiry of ~6 hours: long
-enough to finish an album, short enough that a pasted link dies.
+**Chosen: A**, six-hour expiry — [ADR-0017](adr/0017-signed-playlists.md). A
+playlist is ~30 lines of text we generate anyway, so signing the segments while
+we write it costs nothing. The deciding factor against B was that a cookie ties
+media to the app's own domain, and the capacity plan expects media to move to a
+CDN domain later.
 
 ### S2 — service-to-service authentication  *(blocks week 7)*
 
