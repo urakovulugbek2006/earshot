@@ -55,6 +55,30 @@ discipline doesn't have a week and a deliverable, it doesn't get learned.
 | 7 | Security, QA, performance engineering | Load testing, accessibility |
 | 8 | Networking, ops, SRE | Backup/restore, incident response |
 
+### Revision — security, networking and QA *design* moved to week 0
+
+The table above puts security at week 7 and networking at week 8. That was
+wrong, and the correction is worth recording rather than quietly editing.
+
+A threat model written in week 7 finds the holes you built in during week 2,
+when closing them means rewriting working code. A transport decision made in
+week 8 is made *after* week 6 has already shipped a transport. The disciplines
+stay in weeks 7 and 8 — that is where the *implementation* and the measurement
+belong. But the **design** of all three is now front-loaded:
+
+| Document | Decides | Which week it unblocks |
+|---|---|---|
+| [`09-threat-model.md`](09-threat-model.md) | media URL signing, rate-limit placement, service-to-service auth | 3, 7 |
+| [`11-networking.md`](11-networking.md) | room transport (WebSocket), production vs dev manifests, CDN trigger | 3, 6, 8 |
+| [`12-testing-and-qa.md`](12-testing-and-qa.md) | test type per layer, how synchronization gets tested at all | every week |
+
+Each already changed a decision, which is the only proof that front-loading was
+right rather than tidy: the threat model moved schema isolation from *a rule
+people remember* to *one Postgres role per service*; the networking document
+chose WebSocket over SSE on a reason specific to clock sync rather than on
+habit; and the QA document identified the one measurement that cannot wait —
+see its Part 7.
+
 ---
 
 ## 4. Week-by-week plan

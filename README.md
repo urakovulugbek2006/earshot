@@ -74,8 +74,11 @@ Start here. The documents are the project at this stage.
 | [Patterns & algorithms](docs/05-patterns-and-algorithms.md) | Patterns and data structures mapped per week, plus what we deliberately avoid |
 | [How to draw system design](docs/06-how-to-draw-system-design.md) | The method, written while learning it |
 | [Layers & DDD](docs/07-layers-and-ddd.md) | Controller / application / domain / infrastructure, and where we deliberately don't use DDD |
+| [Threat model](docs/09-threat-model.md) | STRIDE over the trust boundaries of the C4 drawing, ranked assets, the controls already in place |
+| [Networking](docs/11-networking.md) | Public surface, room transport, media delivery arithmetic, timeouts and retries |
+| [Testing & QA](docs/12-testing-and-qa.md) | The double taxonomy, which test per layer, how to test synchronization, flakiness policy |
 | [Local setup](docs/10-local-setup.md) | Prerequisites, the data layer, the token build, and the Docker Hub trap |
-| [ADRs](docs/adr/) | Eight decisions, each with the rejected options and why |
+| [ADRs](docs/adr/) | Fifteen decisions, each with the rejected options and why, several already superseded |
 | [Design system](design/) | Token source of truth, light and dark |
 
 ## Three decisions worth skipping to
@@ -93,11 +96,14 @@ anywhere. The outbox makes the two atomic. The operational consequence is the
 interesting part: if the relay dies, the system keeps accepting writes and
 *looks completely healthy* while every projection goes stale.
 
-**[ADR-0008](docs/adr/0008-design-direction.md) — light as the primary theme.**
-Music apps are dark by convention. Earshot is light, because the subject of the
-design is the *people in the room*, not the album art. Dark is a first-class
-theme, not a retrofit — and it is not an inversion: `border-strong` flips to a
-*light* value so the 2px edge language stays visible.
+**[ADR-0015](docs/adr/0015-violet-grounds.md) — there is no white.** Both
+themes are violet grounds; the light theme is `#E6DEF7`, not a tint of white.
+It took five palettes to get here, and the lesson was not about colour: *a tint
+you have to measure is a tint nobody sees.* The first attempt had an RGB spread
+of 7 — real in the token file, invisible on the screen. The structural lesson
+came one ADR earlier, at [ADR-0012](docs/adr/0012-instrument-visual-language.md):
+the app looked like Spotify, I changed the palette twice, and the cause was the
+information architecture the whole time.
 
 ---
 
