@@ -24,3 +24,4 @@ Format: Context → Options → Decision → Consequences.
 | [0015](0015-violet-grounds.md) | Violet grounds, and no white in the system | Accepted |
 | [0016](0016-segment-length-remeasured.md) | Segment length re-decided after measurement — four seconds | Accepted |
 | [0017](0017-signed-playlists.md) | Signed playlists with pre-signed segments, six-hour expiry | Accepted |
+| [0018](0018-social-owns-the-library.md) | `social-svc` owns the library: playlists, likes, follows | Accepted |

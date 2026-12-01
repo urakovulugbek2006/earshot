@@ -4,8 +4,9 @@ Layer one of three ([`13-data-modelling.md`](13-data-modelling.md)). No types,
 no tables — just what exists and how it is connected, in language a listener
 can check.
 
-**Status: awaiting review.** Part 4 holds six questions; three of them cannot
-be answered from a database book, only from knowing how people listen.
+**Status: reviewed and settled, 2026-12-01.** All six questions in Part 4 are
+answered. Q3 changed the architecture as well as the model —
+[ADR-0018](adr/0018-social-owns-the-library.md).
 
 ---
 
@@ -133,27 +134,26 @@ thing to make the repository layer do once rather than every caller.
 
 ## Part 4 — six questions
 
-**Q1–Q3 need judgement about music and listening. Q4–Q6 are mine to settle
-unless you disagree.**
+All six are answered. Q1–Q3 were Ulugbek's calls; Q4–Q6 stood as recommended.
 
-### Q1 — can one track have several artists?
+### Q1 — can one track have several artists? → **yes**
 
-Recommending **yes**, via `TrackArtist` with a role (primary / featured). It
+Decided **yes**, via `TrackArtist` with a role (primary / featured). It
 costs one table now; the alternative costs a backfill and every query
 rewritten later, on a running service.
 
-### Q2 — can a track exist without an album?
+### Q2 — can a track exist without an album? → **no, a single is an album of one**
 
 A single. Two shapes: `album_id` is nullable, or a single is modelled as an
 album containing one track.
 
-Recommending **an album of one track**, so every track has exactly one parent
+Decided: **an album of one track**, so every track has exactly one parent
 and no screen has a special case. The cost is a slightly odd-looking row for
 every single.
 
-### Q3 — who owns playlists, likes and follows?
+### Q3 — who owns playlists, likes and follows? → **`social-svc`**
 
-**This is a gap in the architecture, not just the model.** The scope lists
+**This was a gap in the architecture, not just the model.** The scope lists
 like/unlike, follow artists, playlist CRUD and recently-played as Must-have.
 `02-architecture-c4.md` assigns no service any of them, and ADR-0005 says five
 services and no more.
@@ -164,30 +164,31 @@ services and no more.
 | **`social-svc`** ⭐ | Mixes a real-time WebSocket service with ordinary CRUD |
 | A sixth service | Breaks ADR-0005's hard limit |
 
-Recommending **`social-svc`**: likes, follows and playlists are all "a user's
+Decided: **`social-svc`** — [ADR-0018](adr/0018-social-owns-the-library.md).
+Likes, follows and playlists are all "a user's
 relationship to content", the same shape as following and room membership.
 The mixing concern is real, so the exit is stated now — these tables share no
 foreign keys with the room tables, so if the room hot path ever suffers,
 moving them out is a deployment change, not a data migration.
 
-### Q4 — is "recently played" a table, or a query against ClickHouse?
+### Q4 — is "recently played" a table, or a query against ClickHouse? → **a table**
 
-Recommending **its own small capped table in `playback`**. ClickHouse is a
+Decided: **its own small capped table in `playback`**. ClickHouse is a
 projection fed through Kafka, so it is seconds behind — and "recently played"
 must show the track you just finished, immediately.
 
-### Q5 — does a user have their own queue, separate from a room's?
+### Q5 — does a user have their own queue, separate from a room's? → **yes**
 
 Yes: you listen alone and you listen in rooms. So `Queue` has an owner that is
 either a user or a room, which is a polymorphic reference and a mild smell.
 
-Recommending **two columns, `user_id` and `room_id`, with a check constraint
+Decided: **two columns, `user_id` and `room_id`, with a check constraint
 that exactly one is set.** Uglier to read than a generic `owner_id`, and the
 database enforces it.
 
-### Q6 — does a room remember who was in it?
+### Q6 — does a room remember who was in it? → **no**
 
-Recommending **no membership table.** Access is by invite code, presence is
+Decided: **no membership table.** Access is by invite code, presence is
 Redis, and chat messages carry their author — so the one thing that must
 outlive the session already does.
 
@@ -195,7 +196,7 @@ outlive the session already does.
 
 ## Part 5 — what happens after review
 
-1. You answer Q1–Q3. (Q4–Q6 proceed as recommended unless you say otherwise.)
+1. ~~You answer Q1–Q3.~~ Done, 2026-12-01.
 2. Logical model: fields, types, nullability, keys — one section per schema.
 3. Migrations per service, in the runner that already exists and is tested.
 4. OpenAPI contracts, which are a projection of this model rather than a

@@ -123,7 +123,7 @@ graph TB
 | `identity-svc` | Users, credentials, sessions, tokens | Profiles-as-content, social graph | TS — Nest's auth ecosystem is excellent |
 | `catalog-svc` | Tracks, artists, albums, tags, search projection | Playback state, play counts | Go — read-heavy, high QPS |
 | `playback-svc` | Queue, now-playing, signed media URLs | Catalog metadata, room state | Go — latency-sensitive, lots of Redis I/O |
-| `social-svc` | Rooms, playback clock, presence, chat | Track metadata, user credentials | Go — tens of thousands of idle WS connections, goroutines are the right model |
+| `social-svc` | Rooms, playback clock, presence, chat, **and the library: playlists, likes, follows** ([ADR-0018](adr/0018-social-owns-the-library.md)) | Track metadata, user credentials | Go — tens of thousands of idle WS connections, goroutines are the right model |
 | `media-worker` | Transcoding, derived media artifacts | Serving media | Go — ffmpeg orchestration + easy concurrency |
 | `analytics-svc` | Event ingestion, aggregates | Any write path the user sees | Go — simple consumer |
 
