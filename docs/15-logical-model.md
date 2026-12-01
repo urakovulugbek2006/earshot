@@ -1,0 +1,312 @@
+# Logical model
+
+Layer two of three ([`13-data-modelling.md`](13-data-modelling.md)). The
+entities from [`14-conceptual-model.md`](14-conceptual-model.md), now with
+fields, types, what may be empty, and what the database refuses.
+
+Still no `CREATE TABLE` — that is layer three, one migration per service.
+
+---
+
+## Part 1 — conventions that apply everywhere
+
+Decided once here so that no table has to argue about them again.
+
+| Convention | Why |
+|---|---|
+| **`uuid` primary keys**, `gen_random_uuid()` | Five services mint ids independently, so a counter would collide. A sequential id also leaks how many rows you have, which is business information in a URL |
+| **`timestamptz`, never `timestamp`** | `timestamp` has no time zone, so it means a different instant depending on who reads it. There is no case in this system where that is wanted |
+| **No hard deletes of content** | A playlist in `social` can point at a track in `catalog`, and the database cannot enforce that across schemas (Part 3). `withdrawn_at` instead, so a dangling reference is impossible by construction |
+| **`sort_key text`, not `position int`** | Moving one item writes one row. See fractional indexing in [`05`](05-patterns-and-algorithms.md) |
+| **An `outbox_events` table per schema** | [ADR-0007](adr/0007-transactional-outbox.md). Same shape everywhere |
+| **Checks live in the database** | A rule enforced only in code is enforced only on the paths that remembered it |
+
+The outbox, identical in every schema:
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `aggregate_type` | text | no | `track`, `room`, `playlist` |
+| `aggregate_id` | uuid | no | |
+| `event_type` | text | no | `TrackPublished`, `TrackWithdrawn` |
+| `payload` | jsonb | no | |
+| `occurred_at` | timestamptz | no | |
+| `published_at` | timestamptz | **yes** | null = not yet relayed to Kafka |
+
+Index: `(occurred_at) where published_at is null` — a partial index, so the
+relay's "what is unsent" query never scans the history.
+
+---
+
+## Part 2 — the schemas
+
+### `identity` — already built and migrated
+
+`users`, `sessions`, `refresh_tokens` exist in
+`services/identity/migrations/0001_identity.sql`, with a functional unique
+index on `lower(email)`, revocation on the session rather than the token, and
+a partial index on live sessions. Two tables are still missing from scope:
+
+**`oauth_identities`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `user_id` | uuid | no | → `identity.users` |
+| `provider` | text | no | check: `google` only, for now |
+| `provider_user_id` | text | no | |
+| `created_at` | timestamptz | no | |
+
+Unique `(provider, provider_user_id)`. **Not** unique on `user_id` — one
+account may later link several providers.
+
+**`action_tokens`** — email verification and password reset in one table
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `user_id` | uuid | no | → `identity.users` |
+| `purpose` | text | no | check: `verify_email`, `reset_password` |
+| `token_hash` | text | no | unique. The value is never stored — same reasoning as refresh tokens |
+| `expires_at` | timestamptz | no | 24 h for verification, 1 h for reset |
+| `used_at` | timestamptz | yes | single use |
+
+### `catalog`
+
+**`artists`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `name` | text | no | check length 1–200 |
+| `bio` | text | yes | |
+| `image_key` | text | yes | object-storage key, not a URL — the URL is signed at read time ([ADR-0017](adr/0017-signed-playlists.md)) |
+| `source` | text | no | check: `jamendo`, `upload` |
+| `external_id` | text | yes | Jamendo's id |
+| `created_at` | timestamptz | no | |
+
+Unique `(source, external_id) where external_id is not null` — re-running the
+seed must not duplicate artists.
+
+**`albums`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `artist_id` | uuid | no | → `artists` |
+| `title` | text | no | |
+| `kind` | text | no | check: `album`, `ep`, `single` |
+| `released_on` | date | yes | often unknown for CC uploads |
+| `artwork_key` | text | yes | |
+| `created_at` | timestamptz | no | |
+
+`kind = 'single'` is how Q2 is implemented: a single is an album of one track,
+so `tracks.album_id` is never null and no screen carries a special case.
+
+**`tracks`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `album_id` | uuid | no | → `albums` |
+| `title` | text | no | check length 1–300 |
+| `position` | integer | no | track number on the album |
+| `duration_ms` | integer | **yes** | unknown until the worker has probed the file |
+| `isrc` | text | yes | unique when present |
+| `published_at` | timestamptz | yes | null = not playable yet |
+| `withdrawn_at` | timestamptz | yes | not null = hidden, never deleted |
+| `created_at` | timestamptz | no | |
+
+Unique `(album_id, position)`. **Not** unique on title: real albums contain
+two tracks called "Intro", and a database that forbids it is wrong about
+music.
+
+`duration_ms` nullable is the uncomfortable one, and it is honest: between
+upload and transcode the duration genuinely is not known. The rule that keeps
+it from leaking into every screen: **a track with `published_at is null` is
+not returned by any public query**, so by the time a client can see a track,
+the duration is there.
+
+**`track_artists`** — Q1's answer
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `track_id` | uuid | no | → `tracks` |
+| `artist_id` | uuid | no | → `artists` |
+| `role` | text | no | check: `primary`, `featured` |
+
+Primary key `(track_id, artist_id)`. Exactly one `primary` per track is **not**
+expressible as a simple constraint; it needs a partial unique index on
+`(track_id) where role = 'primary'`.
+
+**`renditions`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `track_id` | uuid | no | → `tracks` |
+| `bitrate_kbps` | integer | no | check: 64, 128, 256 |
+| `segment_seconds` | integer | no | default 4 ([ADR-0016](adr/0016-segment-length-remeasured.md)) |
+| `playlist_key` | text | no | object-storage key of the `.m3u8` |
+| `duration_ms` | integer | no | here it is **not** nullable: a rendition exists only after transcoding |
+| `created_at` | timestamptz | no | |
+
+Unique `(track_id, bitrate_kbps)`. Segments are not rows — the playlist is
+generated from `duration_ms` and `segment_seconds`.
+
+**`tags`** and **`track_tags`** — `tags(id, name, kind)` with
+`kind` checked against `genre`, `mood`; unique `(kind, name)`.
+`track_tags(track_id, tag_id)` with both as the primary key.
+
+**`uploads`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `uploaded_by` | uuid | no | a user id **with no foreign key** — Part 3 |
+| `original_key` | text | no | |
+| `status` | text | no | check: `received`, `transcoding`, `published`, `failed` |
+| `failure_reason` | text | yes | required when `status = 'failed'`, by check |
+| `track_id` | uuid | yes | set when publishing succeeds |
+| `created_at`, `updated_at` | timestamptz | no | |
+
+### `playback`
+
+**`queues`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `user_id` | uuid | yes | no FK — different schema |
+| `room_id` | uuid | yes | no FK — different schema |
+| `created_at` | timestamptz | no | |
+
+Check `num_nonnulls(user_id, room_id) = 1` — Q5's answer, enforced rather than
+remembered. Unique on `user_id where user_id is not null`: one personal queue
+per person.
+
+**`queue_items`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `queue_id` | uuid | no | → `queues` |
+| `track_id` | uuid | no | no FK |
+| `sort_key` | text | no | fractional index |
+| `added_by` | uuid | no | no FK. Needed for "who queued this" in rooms |
+| `added_at` | timestamptz | no | |
+
+Unique `(queue_id, sort_key)`. The same track twice in one queue is allowed —
+that is a feature, not a mistake.
+
+**`play_states`** — one row per user, which is what cross-device resume is
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `user_id` | uuid | no | primary key, no FK |
+| `queue_item_id` | uuid | yes | → `queue_items`, null when nothing is loaded |
+| `position_ms` | integer | no | default 0 |
+| `is_playing` | boolean | no | default false |
+| `device_id` | text | yes | which device last wrote, so another can show "playing elsewhere" |
+| `updated_at` | timestamptz | no | |
+
+**`recently_played`** — Q4's answer
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `user_id` | uuid | no | no FK |
+| `track_id` | uuid | no | no FK |
+| `played_at` | timestamptz | no | |
+
+Index `(user_id, played_at desc)`. Capped at ~200 rows per user by the same
+job that trims expired tokens.
+
+### `social`
+
+**`rooms`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `host_user_id` | uuid | no | no FK |
+| `name` | text | no | check length 1–80 |
+| `invite_code` | text | no | unique. 128 bits of entropy, base32 — it is the only thing between a stranger and the room |
+| `queue_permission` | text | no | check: `host_only`, `open` |
+| `created_at` | timestamptz | no | |
+| `closed_at` | timestamptz | yes | |
+
+The invite code does not expire, but it can be **regenerated**, which is the
+same control with a better failure mode: an expiry breaks a room that is still
+in use, a regeneration is a deliberate act.
+
+**`chat_messages`**
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `id` | uuid | no | |
+| `room_id` | uuid | no | → `rooms` |
+| `author_user_id` | uuid | no | no FK. This is why Q6 needs no membership table — the one thing that must outlive the session already does |
+| `body` | text | no | check length 1–2000 |
+| `created_at` | timestamptz | no | |
+
+Index `(room_id, created_at desc)`.
+
+**`playlists`**, **`playlist_items`**, **`track_likes`**, **`artist_follows`**
+— the library, per [ADR-0018](adr/0018-social-owns-the-library.md).
+
+`playlists(id, owner_user_id, title, description?, visibility, created_at, updated_at)`,
+visibility checked against `private`, `unlisted`, `public`.
+
+`playlist_items(id, playlist_id → playlists, track_id, sort_key, added_at)`,
+unique `(playlist_id, sort_key)`.
+
+`track_likes(user_id, track_id, created_at)` and
+`artist_follows(user_id, artist_id, created_at)`, each with a composite
+primary key — which is also what makes liking twice a no-op rather than a bug.
+
+### `analytics`
+
+One table, and it is **in ClickHouse, not Postgres**:
+`play_events(event_id, user_id, track_id, room_id?, rendition_id, started_at, ms_played, completed)`,
+ordered by `(started_at, track_id)`. The `analytics` Postgres schema holds
+only its outbox consumer offsets.
+
+---
+
+## Part 3 — the columns with no foreign key
+
+Every one of these is a uuid the database does **not** check, because the
+other side lives in another service's schema ([ADR-0005](adr/0005-service-decomposition.md)).
+Collected in one place so the list is a thing you can look at rather than a
+surprise:
+
+| Table | Column | Points at |
+|---|---|---|
+| `catalog.uploads` | `uploaded_by` | `identity.users` |
+| `playback.queues` | `user_id`, `room_id` | `identity.users`, `social.rooms` |
+| `playback.queue_items` | `track_id`, `added_by` | `catalog.tracks`, `identity.users` |
+| `playback.play_states` | `user_id` | `identity.users` |
+| `playback.recently_played` | `user_id`, `track_id` | `identity.users`, `catalog.tracks` |
+| `social.rooms` | `host_user_id` | `identity.users` |
+| `social.chat_messages` | `author_user_id` | `identity.users` |
+| `social.playlists` | `owner_user_id` | `identity.users` |
+| `social.playlist_items` | `track_id` | `catalog.tracks` |
+| `social.track_likes` | `user_id`, `track_id` | both |
+| `social.artist_follows` | `user_id`, `artist_id` | both |
+
+Thirteen columns. **This is the bill for schema-per-service**, and it is paid
+in two ways: content is withdrawn rather than deleted, and a user deletion
+becomes an event every service handles rather than a cascade the database
+performs.
+
+---
+
+## Part 4 — next
+
+One migration per service, in the runner that already exists, is tested and
+refuses to run if an applied file has changed. `identity` extends its
+existing schema; `catalog`, `playback` and `social` start theirs.
+
+Then OpenAPI contracts, which are a projection of this model rather than a
+second invention of it.
