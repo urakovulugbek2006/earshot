@@ -109,20 +109,25 @@ trust another.
 
 ## Part 4 — media delivery  *(blocks weeks 3 and 4)*
 
-HLS/AAC, three renditions, 2-second segments
-([ADR-0006](adr/0006-audio-delivery.md)). A 4-minute track at 2 s is **120
-segment requests per listener per track**.
+HLS/AAC, three renditions, **four-second segments**
+([ADR-0016](adr/0016-segment-length-remeasured.md), which replaced the
+two-second choice after measurement). A 4-minute track at 4 s is **60 segment
+requests per listener per track**.
 
 That number is the whole networking story of this project:
 
-- 120 requests × 40 listeners in a room = 4,800 requests per track. Request
-  *rate*, not bandwidth, is the pressure. Keep-alive and HTTP/2 multiplexing
-  are what make it survivable.
+- 60 requests × 40 listeners in a room = 2,400 requests per track. Request
+  *rate*, not bandwidth, is the pressure — the bytes are identical whatever
+  the audio is cut into, so only the request count moves. Keep-alive and
+  HTTP/2 multiplexing are what make it survivable.
 - HLS clients prefetch 2–3 segments ahead, so the real rate is lower and
   burstier than that arithmetic suggests.
-- Each segment is ~32 KB at 128 kbps. Tiny. TLS handshake per segment would
-  cost more than the payload — which is exactly why connection reuse matters
-  more than file size here.
+- Each segment is ~64 KB at 128 kbps. Still small. A TLS handshake per segment
+  would cost more than the payload — which is exactly why connection reuse
+  matters more than file size here.
+- That 64 KB is also the floor on join latency: a late joiner to a room seeks,
+  and a seek cannot resume until the segment containing the target has
+  arrived. ~512 ms on a 1 Mbps link.
 
 **Decision N2 — CDN or not**
 

@@ -93,7 +93,9 @@ into a six-second segment landed within 73 ms of the target
 ([`spikes/hls-sync/`](spikes/hls-sync/README.md)). Segment duration bounds how
 much data must be fetched before audio resumes, not where inside a segment the
 player may land; for audio there is no keyframe constraint at all. The decision
-is reopened, and the lesson is in ADR-0016's last section.
+is reopened, and the lesson is in ADR-0016's last section. Settled at **four
+seconds**: half the objects and half the requests of the original choice, with
+join latency still under ~512 ms on a slow link.
 
 **[ADR-0007](docs/adr/0007-transactional-outbox.md) — the transactional
 outbox.** Commit to Postgres, then publish to Kafka as a second step, crash in

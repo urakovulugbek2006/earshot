@@ -6,8 +6,8 @@
 > **The rationale below for two-second segments was measured on 2026-11-30 and
 > is false.** Seek granularity is *not* bounded by segment duration: a seek
 > 2.226 s into a six-second segment landed within 73 ms of the target. HLS,
-> AAC-LC and three renditions stand; the segment length is reopened in
-> [ADR-0016](0016-segment-length-remeasured.md). Evidence:
+> AAC-LC and three renditions stand; the segment length is now **four
+> seconds** per [ADR-0016](0016-segment-length-remeasured.md). Evidence:
 > [`spikes/hls-sync/`](../../spikes/hls-sync/README.md).
 >
 > Two further numbers in this ADR are wrong: container overhead is 1.4%, not

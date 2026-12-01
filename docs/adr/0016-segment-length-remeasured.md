@@ -1,6 +1,6 @@
 # ADR-0016: Segment length, re-decided after measurement
 
-**Status:** Proposed — awaiting your choice · **Date:** 2026-11-30
+**Status:** Accepted · **Date:** 2026-12-01 · **Decided by:** Ulugbek
 **Supersedes:** the *rationale* of [ADR-0006](0006-audio-delivery.md). HLS,
 AAC-LC and three renditions are unchanged; only the segment length and the
 reasoning behind it are reopened.
@@ -63,7 +63,7 @@ Per 4-minute track, 128 kbps rendition, 5,000 tracks × 3 renditions:
 The last row is the whole point: it is `yes` everywhere, which is what the
 measurement changed.
 
-## Recommendation
+## Decision
 
 **Four seconds.**
 
@@ -79,16 +79,19 @@ measurement changed.
   nobody will perceive, on the strength of a requirement that turned out not to
   bind.
 
-**If you prefer to keep two seconds**, that is defensible — but the ADR must
-then say the reason is join latency and ABR responsiveness, and must carry the
-1.8 M-object consequence explicitly. What it may no longer say is that room
-sync requires it.
+Two seconds would have been defensible on join latency and ABR responsiveness
+alone, carrying the 1.8 M-object consequence explicitly. What it could no
+longer say is that room sync requires it — and once that claim was gone, the
+3x operational cost had nothing left to buy.
 
 ## Consequences of the recommended option
 
-- `docs/03-capacity-and-cost.md` needs its request-rate arithmetic halved. The
-  bandwidth total is unchanged; the request *rate* was the pressure, and it
-  drops with it.
+- The request-rate arithmetic halves: 60 segment requests per listener per
+  track, 2,400 for a 40-person room. That lives in
+  [`11-networking.md`](../11-networking.md) Part 4, not in
+  `03-capacity-and-cost.md` as this ADR first said — the capacity document
+  models egress, which is unchanged, because the bytes are the same whatever
+  they are cut into.
 - `docs/04-listening-rooms-design.md` is unaffected. Its drift table is about
   the correction loop, which the measurement supports.
 - The late-join path in the room design gains a stated latency floor of ~512 ms

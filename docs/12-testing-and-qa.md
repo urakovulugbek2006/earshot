@@ -227,7 +227,9 @@ a segment boundary.
 duration: a seek 2.226 s into a six-second segment landed within 73 ms of the
 target. Start spread and inter-player drift were identical between a 2 s and a
 6 s ladder. See [`spikes/hls-sync/`](../spikes/hls-sync/README.md) and
-[ADR-0016](adr/0016-segment-length-remeasured.md).
+[ADR-0016](adr/0016-segment-length-remeasured.md), which settled on four
+seconds — an ordinary trade-off once the constraint that forced two turned out
+not to exist.
 
 Three things about *how* it went are worth more than the result:
 

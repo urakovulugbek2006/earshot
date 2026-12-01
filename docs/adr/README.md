@@ -22,5 +22,5 @@ Format: Context → Options → Decision → Consequences.
 | [0013](0013-direction-a-night-palette.md) | Direction A's night palette, cyan accent | Superseded by 0014 |
 | [0014](0014-violet-tinted-grounds.md) | Violet accent on accent-tinted grounds | Accepted; grounds superseded by 0015 |
 | [0015](0015-violet-grounds.md) | Violet grounds, and no white in the system | Accepted |
-| [0016](0016-segment-length-remeasured.md) | Segment length re-decided after measurement — recommends four seconds | **Proposed — your choice** |
+| [0016](0016-segment-length-remeasured.md) | Segment length re-decided after measurement — four seconds | Accepted |
 | [0017](0017-signed-playlists.md) | Signed playlists with pre-signed segments, six-hour expiry | Accepted |
