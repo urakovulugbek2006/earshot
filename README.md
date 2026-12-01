@@ -74,6 +74,7 @@ Start here. The documents are the project at this stage.
 | [Patterns & algorithms](docs/05-patterns-and-algorithms.md) | Patterns and data structures mapped per week, plus what we deliberately avoid |
 | [How to draw system design](docs/06-how-to-draw-system-design.md) | The method, written while learning it |
 | [Layers & DDD](docs/07-layers-and-ddd.md) | Controller / application / domain / infrastructure, and where we deliberately don't use DDD |
+| [Data modelling](docs/13-data-modelling.md) | Conceptual → logical → physical, where the model lives across five schemas, and the four decisions Earshot's model has to make |
 | [Threat model](docs/09-threat-model.md) | STRIDE over the trust boundaries of the C4 drawing, ranked assets, the controls already in place |
 | [Networking](docs/11-networking.md) | Public surface, room transport, media delivery arithmetic, timeouts and retries |
 | [Testing & QA](docs/12-testing-and-qa.md) | The double taxonomy, which test per layer, how to test synchronization, flakiness policy |
