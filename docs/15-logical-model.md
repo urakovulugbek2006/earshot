@@ -302,11 +302,30 @@ performs.
 
 ---
 
-## Part 4 — next
+## Part 4 — applied
 
-One migration per service, in the runner that already exists, is tested and
-refuses to run if an applied file has changed. `identity` extends its
-existing schema; `catalog`, `playback` and `social` start theirs.
+Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 
-Then OpenAPI contracts, which are a projection of this model rather than a
+| Migration | Adds |
+|---|---|
+| `services/identity/migrations/0002_oauth_and_action_tokens.sql` | OAuth identities, single-use action tokens, `email_verified_at`, the outbox |
+| `services/catalog/migrations/0001_catalog.sql` | artists, albums, tracks, track_artists, tags, renditions, uploads, the outbox |
+| `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
+| `services/social/migrations/0001_social.sql` | rooms, chat, playlists, likes, follows, the outbox |
+
+The runner moved to `packages/migrate`, because four services cannot each own
+a copy of it. `pnpm migrate all` applies every service's; order between them
+is free, since no schema holds a foreign key into another.
+
+**Applying them proves almost nothing** — `create table` nearly always
+succeeds. `packages/migrate/test/all-migrations.test.ts` therefore tries to
+break each rule: a zero-length track, two tracks at one position, a second
+primary artist, a 192 kbps rendition, a queue owned by both a user and a room,
+a failed upload with no reason, a duplicate invite code. It also asserts the
+two structural rules that no single table can enforce — that no foreign key
+crosses a schema boundary (ADR-0005), and that the library tables hold no
+reference into the room tables, which is the only thing keeping ADR-0018's
+exit clause real.
+
+Next: OpenAPI contracts, which are a projection of this model rather than a
 second invention of it.

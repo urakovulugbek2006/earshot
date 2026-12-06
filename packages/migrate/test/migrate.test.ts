@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { migrate } from '../src/migrate.ts';
-import type { Sql } from '../src/adapters/postgres.ts';
+import type { Sql } from '../src/sql.ts';
 
 describe('migrate', () => {
   let db: PGlite;
@@ -106,6 +106,32 @@ describe('migrate', () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0]!.name, '0001_create.sql');
     assert.match(rows[0]!.checksum, /^[0-9a-f]{64}$/, 'sha-256 hex');
+  });
+
+  it('refuses a filename another service already claimed', async () => {
+    // There is one ledger for the whole database (ADR-0005 puts every
+    // schema in one Postgres), so two services cannot both own
+    // 0001_init.sql. Without this the second one reads as "checksum
+    // changed", which sends you looking for an edit that never happened.
+    //
+    // This guard caught a real bug the hour it was written: identity's test
+    // suite was still migrating as "unknown".
+    write('0001_init.sql', `create table public.widgets (id serial primary key);`);
+    await migrate(sql, dir, () => {}, 'catalog');
+
+    await assert.rejects(migrate(sql, dir, () => {}, 'social'), (err: Error) => {
+      assert.match(err.message, /was applied by service "catalog", not "social"/);
+      assert.match(err.message, /cannot share a migration filename/);
+      return true;
+    });
+  });
+
+  it('lets the same service re-run its own migrations', async () => {
+    write('0001_init.sql', `create table public.widgets (id serial primary key);`);
+    await migrate(sql, dir, () => {}, 'catalog');
+    const second = await migrate(sql, dir, () => {}, 'catalog');
+    assert.deepEqual(second.applied, []);
+    assert.deepEqual(second.skipped, ['0001_init.sql']);
   });
 
   it('ignores files that are not .sql', async () => {

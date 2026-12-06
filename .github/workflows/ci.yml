@@ -40,12 +40,12 @@ jobs:
       # these run in seconds and need no registry pull.
       - run: pnpm test
 
-  # The same suite against a real server. PGlite is a different major version
+  # The same suites against a real server. PGlite is a different major version
   # from the one production pins, so a suite that only ever saw one engine
   # could not tell us the SQL is portable. This job is what makes PGlite
   # trustworthy for the fast path above.
-  identity-real-postgres:
-    name: identity · against real postgres
+  real-postgres:
+    name: schema + identity · against real postgres
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -70,11 +70,23 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: migrate
-        run: pnpm --filter @earshot/identity migrate
+
+      # Every service's migrations, against a server that has never seen them.
+      # Order between services is free: no schema holds a foreign key into
+      # another (ADR-0005), so there is nothing to sequence.
+      - name: migrate every service
+        run: pnpm migrate all
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
-      - name: test
+
+      # Applying is the easy half. This asserts the constraints actually
+      # refuse bad data, and that no foreign key crosses a schema boundary.
+      - name: schema constraints
+        run: pnpm --filter @earshot/migrate test
+        env:
+          DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
+
+      - name: identity
         run: pnpm --filter @earshot/identity test
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot

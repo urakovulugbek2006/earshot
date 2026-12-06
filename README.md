@@ -121,18 +121,26 @@ information architecture the whole time.
 ## Repository layout
 
 ```
-docs/          Architecture, scope, capacity, designs, ADRs
-docs/notes/    One-paragraph decision notes per algorithm implemented by hand
-design/        Design tokens — the source of truth for every colour and scale
+docs/                 Architecture, scope, capacity, designs, ADRs
+docs/adr/             One file per decision, including the superseded ones
+docs/notes/           One-paragraph note per algorithm implemented by hand
+design/               Design tokens — the source of truth for every colour and scale
+spikes/               Throwaway code that answered one question, kept for its findings
+
+apps/web/             Next.js 15 — the client
+services/identity/    TypeScript — accounts, sessions, refresh-token rotation
+services/catalog/     Go (migrations only so far) — artists, albums, tracks
+services/playback/    Go (migrations only so far) — queues, now playing
+services/social/      Go (migrations only so far) — rooms, chat, the library
+packages/migrate/     The migration runner every service shares
+packages/tokens/      design/tokens.json -> CSS custom properties
+packages/ui/          Component library + Storybook
+packages/contracts/   OpenAPI + generated types (next)
 ```
 
-```
-apps/web/          Next.js 15 — the client
-services/          Go services
-packages/tokens/   design/tokens.json -> CSS custom properties
-packages/ui/       component library + Storybook
-packages/contracts/ OpenAPI + protobuf, generated types
-```
+Two services are TypeScript and the rest are Go ([ADR-0002](docs/adr/0002-backend-stack.md)).
+The Go ones currently hold nothing but their migrations — the schema is
+decided and applied before the code that uses it is written, not after.
 
 Getting it running: [docs/10-local-setup.md](docs/10-local-setup.md).
 

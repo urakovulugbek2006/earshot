@@ -93,23 +93,33 @@ ClickHouse's native port is remapped to **9009** because MinIO already holds
 
 ```bash
 export DATABASE_URL=postgres://earshot:earshot_dev_only@127.0.0.1:5432/earshot
-pnpm --filter @earshot/identity migrate
+pnpm migrate all          # or: pnpm migrate catalog
 ```
 
-Each service owns its own migrations and its own schema (ADR-0005). The runner
-applies `.sql` files in lexical order, records a checksum of each, wraps each
-in a transaction, and **refuses to run if an already-applied file has
-changed** — editing an applied migration works on the machine where the change
-is also in the database and silently does nothing on the server where it is
-not.
+Each service owns its own migrations and its own schema (ADR-0005), and
+`packages/migrate` is the one runner they share. It applies `.sql` files in
+lexical order, records a checksum of each, wraps each in a transaction, and
+**refuses to run if an already-applied file has changed** — editing an applied
+migration works on the machine where the change is also in the database and
+silently does nothing on the server where it is not.
+
+Order between services does not matter, because no schema holds a foreign key
+into another. There is one ledger for the whole database, so migration
+filenames must be unique across services; the runner says so plainly rather
+than reporting a confusing checksum mismatch if two collide.
 
 ## Tests and the two database engines
 
 ```bash
-pnpm --filter @earshot/identity test     # PGlite — PostgreSQL in WASM, ~2s
+pnpm test                                # everything, PGlite — ~10s, no server
 DATABASE_URL=postgres://earshot:earshot_dev_only@127.0.0.1:5432/earshot \
-  pnpm --filter @earshot/identity test   # the same suite, real server
+  pnpm --filter @earshot/migrate test    # the schema, against a real server
+DATABASE_URL=postgres://earshot:earshot_dev_only@127.0.0.1:5432/earshot \
+  pnpm --filter @earshot/identity test   # identity, against a real server
 ```
+
+The schema suite runs inside a transaction it rolls back, so pointing it at
+your development database leaves no rows behind.
 
 The default needs no database at all, so the tests are cheap enough to run on
 every save. But PGlite is a different major version from the one production

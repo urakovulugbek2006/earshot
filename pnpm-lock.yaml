@@ -55,6 +55,25 @@ importers:
         specifier: 5.7.2
         version: 5.7.2
 
+  packages/migrate:
+    dependencies:
+      pg:
+        specifier: 8.13.1
+        version: 8.13.1
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.6.0
+        version: 0.6.0
+      '@types/node':
+        specifier: 22.10.2
+        version: 22.10.2
+      '@types/pg':
+        specifier: 8.11.10
+        version: 8.11.10
+      typescript:
+        specifier: 5.7.2
+        version: 5.7.2
+
   packages/tokens: {}
 
   packages/ui:
@@ -75,6 +94,9 @@ importers:
 
   services/identity:
     dependencies:
+      '@earshot/migrate':
+        specifier: workspace:*
+        version: link:../../packages/migrate
       '@node-rs/argon2':
         specifier: 2.0.2
         version: 2.0.2

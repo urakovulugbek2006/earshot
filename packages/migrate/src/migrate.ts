@@ -20,9 +20,9 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Sql } from './adapters/postgres.ts';
+import type { Sql } from './sql.ts';
 
-export type AppliedMigration = { name: string; checksum: string };
+export type AppliedMigration = { name: string; checksum: string; service: string | null };
 
 const LEDGER = `
   create table if not exists public.schema_migrations (
@@ -32,17 +32,28 @@ const LEDGER = `
   )
 `;
 
+/**
+ * One ledger for the whole database, because one database holds every
+ * service's schema (ADR-0005). Filenames therefore have to be unique across
+ * services, and this column is what turns a collision into a clear error
+ * rather than a baffling "checksum changed".
+ */
+const LEDGER_SERVICE = `alter table public.schema_migrations add column if not exists service text`;
+
 export async function migrate(
   sql: Sql,
   dir: string,
-  log: (msg: string) => void = () => {}
+  log: (msg: string) => void = () => {},
+  service = 'unknown'
 ): Promise<{ applied: string[]; skipped: string[] }> {
+  // Two statements, two calls: PGlite's query() takes exactly one each.
   await sql.query(LEDGER);
+  await sql.query(LEDGER_SERVICE);
 
   const { rows } = await sql.query<AppliedMigration>(
-    `select name, checksum from public.schema_migrations`
+    `select name, checksum, service from public.schema_migrations`
   );
-  const already = new Map(rows.map((r) => [r.name, r.checksum]));
+  const already = new Map(rows.map((r) => [r.name, r]));
 
   const files = readdirSync(dir)
     .filter((f) => f.endsWith('.sql'))
@@ -57,10 +68,17 @@ export async function migrate(
     const seen = already.get(name);
 
     if (seen !== undefined) {
-      if (seen !== checksum) {
+      if (seen.service !== null && seen.service !== service) {
+        throw new Error(
+          `migration ${name} was applied by service "${seen.service}", not "${service}".\n` +
+            `Two services cannot share a migration filename: there is one ledger for the ` +
+            `whole database. Rename this file so it says which service it belongs to.`
+        );
+      }
+      if (seen.checksum !== checksum) {
         throw new Error(
           `migration ${name} has changed since it was applied.\n` +
-            `  recorded: ${seen.slice(0, 16)}…\n` +
+            `  recorded: ${seen.checksum.slice(0, 16)}…\n` +
             `  on disk:  ${checksum.slice(0, 16)}…\n` +
             `An applied migration is history and cannot be edited. Add a new one.`
         );
@@ -80,8 +98,8 @@ export async function migrate(
     try {
       await runScript(body);
       await sql.query(
-        `insert into public.schema_migrations (name, checksum) values ($1, $2)`,
-        [name, checksum]
+        `insert into public.schema_migrations (name, checksum, service) values ($1, $2, $3)`,
+        [name, checksum, service]
       );
       await sql.query('commit');
     } catch (err) {

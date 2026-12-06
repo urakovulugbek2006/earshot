@@ -1,0 +1,21 @@
+{
+  "name": "@earshot/migrate",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The migration runner, shared by every service. Source-exported; consumers run it with Node's type stripping.",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "build": "echo 'source-exported; consumers strip types at run time'",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  },
+  "dependencies": { "pg": "8.13.1" },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.0",
+    "@types/node": "22.10.2",
+    "@types/pg": "8.11.10",
+    "typescript": "5.7.2"
+  }
+}

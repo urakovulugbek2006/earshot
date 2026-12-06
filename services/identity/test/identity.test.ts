@@ -14,7 +14,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
-import { migrate } from '../src/migrate.ts';
+import { migrate } from '@earshot/migrate';
 
 import { Email } from '../src/domain/email.ts';
 import { Password } from '../src/domain/password.ts';
@@ -146,7 +146,7 @@ async function connect(): Promise<Sql> {
     pgClient = new pg.Client({ connectionString: url });
     await pgClient.connect();
     const sql = pgClient as unknown as Sql;
-    await migrate(sql, MIGRATIONS);
+    await migrate(sql, MIGRATIONS, () => {}, 'identity');
     // A real server keeps its rows between runs, and these tests assume an
     // empty table. Cascade reaches sessions and refresh_tokens.
     await sql.query('truncate identity.users cascade');
@@ -154,7 +154,7 @@ async function connect(): Promise<Sql> {
   }
   pglite = new PGlite();
   const sql = pglite as unknown as Sql;
-  await migrate(sql, MIGRATIONS);
+  await migrate(sql, MIGRATIONS, () => {}, 'identity');
   return sql;
 }
 
