@@ -7,13 +7,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/urakovulugbek2006/earshot/pkg/sign"
 	"github.com/urakovulugbek2006/earshot/pkg/storage"
+	"github.com/urakovulugbek2006/earshot/services/media-worker/consume"
 	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/transcode"
 )
 
@@ -25,6 +29,8 @@ func main() {
 		timeout = flag.Duration("timeout", 10*time.Minute, "give up after this long")
 		link    = flag.String("link", "", "print a signed URL for this storage key and exit")
 		base    = flag.String("base", "http://127.0.0.1:4002", "host to build the link against")
+		loop    = flag.Bool("loop", false, "take work from catalog until stopped")
+		catalog = flag.String("catalog", "http://127.0.0.1:4003", "where catalog-svc is")
 	)
 	flag.Parse()
 
@@ -40,14 +46,29 @@ func main() {
 		return
 	}
 
-	if *src == "" || *trackID == "" {
-		fmt.Fprintln(os.Stderr, "usage: worker -in song.wav -track <uuid> [-store ./media]")
-		os.Exit(2)
-	}
-
 	store, err := storage.NewFilesystem(*root)
 	if err != nil {
 		fail(err)
+	}
+
+	// In loop mode the work comes from catalog, so -in and -track are not
+	// only unnecessary, they are meaningless: the upload says which file
+	// and which track.
+	if *loop {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		fmt.Printf("worker taking work from %s, storing under %s\n", *catalog, *root)
+		if err := consume.New(*catalog, store).Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			fail(err)
+		}
+		fmt.Println("worker stopped")
+		return
+	}
+
+	if *src == "" || *trackID == "" {
+		fmt.Fprintln(os.Stderr, "usage: worker -in song.wav -track <uuid> [-store ./media]")
+		fmt.Fprintln(os.Stderr, "   or: worker -loop [-catalog http://127.0.0.1:4003] [-store ./media]")
+		os.Exit(2)
 	}
 
 	// Every transcode is bounded. ffmpeg on a hostile file can run for a very

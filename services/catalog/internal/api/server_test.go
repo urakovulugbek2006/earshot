@@ -34,12 +34,17 @@ func TestMain(m *testing.M) {
 	}
 	pool = p
 
-	schema, err := os.ReadFile("../../migrations/0001_catalog.sql")
-	if err != nil {
-		panic(err)
-	}
-	if _, err := pool.Exec(ctx, string(schema)); err != nil {
-		panic(err)
+	// Every migration, in order -- the same files `pnpm migrate catalog`
+	// applies. A test that runs against 0001 alone passes until the day a
+	// column it needs moves into 0002.
+	for _, f := range []string{"0001_catalog.sql", "0002_upload_metadata.sql"} {
+		schema, err := os.ReadFile("../../migrations/" + f)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := pool.Exec(ctx, string(schema)); err != nil {
+			panic(err)
+		}
 	}
 	code := m.Run()
 	pool.Close()
@@ -49,8 +54,11 @@ func TestMain(m *testing.M) {
 func newServer(t *testing.T) (*http.ServeMux, storage.Store) {
 	t.Helper()
 	ctx := context.Background()
-	// Only this package's own tables, and only the rows it makes.
-	if _, err := pool.Exec(ctx, `truncate catalog.uploads, catalog.outbox_events cascade`); err != nil {
+	// Every table this package writes, not just the obvious two. Leaving
+	// tracks behind made one test count rows from the test before it and
+	// report a double publish that never happened.
+	if _, err := pool.Exec(ctx, `truncate catalog.uploads, catalog.outbox_events,
+	                                      catalog.artists, catalog.albums, catalog.tracks cascade`); err != nil {
 		t.Fatal(err)
 	}
 	media, err := storage.NewFilesystem(t.TempDir())
@@ -62,7 +70,7 @@ func newServer(t *testing.T) (*http.ServeMux, storage.Store) {
 
 func upload(t *testing.T, mux *http.ServeMux, user, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/uploads", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/uploads?title=Qurultoy&artist=Nazira", strings.NewReader(body))
 	if user != "" {
 		req.Header.Set("X-Earshot-User", user)
 	}
@@ -129,6 +137,21 @@ func TestTheResponseDoesNotSayWhereTheBytesLive(t *testing.T) {
 	res := upload(t, mux, uuid.NewString(), "x")
 	if strings.Contains(res.Body.String(), "uploads/") {
 		t.Errorf("a storage key reached the client: %s", res.Body)
+	}
+}
+
+func TestAnUploadNeedsATitleAndAnArtist(t *testing.T) {
+	// Deriving them from a filename gives you tracks called
+	// "final_mix_v3 (1)" and no way to tell which were meant.
+	mux, _ := newServer(t)
+	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira"} {
+		req := httptest.NewRequest(http.MethodPost, "/uploads"+q, strings.NewReader("x"))
+		req.Header.Set("X-Earshot-User", uuid.NewString())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%q got %d, want 422", q, rec.Code)
+		}
 	}
 }
 

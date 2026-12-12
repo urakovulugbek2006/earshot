@@ -192,10 +192,127 @@ the morning, so there is now one id and a test that says so.
 | A body over the cap is refused and nothing is kept | Go test asserting zero rows afterwards |
 | A failed upload cannot be recorded without a reason | Go test: the check constraint refuses it |
 
-## Part 8 — next
+## Part 8 — publishing
 
-1. **Publishing.** The worker consumes `UploadReceived`, transcodes, and
-   `catalog-svc` writes the artist, album, track and renditions. Until
-   Redpanda is reachable the worker reads the outbox table directly, which
-   is the relay minus the hop.
-2. The relay itself, once there is a broker to publish to.
+An upload is bytes with a title. A track is a row somebody can play. Part 8
+is the step between them, and it is the first piece of Earshot where two
+services have to agree about something.
+
+### Who does what
+
+```
+catalog-svc                         media-worker
+-----------                         ------------
+POST /uploads
+  store bytes + row + outbox event
+                    <-- POST /internal/work/claim
+  claim one row, mark the event sent
+                        --> probe, transcode, store 3 ladders
+                    <-- POST /internal/uploads/{id}/published
+  artist + album + track + performer
+  + renditions + upload status + event
+  (one transaction)
+                        --> or /failed, with a reason
+```
+
+**There is no queue yet.** The worker asks for work; catalog hands out one
+row. That is a deliberate stand-in for the broker, not a design: when
+Redpanda is reachable, the three `/internal` endpoints go away and the
+worker's processing stays exactly as it is. The seam is the HTTP call, so
+only the seam has to change.
+
+### Claiming is the interesting part
+
+Two workers asking at the same moment must not get the same upload. The
+claim is one statement:
+
+```sql
+update catalog.uploads set status = 'transcoding'
+ where id = (select id from catalog.uploads
+              where status = 'received'
+              order by created_at
+              limit 1
+              for update skip locked)
+```
+
+`for update skip locked` is the whole trick: a worker whose candidate row is
+already locked by another transaction *skips it* and takes the next one
+instead of waiting behind it. Without `skip locked` the workers queue up and
+the second one gets the same row the moment the first commits; with it, each
+row goes to exactly one worker and nobody blocks. The outbox event is marked
+sent in the same transaction, so a claim and its delivery cannot disagree.
+
+### One id, not two
+
+The worker has to lay out `tracks/<id>/128/index.m3u8` **before any track row
+exists** — the files are written first, and only a finished transcode is
+worth a row. So the id is minted in the worker and carried to catalog in the
+`published` call, which inserts the track with that exact id.
+
+The first version let the worker mint one id for the storage layout and
+Postgres generate another for the row. Everything passed. The track was
+simply unplayable: the row said `810c05e…` and the audio sat under
+`3a5160c…`. The end-to-end test caught it by checking that the playlist key
+contains the track id — the one assertion that compares the two halves. The
+endpoint now refuses a `published` report with no id, because without it the
+rows describe a track whose audio is somewhere else.
+
+This is the same mistake as the one at the end of Part 7, made a second time
+in a different place. **Any time a thing is written in two systems, one of
+them mints the id and the other is told.**
+
+### Publishing is one transaction
+
+Artist (looked up or created), album (`kind = 'single'`, because a single is
+an album of one track and no screen then carries a special case), track,
+performer link, every rendition row, the upload's new status and the
+`TrackPublished` event — all in one transaction. A half-created track is
+worse than none: nothing reports it, and the catalogue holds rows no query
+can make sense of.
+
+Publishing twice is refused by the claim itself: only an upload in
+`transcoding` can be published, so a retried report gets `409` instead of
+making a second track from one set of bytes.
+
+### Failure has to be recorded
+
+A worker that fails and says nothing leaves an upload that will never finish
+and never fail — the worst outcome available, because nothing is wrong and
+nothing happens. `/failed` requires a reason; the check constraint refuses a
+row without one.
+
+| Verified | How |
+|---|---|
+| Five uploads, eight workers, each claimed exactly once | Go test against real Postgres, counting claims |
+| A claim marks its outbox event delivered | Go test reading the event row |
+| Publishing builds artist, album, track, performer and 3 renditions | Go test asserting every row |
+| The row takes the id the media is stored under | Go test comparing the echoed id with the one sent |
+| A report without that id is refused | Go test, three shapes (absent, empty, malformed) |
+| An upload cannot be published twice | Go test: second report is 409, one track exists |
+| A failure cannot be recorded without a reason | Go test at the endpoint and at the constraint |
+| **The whole path, nothing stubbed** | Go test: real wav, real ffmpeg, real catalog over HTTP, real Postgres — upload in, published track with 3 playable ladders out |
+| A published track plays in a browser | Chromium + hls.js against the signed playlist: 12.03 s duration, 4 s played, seek to 10 s resumed at 11.4 s |
+
+### Running it
+
+```bash
+export DATABASE_URL=postgres://earshot:earshot_dev_only@127.0.0.1:5432/earshot
+export MEDIA_ROOT=./media MEDIA_SIGNING_SECRET=$(openssl rand -hex 32)
+
+go run ./services/catalog/cmd/catalogd          # :4003
+go run ./services/media-worker/cmd/mediad       # :4002
+go run ./services/media-worker/cmd/worker -loop # takes work until stopped
+
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+     -H "X-Earshot-User: $(uuidgen)" --data-binary @song.wav
+
+go run ./services/media-worker/cmd/worker -link tracks/xx/<track-id>/128/index.m3u8
+```
+
+## Part 9 — next
+
+1. **The outbox relay**, once there is a broker to publish to. The three
+   `/internal` endpoints are what it replaces.
+2. **Serving media in dev through one origin** (Caddy or the BFF), so the
+   web app does not talk to `:4002` directly.
+3. **An S3 adapter** behind the storage port, and backups (week 8).

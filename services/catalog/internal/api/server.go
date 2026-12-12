@@ -42,6 +42,14 @@ func (s *Server) Routes() *http.ServeMux {
 	})
 	mux.HandleFunc("POST /uploads", s.createUpload)
 	mux.HandleFunc("GET /uploads/{id}", s.getUpload)
+
+	// The worker's side. Pull rather than push: catalog does not know where
+	// workers are or how many there are, and a worker that is busy simply
+	// does not ask. When there is a broker these three go away and the
+	// worker's processing stays exactly as it is.
+	mux.HandleFunc("POST /internal/work/claim", s.claim)
+	mux.HandleFunc("POST /internal/uploads/{id}/published", s.published)
+	mux.HandleFunc("POST /internal/uploads/{id}/failed", s.failed)
 	return mux
 }
 
@@ -87,6 +95,17 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Asked for now, not guessed later. Deriving a title from a filename
+	// gives you tracks called "final_mix_v3 (1)" and no way to tell which
+	// were meant.
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	artist := strings.TrimSpace(r.URL.Query().Get("artist"))
+	if title == "" || len(title) > 300 || artist == "" || len(artist) > 200 {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed",
+			"A track needs a title and an artist", "pass ?title=…&artist=…")
+		return
+	}
+
 	// Cap before reading, not after. A body is only as large as you let it
 	// be, and Content-Length is a claim rather than a fact.
 	body := http.MaxBytesReader(w, r.Body, MaxUpload)
@@ -106,7 +125,7 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key)
+	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key, title, artist)
 	if err != nil {
 		// The row is what makes the object findable. Without it the bytes
 		// are unreachable, so take them back out rather than leave them.
@@ -132,6 +151,89 @@ func (s *Server) getUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view(upload))
+}
+
+type claimView struct {
+	UploadID    string `json:"uploadId"`
+	OriginalKey string `json:"originalKey"`
+	Title       string `json:"title"`
+	ArtistName  string `json:"artistName"`
+}
+
+func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
+	upload, err := s.store.Claim(r.Context())
+	if errors.Is(err, store.ErrNotFound) {
+		// Nothing to do is the normal answer, not an error. A worker polling
+		// an empty queue should not be reading error logs about it.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not claim work")
+		return
+	}
+	writeJSON(w, http.StatusOK, claimView{
+		UploadID:    upload.ID,
+		OriginalKey: upload.OriginalKey,
+		Title:       upload.Title,
+		ArtistName:  upload.ArtistName,
+	})
+}
+
+func (s *Server) published(w http.ResponseWriter, r *http.Request) {
+	var body store.Published
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "That is not a result")
+		return
+	}
+	if body.DurationMs <= 0 || len(body.Renditions) == 0 {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed",
+			"A published track needs a duration and at least one rendition")
+		return
+	}
+	// The media is already stored under this id, so a missing or malformed
+	// one means the rows would describe a track whose audio is elsewhere.
+	if _, err := uuid.Parse(body.TrackID); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed",
+			"A published track needs the id its media is stored under")
+		return
+	}
+
+	trackID, err := s.store.Publish(r.Context(), r.PathValue("id"), body)
+	if errors.Is(err, store.ErrNotFound) {
+		// Either it does not exist or it is not being worked on. Publishing
+		// twice would make a second track from one set of bytes.
+		fail(w, http.StatusConflict, "not_found", "That upload is not in progress")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not publish that")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"trackId": trackID})
+}
+
+func (s *Server) failed(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil ||
+		strings.TrimSpace(body.Reason) == "" {
+		// The column has a check constraint saying the same thing. Refusing
+		// here as well means the worker gets a readable answer instead of a
+		// constraint violation.
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "A failure needs a reason")
+		return
+	}
+	if err := s.store.MarkFailed(r.Context(), r.PathValue("id"), body.Reason); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(w, http.StatusNotFound, "not_found", "No such upload")
+			return
+		}
+		fail(w, http.StatusInternalServerError, "internal", "Could not record that")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type uploadView struct {
