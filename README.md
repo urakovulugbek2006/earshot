@@ -77,6 +77,7 @@ Start here. The documents are the project at this stage.
 | [Data modelling](docs/13-data-modelling.md) | Conceptual → logical → physical, where the model lives across five schemas, and the four decisions Earshot's model has to make |
 | [Conceptual model](docs/14-conceptual-model.md) | The entities, who owns them, what schema-per-service costs, and six open questions |
 | [API contract](packages/contracts/openapi/bff.yaml) | Every endpoint the browser may call, and the three checks that keep it honest |
+| [Media pipeline](docs/16-media-pipeline.md) | Upload to playable audio: why everything is re-encoded, the ladder, and what is actually verified |
 | [Logical model](docs/15-logical-model.md) | Fields, types, what may be empty, what the database refuses, and the thirteen columns with no foreign key |
 | [Threat model](docs/09-threat-model.md) | STRIDE over the trust boundaries of the C4 drawing, ranked assets, the controls already in place |
 | [Networking](docs/11-networking.md) | Public surface, room transport, media delivery arithmetic, timeouts and retries |
@@ -134,6 +135,7 @@ services/bff/         TypeScript — the only public door; holds the session coo
 services/catalog/     Go (migrations only so far) — artists, albums, tracks
 services/playback/    Go (migrations only so far) — queues, now playing
 services/social/      Go (migrations only so far) — rooms, chat, the library
+services/media-worker/ Go — probe, transcode to HLS, store
 packages/migrate/     The migration runner every service shares
 packages/tokens/      design/tokens.json -> CSS custom properties
 packages/ui/          Component library + Storybook

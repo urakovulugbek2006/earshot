@@ -179,6 +179,31 @@ jobs:
           path: apps/web/e2e-shots/
           if-no-files-found: ignore
 
+  # Go, and the part of the system that needs a real binary installed.
+  media-worker:
+    name: media-worker · go, real ffmpeg
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/media-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          # go.mod, not go.sum: the worker has no external dependencies, so
+          # there is no go.sum and setup-go would fail looking for one.
+          cache-dependency-path: services/media-worker/go.mod
+
+      # The tests transcode real audio. Mocking ffmpeg would test that we can
+      # build a command line, which is not the part that goes wrong.
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - run: gofmt -l . | tee /tmp/unformatted && test ! -s /tmp/unformatted
+      - run: go vet ./...
+      - run: go test ./...
+
   compose:
     name: docker compose is valid
     runs-on: ubuntu-latest

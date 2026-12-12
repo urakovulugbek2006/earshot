@@ -1,0 +1,119 @@
+# The media pipeline
+
+What happens between a file somebody uploads and a track somebody hears.
+
+**Status, 2026-12-12:** transcoding and storage are written and verified.
+Uploading and publishing are not; nor is the S3 adapter, for the reason in
+Part 4.
+
+---
+
+## Part 1 — the shape
+
+```
+upload  →  probe  →  reject or transcode  →  store  →  publish
+            │              │                  │
+            │              │                  └─ 3 renditions × 4 s segments
+            │              └─ ffmpeg, never the uploaded bytes
+            └─ is this audio? how long? is it a video file wearing a hat?
+```
+
+`services/media-worker`, in Go ([ADR-0002](adr/0002-backend-stack.md)):
+ffmpeg orchestration with bounded concurrency is what Go's context
+cancellation and `errgroup` are for.
+
+It has **no external dependencies** — standard library and ffmpeg. That is
+not a goal in itself, but it is worth noticing when it happens: there is no
+`go.sum`, nothing to audit, and nothing that can be yanked.
+
+## Part 2 — why everything is re-encoded
+
+The threat model asks for it, and this is where it is paid. **The bytes a
+user uploaded are never served.** What listeners get is output ffmpeg wrote
+from scratch, so a polyglot file, a malformed container or a crafted header
+never reaches a browser. The security property is a side effect of a thing
+we wanted anyway, which is the best kind.
+
+Probing happens first, because the cheapest way to survive a hostile upload
+is to spend as little as possible deciding to reject it:
+
+| Refused | Why |
+|---|---|
+| No audio stream | Not a song |
+| A video stream that is not cover art | A music service that quietly accepts video is a video service with extra steps |
+| Shorter than 1 s, longer than 30 min | A duration cap is a disk-space cap |
+| Unreadable duration | If ffprobe cannot say how long it is, nothing downstream can size anything |
+
+ffprobe's own error text is **not** handed to the user: it can quote parts of
+the file.
+
+## Part 3 — the ladder and the key layout
+
+Three qualities, four-second segments ([ADR-0016](adr/0016-segment-length-remeasured.md)).
+
+```
+tracks/7f/7f3a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90/128/index.m3u8
+tracks/7f/7f3a9c1e-.../128/s0000.ts
+```
+
+The first two characters of the id come before the id itself. ADR-0006 asked
+for this and here is where it is paid: a flat prefix holding a million
+objects lists slowly, and on real S3 it lands on one partition.
+
+Measured on a two-minute track:
+
+| Quality | Segments | Stored |
+|---|---|---|
+| 64k | 31 | 1.0 MiB |
+| 128k | 31 | 2.0 MiB |
+| 256k | 31 | 3.8 MiB |
+
+Thirty-one, not thirty: 120 s at 4 s leaves a remainder, and the last segment
+is short. A test asserts the count rather than assuming it, and another
+asserts the sizes grow with bitrate — without that, ffmpeg ignoring `-b:a`
+would produce three identical ladders and every other assertion would still
+pass.
+
+## Part 4 — storage is behind a port, and only one side of it is real
+
+`Store` has four methods: `Put`, `Get`, `Exists`, `Delete`. Narrow on
+purpose — an interface wide enough to express everything S3 can do is an
+interface nothing else can implement.
+
+**The filesystem adapter is written and tested.** It is not a stub: writes go
+to a temporary file and are renamed into place, so a reader never sees half a
+segment — the guarantee a bucket gives for free and `os.Create` does not. Its
+tests include the path-traversal cases, because a storage key is
+attacker-shaped data the moment uploads exist.
+
+**The S3 adapter is not written yet, and that is deliberate.** The MinIO
+server binary cannot be downloaded in the environment this was built in
+(`dl.min.io` is blocked by the egress proxy), so an S3 adapter here would be
+eighty lines nobody had run. The port is the part that matters
+architecturally; the adapter is a morning's work the day there is a bucket to
+point it at. Writing it now would mean claiming something works on the
+strength of having typed it.
+
+## Part 5 — what is verified, and how
+
+| Claim | How it was checked |
+|---|---|
+| Probing accepts audio and refuses text, video and 0.3 s files | Go tests, real ffprobe |
+| The ladder produces three renditions, 4 s segments, correct counts | Go tests, real ffmpeg |
+| Higher bitrate means more bytes | Go test comparing the three |
+| Every segment the playlist names is actually stored | Go test reading the playlist back |
+| Keys cannot escape the storage root | Go test with `../`, absolute and empty keys |
+| **The output plays** | A real two-minute track through the worker, then `hls.js` in Chromium: 120.02 s reported, playback advanced, a seek to 95.5 s landed and kept going |
+
+The last row is the one that matters. Files on a disk are not music.
+
+## Part 6 — next
+
+1. An upload endpoint on `catalog-svc`, writing an `uploads` row and the
+   source object.
+2. The worker triggered by that, rather than by hand. The trigger is a
+   Redpanda topic ([ADR-0007](adr/0007-transactional-outbox.md)) — also
+   blocked in this environment, so for now the CLI is the trigger.
+3. Signed playlists ([ADR-0017](adr/0017-signed-playlists.md)): the `.m3u8`
+   is generated per request with each segment URL signed, rather than served
+   as a static file.
