@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/sign"
 	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
 	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/transcode"
 )
@@ -22,8 +23,22 @@ func main() {
 		trackID = flag.String("track", "", "the track id it belongs to")
 		root    = flag.String("store", "./media", "where to write (a directory, for now)")
 		timeout = flag.Duration("timeout", 10*time.Minute, "give up after this long")
+		link    = flag.String("link", "", "print a signed URL for this storage key and exit")
+		base    = flag.String("base", "http://127.0.0.1:4002", "host to build the link against")
 	)
 	flag.Parse()
+
+	// Handy on its own: the fastest way to check whether a track is actually
+	// playable is to be handed a link to it.
+	if *link != "" {
+		secret := os.Getenv("MEDIA_SIGNING_SECRET")
+		if len(secret) < 32 {
+			fail(fmt.Errorf("MEDIA_SIGNING_SECRET must be at least 32 characters"))
+		}
+		fmt.Printf("%s/media/%s?%s\n",
+			*base, *link, sign.Sign([]byte(secret), *link, sign.ExpiryFor(time.Now())))
+		return
+	}
 
 	if *src == "" || *trackID == "" {
 		fmt.Fprintln(os.Stderr, "usage: worker -in song.wav -track <uuid> [-store ./media]")

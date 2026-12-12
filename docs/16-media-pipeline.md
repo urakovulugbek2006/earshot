@@ -111,7 +111,52 @@ nothing above it had to change.
 
 The last row is the one that matters. Files on a disk are not music.
 
-## Part 6 — next
+## Part 6 — serving it
+
+`cmd/mediad` is the media origin. It serves nothing without a valid
+signature ([ADR-0017](adr/0017-signed-playlists.md)).
+
+A playlist is **rewritten on the way out**: the stored manifest holds bare
+names (`s0000.ts`), and each one leaves with its own signature and the same
+expiry as the playlist that named it. Segments that outlived their manifest
+would be a quieter version of no expiry at all.
+
+Three things the implementation gets right, each because getting it wrong is
+silent:
+
+**The signature is checked before the object is looked up.** Checking
+existence first would make this a way for a stranger to ask which tracks
+exist. A missing key and a present one answer identically without a valid
+signature.
+
+**Expiries are rounded to the hour.** A signature covers the expiry, so
+signing `now + 6h` on every request gives every listener a different URL for
+the same segment — and a CDN keyed on the URL then caches nothing. The
+capacity model assumes 80–90% of segment requests never reach us; with
+per-request expiries that number is zero, and the first anyone hears of it is
+the bill. Links now live six to seven hours instead of exactly six, and
+everyone asking within the same hour gets byte-identical URLs.
+
+**`Access-Control-Allow-Origin: *`, not the requesting origin.** Media sit on
+their own host, so every fetch from the app is cross-origin. Reflecting the
+origin would mean `Vary: Origin`, which splits one cached segment into one
+copy per site — the same cache problem by another route. Narrowing it would
+protect nothing anyway: the signed URL *is* the capability, and anyone
+holding one can fetch it with curl.
+
+That last one was found by trying it. The unit tests passed, the playlist
+was correct, and hls.js reported `manifestLoadError` — a network error that
+was really a policy one.
+
+| Verified | How |
+|---|---|
+| An unsigned request is refused | Go test, and `curl` against the running server: 403 |
+| A signature for one key does not open another | Go test |
+| A rewritten expiry is refused | Go test |
+| Every segment of a real transcoded track is fetchable | Go test: transcode, serve, fetch each line of the manifest |
+| **A signed playlist plays in a browser** | Chromium with `hls.js`, cross-origin: 120.02 s, seek to 70 s landed, 19 requests, all 200 |
+
+## Part 7 — next
 
 1. An upload endpoint on `catalog-svc`, writing an `uploads` row and the
    source object.
