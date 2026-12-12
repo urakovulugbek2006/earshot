@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+
+import { SessionProvider } from './lib/session';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -12,7 +14,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   // asks for light and no explicit choice has been made.
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        {/* Above the router on purpose. A provider mounted inside a page
+            unmounts on navigation, which would drop the access token and,
+            later, stop the audio. */}
+        <SessionProvider>{children}</SessionProvider>
+      </body>
     </html>
   );
 }

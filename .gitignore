@@ -11,6 +11,7 @@ coverage/
 .eslintcache
 storybook-static/
 playwright-report/
+e2e-shots/
 test-results/
 blob-report/
 .playwright/

@@ -1,0 +1,172 @@
+'use client';
+
+/**
+ * The session, held above the router.
+ *
+ * Three decisions here, each with a reason that outlives this file:
+ *
+ * **The access token lives in a variable, not in storage.** `localStorage`
+ * and `sessionStorage` are readable by any script on the page, so putting it
+ * there would undo the httpOnly cookie. In memory it dies with the tab, which
+ * is why `restore()` exists.
+ *
+ * **Restoring a session is a refresh call.** On a reload the token is gone but
+ * the cookie is not, so the first thing the app does is ask the BFF to trade
+ * the cookie for a new token. That round trip is the visible cost of keeping
+ * the long-lived credential out of JavaScript's reach, and it is worth it.
+ *
+ * **A 401 is retried exactly once.** The token lasts fifteen minutes, so an
+ * expiry mid-session is normal, not exceptional: refresh and try again. Once,
+ * though — retrying a second time after a refresh that also failed is how you
+ * build an infinite loop against your own login endpoint.
+ */
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+
+export type User = {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  createdAt: string;
+};
+
+export type SessionState =
+  | { status: 'restoring' }
+  | { status: 'anonymous' }
+  | { status: 'signed-in'; user: User };
+
+/** The shape every failure arrives in — RFC 9457, from packages/contracts. */
+type Problem = { code?: string; title?: string; detail?: string; status?: number };
+
+export class RequestFailed extends Error {
+  constructor(readonly problem: Problem, readonly status: number) {
+    super(problem.title ?? `request failed with ${status}`);
+    this.name = 'RequestFailed';
+  }
+}
+
+type Ctx = {
+  state: SessionState;
+  signIn(email: string, password: string): Promise<void>;
+  register(email: string, password: string): Promise<void>;
+  signOut(): Promise<void>;
+  /** Calls the API with the access token, refreshing once if it has expired. */
+  authedFetch(path: string, init?: RequestInit): Promise<Response>;
+};
+
+const SessionContext = createContext<Ctx | null>(null);
+
+/** Same origin: next.config.ts rewrites /api/v1 to the BFF, so the cookie just works. */
+const API = '/api/v1';
+
+async function readProblem(res: Response): Promise<Problem> {
+  try {
+    return (await res.json()) as Problem;
+  } catch {
+    return { status: res.status, title: 'Something went wrong' };
+  }
+}
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<SessionState>({ status: 'restoring' });
+  const token = useRef<string | null>(null);
+
+  const adopt = useCallback((body: { user: User; accessToken: string }) => {
+    token.current = body.accessToken;
+    setState({ status: 'signed-in', user: body.user });
+  }, []);
+
+  const forget = useCallback(() => {
+    token.current = null;
+    setState({ status: 'anonymous' });
+  }, []);
+
+  /** Trades the httpOnly cookie for a fresh access token. */
+  const refresh = useCallback(async (): Promise<boolean> => {
+    const res = await fetch(`${API}/auth/refresh`, { method: 'POST' });
+    if (!res.ok) return false;
+    adopt(await res.json());
+    return true;
+  }, [adopt]);
+
+  useEffect(() => {
+    // A reload loses the token but not the cookie. No cookie, no session —
+    // which is the ordinary case for a first visit, not an error.
+    let cancelled = false;
+    void refresh().then((ok) => {
+      if (!cancelled && !ok) forget();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refresh, forget]);
+
+  const open = useCallback(
+    async (path: string, email: string, password: string) => {
+      const res = await fetch(`${API}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!res.ok) throw new RequestFailed(await readProblem(res), res.status);
+      adopt(await res.json());
+    },
+    [adopt]
+  );
+
+  const value = useMemo<Ctx>(
+    () => ({
+      state,
+      signIn: (email, password) => open('/auth/login', email, password),
+      register: (email, password) => open('/auth/register', email, password),
+
+      async signOut() {
+        // Clear locally whatever the server says. A logout that appears to
+        // fail leaves someone looking at a page they asked to leave.
+        try {
+          await fetch(`${API}/auth/logout`, { method: 'POST' });
+        } finally {
+          forget();
+        }
+      },
+
+      async authedFetch(path, init) {
+        const send = () =>
+          fetch(`${API}${path}`, {
+            ...init,
+            headers: {
+              ...(init?.headers ?? {}),
+              ...(token.current === null ? {} : { authorization: `Bearer ${token.current}` }),
+            },
+          });
+
+        const first = await send();
+        if (first.status !== 401) return first;
+
+        // Expired, most likely. One refresh, one retry, then give up.
+        if (!(await refresh())) {
+          forget();
+          return first;
+        }
+        return send();
+      },
+    }),
+    [state, open, refresh, forget]
+  );
+
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}
+
+export function useSession(): Ctx {
+  const ctx = useContext(SessionContext);
+  if (ctx === null) throw new Error('useSession must be used inside <SessionProvider>');
+  return ctx;
+}

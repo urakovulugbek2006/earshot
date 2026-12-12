@@ -128,7 +128,7 @@ docs/notes/           One-paragraph note per algorithm implemented by hand
 design/               Design tokens — the source of truth for every colour and scale
 spikes/               Throwaway code that answered one question, kept for its findings
 
-apps/web/             Next.js 15 — the client
+apps/web/             Next.js 15 — the client, and the browser test that proves the chain
 services/identity/    TypeScript — accounts, sessions, refresh-token rotation, HTTP
 services/bff/         TypeScript — the only public door; holds the session cookie
 services/catalog/     Go (migrations only so far) — artists, albums, tracks

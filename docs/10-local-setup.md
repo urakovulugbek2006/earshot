@@ -196,6 +196,32 @@ Only `:4000` is meant to be public. `:4001` listens on `0.0.0.0` so it works
 inside a container network, and in production it is reachable only from
 inside the cluster (`docs/11-networking.md` Part 2).
 
+## Seeing it work
+
+With the four processes up — Postgres, identity, the BFF and the web app —
+open <http://localhost:3000>, create an account, and you are signed in.
+
+Or let a browser do it:
+
+```bash
+pnpm --filter @earshot/web build
+(cd apps/web && pnpm exec next start --port 3000 &)
+pnpm --filter @earshot/web e2e
+```
+
+Seven checks through real Chromium. Two of them are the point of the whole
+session design:
+
+- **Reload the page and you stay signed in.** The access token lived in a
+  variable and is gone; the cookie is not, so the app trades it for a new
+  token before the first paint.
+- **`document.cookie` is empty.** The session cookie is there and the page
+  cannot see it. That is what `httpOnly` buys, and why an XSS on this app
+  would not become a stolen session.
+
+If this environment already has a Chromium that Playwright did not install,
+point at it: `PLAYWRIGHT_EXECUTABLE=/path/to/chromium`.
+
 ## A note on `pnpm test`
 
 Running the whole suite builds the web app first. That is not incidental:

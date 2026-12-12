@@ -105,6 +105,76 @@ jobs:
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
 
+  # The walking skeleton, driven by a real browser against the whole chain:
+  # Chromium -> Next -> BFF -> identity -> Postgres. Everything else in this
+  # file tests one layer; this is the only job that can tell you the layers
+  # are connected to each other.
+  e2e:
+    name: sign in · real browser, whole stack
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: earshot
+          POSTGRES_PASSWORD: earshot_dev_only
+          POSTGRES_DB: earshot
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U earshot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
+      ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
+      IDENTITY_URL: http://127.0.0.1:4001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: migrate
+        run: pnpm migrate all
+
+      - name: build the web app
+        run: pnpm --filter @earshot/web build
+
+      - name: install chromium
+        run: pnpm --filter @earshot/web exec playwright install --with-deps chromium
+
+      # Backgrounded, then waited for. Sleeping a fixed number of seconds is
+      # how a suite becomes flaky on a slow runner.
+      - name: start the services
+        run: |
+          node --experimental-strip-types services/identity/src/bin/serve.ts &
+          node --experimental-strip-types services/bff/src/bin/serve.ts &
+          (cd apps/web && pnpm exec next start --port 3000 &)
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:3000; do
+            for i in $(seq 1 60); do
+              curl -sf "$url" >/dev/null && break
+              [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
+              sleep 1
+            done
+            echo "$url is up"
+          done
+
+      - name: sign in
+        run: pnpm --filter @earshot/web e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-screenshot
+          path: apps/web/e2e-shots/
+          if-no-files-found: ignore
+
   compose:
     name: docker compose is valid
     runs-on: ubuntu-latest
