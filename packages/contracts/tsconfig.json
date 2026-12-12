@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    // No "types": the only file here is type-level assertions about the
+    // generated description. It touches no Node API, so pulling in @types/node
+    // would be a dependency bought for nothing.
+    "types": []
+  },
+  "include": ["test"]
+}

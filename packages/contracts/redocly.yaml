@@ -1,0 +1,12 @@
+# Telemetry is off: this project's API shape is not something to send to a
+# third party, and the proxy in CI blocks the call anyway.
+telemetry: off
+
+extends:
+  - recommended
+
+rules:
+  # A localhost server entry is the point of the development server entry.
+  # The rule exists to catch a placeholder left in a published description;
+  # ours is deliberate and documented beside it.
+  no-server-example.com: off

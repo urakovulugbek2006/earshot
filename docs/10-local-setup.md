@@ -139,9 +139,16 @@ has one. A single-engine suite would not have found that until deployment.
 pnpm tokens        # design/tokens.json -> packages/tokens/dist/theme.css
 ```
 
-The generated file is **not committed** — CI regenerates it and fails if the
-output differs from what the repo contains, so a hand-edit cannot survive
-review.
+The generated file is **not committed**: `dist/` is gitignored, so there is no
+copy in the repository for anyone to hand-edit. CI rebuilds it, which proves
+the build still works.
+
+*An earlier version of this file claimed CI also diffed the output against a
+committed copy. It did not, and could not: the only output is gitignored, so
+the `git diff` in that job was always clean. The job was removed on 2026-12-12
+rather than fixed, because the property it was meant to guarantee — no
+hand-edited generated file survives review — is already guaranteed by the
+gitignore.*
 
 The build is also the test. It fails on:
 
@@ -156,6 +163,24 @@ It is about a hundred dependency-free lines rather than Style Dictionary.
 Style Dictionary earns its keep across several output platforms (CSS, Swift,
 Kotlin); Earshot emits one. If a native client ever appears, swap the script
 and keep `tokens.json` untouched — that is what the DTCG format is for.
+
+## API contracts
+
+```bash
+pnpm contracts     # openapi/bff.yaml -> packages/contracts/dist/bff.d.ts
+```
+
+`packages/contracts/openapi/bff.yaml` is the source of truth for everything
+the browser may call. The TypeScript types are generated from it and are not
+committed, for the same reason the token CSS is not.
+
+Three things check it, and they catch different failures:
+
+| Check | Catches |
+|---|---|
+| `redocly lint` | A description that is not valid OpenAPI 3.1 |
+| `scripts/spec.test.mjs` | A description that is valid but breaks *our* rules — an untagged operation, an error that is not `problem+json`, an endpoint quietly made public, a `refreshToken` appearing in a response body |
+| `test/usage.ts` | A description that compiles to types the client cannot rely on. It never runs; it only has to typecheck |
 
 ## Everything at once
 

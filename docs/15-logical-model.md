@@ -327,5 +327,8 @@ crosses a schema boundary (ADR-0005), and that the library tables hold no
 reference into the room tables, which is the only thing keeping ADR-0018's
 exit clause real.
 
-Next: OpenAPI contracts, which are a projection of this model rather than a
-second invention of it.
+Then OpenAPI contracts, written on 2026-12-12 and living in
+`packages/contracts/openapi/bff.yaml` — a projection of this model rather than
+a second invention of it. Where the two deliberately differ, the contract says
+why: `Track.durationMs` is nullable in the table and required in the API,
+because no unpublished track is ever returned.

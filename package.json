@@ -14,7 +14,8 @@
     "tokens": "pnpm --filter @earshot/tokens build",
     "up": "docker compose up -d",
     "down": "docker compose down",
-    "migrate": "node --experimental-strip-types packages/migrate/src/cli.ts"
+    "migrate": "node --experimental-strip-types packages/migrate/src/cli.ts",
+    "contracts": "pnpm --filter @earshot/contracts build"
   },
   "devDependencies": {
     "turbo": "2.3.3",

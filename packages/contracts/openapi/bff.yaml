@@ -1,0 +1,1010 @@
+openapi: 3.1.0
+
+info:
+  title: Earshot public API
+  version: 0.1.0
+  summary: Everything the browser is allowed to call.
+  description: |
+    This is the **only** HTTP surface a client talks to. The five services
+    behind it are not reachable from the internet (ADR-0005, and
+    `docs/11-networking.md` Part 2). The one exception is the room WebSocket,
+    which clients open directly against `social-svc` because proxying it
+    through the BFF would buy nothing and cost latency.
+
+    Two things this description is deliberately stricter about than the
+    database is:
+
+    * `Track.durationMs` is **required here and nullable in the table**. A
+      track whose `published_at` is null is returned by no public query, and
+      by the time it is published the worker has written its duration. The
+      contract states the guarantee the queries actually provide, so no
+      client has to carry a branch for a case it can never see.
+    * `Album.kind` includes `single`, because a single is an album of one
+      track (ADR in `docs/14-conceptual-model.md`, Q2). Clients never meet a
+      track without an album.
+
+    Errors are RFC 9457 problem details. The `code` extension is the field to
+    switch on; `title` and `detail` are for humans and may be reworded.
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+
+servers:
+  - url: https://earshot.app/api/v1
+    description: Production
+  - url: http://localhost:4000/api/v1
+    description: The BFF in development
+
+tags:
+  - name: auth
+    description: Registration, sign-in, and the rotating refresh token.
+  - name: catalog
+    description: Artists, albums, tracks, search. Read-only to clients.
+  - name: playback
+    description: The queue, what is playing, and getting a playable URL.
+  - name: library
+    description: Playlists, likes, follows, recently played.
+  - name: rooms
+    description: Creating and joining rooms. Live playback is over WebSocket.
+
+security:
+  - accessToken: []
+
+paths:
+  # ── auth ───────────────────────────────────────────────────────────────
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Create an account and sign in
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '201':
+          description: |
+            Created. The refresh token is set as an httpOnly cookie and never
+            appears in the body — JavaScript must not be able to read it, so
+            an XSS does not become a stolen session.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '429':
+          $ref: '#/components/responses/Problem'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Sign in
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Credentials' }
+      responses:
+        '200':
+          description: Signed in.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401':
+          description: |
+            One response for a wrong password, an unknown address and a
+            malformed one. Telling them apart would say whether an address has
+            an account here.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429':
+          $ref: '#/components/responses/Problem'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Exchange the refresh cookie for a new access token
+      operationId: refreshSession
+      security: []
+      description: |
+        Single use. The old token is spent and a new one is set. If a spent
+        token is presented again, the whole family is revoked and this returns
+        401 — a stolen token is therefore not just limited, it is *detectable*.
+      responses:
+        '200':
+          description: Rotated.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401':
+          $ref: '#/components/responses/Problem'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke this session
+      operationId: logout
+      description: Signing out twice is not an error.
+      responses:
+        '204': { description: Signed out. }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /me:
+    get:
+      tags: [auth]
+      summary: The signed-in user
+      operationId: getMe
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          $ref: '#/components/responses/Problem'
+
+  # ── catalog ────────────────────────────────────────────────────────────
+  /search:
+    get:
+      tags: [catalog]
+      summary: Typo-tolerant search over tracks, artists, albums and playlists
+      operationId: search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: kind
+          in: query
+          description: Omit to search everything.
+          schema:
+            type: string
+            enum: [track, artist, album, playlist]
+        - name: genre
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: |
+            Results come from the search projection, which is built from the
+            event log and is therefore seconds behind the catalogue
+            (ADR-0007). A track published a moment ago may not be here yet.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchResults' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+
+  /artists/{artistId}:
+    get:
+      tags: [catalog]
+      summary: One artist
+      operationId: getArtist
+      parameters: [{ $ref: '#/components/parameters/ArtistId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Artist' } }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /artists/{artistId}/albums:
+    get:
+      tags: [catalog]
+      summary: An artist's albums, newest first
+      operationId: listArtistAlbums
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AlbumPage' } }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /albums/{albumId}:
+    get:
+      tags: [catalog]
+      summary: One album, with its tracks in order
+      operationId: getAlbum
+      parameters: [{ $ref: '#/components/parameters/AlbumId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/AlbumDetail' } }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /tracks/{trackId}:
+    get:
+      tags: [catalog]
+      summary: One track
+      operationId: getTrack
+      parameters: [{ $ref: '#/components/parameters/TrackId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Track' } }
+        '404':
+          description: |
+            Also returned for a withdrawn track. Tracks are never deleted
+            (`docs/15-logical-model.md`), so a playlist can hold one that is
+            no longer served; the client renders it as unavailable rather
+            than treating it as a broken link.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  # ── playback ───────────────────────────────────────────────────────────
+  /tracks/{trackId}/playback:
+    get:
+      tags: [playback]
+      summary: A playable, signed HLS playlist URL
+      operationId: getPlaybackTicket
+      parameters: [{ $ref: '#/components/parameters/TrackId' }]
+      description: |
+        The playlist URL carries a signature and an expiry (ADR-0017), and the
+        segment URLs inside it are signed with the same one. A room that stays
+        open all evening will outlive it, so a player that gets 403 on a
+        segment must come back here and resume — not treat it as fatal.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaybackTicket' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /playback/state:
+    get:
+      tags: [playback]
+      summary: Where this listener is, across devices
+      operationId: getPlaybackState
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaybackState' } }
+        '401': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [playback]
+      summary: Report position and whether audio is running
+      operationId: putPlaybackState
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaybackStateUpdate' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaybackState' } }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /queue:
+    get:
+      tags: [playback]
+      summary: The listener's own queue
+      operationId: getQueue
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Queue' } }
+        '401': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [playback]
+      summary: Clear the queue
+      operationId: clearQueue
+      responses:
+        '204': { description: Cleared. }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /queue/items:
+    post:
+      tags: [playback]
+      summary: Add a track to the queue
+      operationId: addQueueItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddQueueItem' }
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /queue/items/{itemId}:
+    patch:
+      tags: [playback]
+      summary: Move one item
+      operationId: moveQueueItem
+      parameters: [{ $ref: '#/components/parameters/ItemId' }]
+      description: |
+        Give the item its new neighbours and the server computes a key between
+        them. Moving one item writes one row — see fractional indexing in
+        `docs/05-patterns-and-algorithms.md`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoveItem' }
+      responses:
+        '200':
+          description: Moved.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [playback]
+      summary: Remove one item
+      operationId: removeQueueItem
+      parameters: [{ $ref: '#/components/parameters/ItemId' }]
+      responses:
+        '204': { description: Removed. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  # ── library ────────────────────────────────────────────────────────────
+  /me/playlists:
+    get:
+      tags: [library]
+      summary: The listener's playlists
+      operationId: listMyPlaylists
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaylistPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /me/recently-played:
+    get:
+      tags: [library]
+      summary: Recently played tracks, newest first
+      operationId: listRecentlyPlayed
+      parameters: [{ $ref: '#/components/parameters/Limit' }]
+      responses:
+        '200':
+          description: |
+            Kept by `playback`, not read from analytics: the analytics store is
+            fed through Kafka and is seconds behind, and this list has to show
+            the track that just finished.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /playlists:
+    post:
+      tags: [library]
+      summary: Create a playlist
+      operationId: createPlaylist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaylistInput' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Playlist' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /playlists/{playlistId}:
+    get:
+      tags: [library]
+      summary: One playlist with its tracks
+      operationId: getPlaylist
+      parameters: [{ $ref: '#/components/parameters/PlaylistId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaylistDetail' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    patch:
+      tags: [library]
+      summary: Rename, re-describe, or change who can see it
+      operationId: updatePlaylist
+      parameters: [{ $ref: '#/components/parameters/PlaylistId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaylistInput' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Playlist' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [library]
+      summary: Delete a playlist
+      operationId: deletePlaylist
+      parameters: [{ $ref: '#/components/parameters/PlaylistId' }]
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /playlists/{playlistId}/items:
+    post:
+      tags: [library]
+      summary: Add a track to a playlist
+      operationId: addPlaylistItem
+      parameters: [{ $ref: '#/components/parameters/PlaylistId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddPlaylistItem' }
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaylistItem' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /playlists/{playlistId}/items/{itemId}:
+    patch:
+      tags: [library]
+      summary: Move one track within a playlist
+      operationId: movePlaylistItem
+      parameters:
+        - $ref: '#/components/parameters/PlaylistId'
+        - $ref: '#/components/parameters/ItemId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MoveItem' }
+      responses:
+        '200':
+          description: Moved.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/PlaylistItem' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [library]
+      summary: Remove a track from a playlist
+      operationId: removePlaylistItem
+      parameters:
+        - $ref: '#/components/parameters/PlaylistId'
+        - $ref: '#/components/parameters/ItemId'
+      responses:
+        '204': { description: Removed. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /tracks/{trackId}/like:
+    put:
+      tags: [library]
+      summary: Like a track
+      operationId: likeTrack
+      parameters: [{ $ref: '#/components/parameters/TrackId' }]
+      description: |
+        PUT, not POST, because liking twice must mean the same as liking once.
+        The database agrees: `(user_id, track_id)` is the primary key, so the
+        second write is a key collision the use case swallows rather than a
+        duplicate row.
+      responses:
+        '204': { description: Liked. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [library]
+      summary: Unlike a track
+      operationId: unlikeTrack
+      parameters: [{ $ref: '#/components/parameters/TrackId' }]
+      responses:
+        '204': { description: Unliked. }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /artists/{artistId}/follow:
+    put:
+      tags: [library]
+      summary: Follow an artist
+      operationId: followArtist
+      parameters: [{ $ref: '#/components/parameters/ArtistId' }]
+      responses:
+        '204': { description: Following. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [library]
+      summary: Unfollow an artist
+      operationId: unfollowArtist
+      parameters: [{ $ref: '#/components/parameters/ArtistId' }]
+      responses:
+        '204': { description: Unfollowed. }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  # ── rooms ──────────────────────────────────────────────────────────────
+  /rooms:
+    post:
+      tags: [rooms]
+      summary: Open a room
+      operationId: createRoom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoomInput' }
+      responses:
+        '201':
+          description: Opened. The invite code is in the body; it is the only thing gating entry.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
+        '401': { $ref: '#/components/responses/Problem' }
+
+  /rooms/{roomId}:
+    get:
+      tags: [rooms]
+      summary: One room
+      operationId: getRoom
+      parameters: [{ $ref: '#/components/parameters/RoomId' }]
+      responses:
+        '200':
+          description: |
+            Presence is **not** here. Who is in the room right now lives in
+            Redis and arrives over the WebSocket, because it changes every few
+            seconds and is worthless by morning.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Room' } }
+        '404': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [rooms]
+      summary: Close a room
+      operationId: closeRoom
+      parameters: [{ $ref: '#/components/parameters/RoomId' }]
+      responses:
+        '204': { description: Closed. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /rooms/{roomId}/invite-code:
+    post:
+      tags: [rooms]
+      summary: Issue a fresh invite code
+      operationId: rotateInviteCode
+      parameters: [{ $ref: '#/components/parameters/RoomId' }]
+      description: |
+        Codes do not expire — an expiry breaks a room that is still in use.
+        Rotating is the same control with a better failure mode: the host
+        chooses the moment, and nobody already inside is thrown out.
+      responses:
+        '200':
+          description: Rotated.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /rooms/join:
+    post:
+      tags: [rooms]
+      summary: Join by invite code, and get the WebSocket to connect to
+      operationId: joinRoom
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inviteCode]
+              properties:
+                inviteCode: { type: string, minLength: 16, maxLength: 64 }
+      responses:
+        '200':
+          description: |
+            The ticket names the WebSocket URL and a short-lived token for it.
+            Everything live — the clock, the shared queue, presence, chat —
+            happens on that connection, not here.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/RoomTicket' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+
+components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Fifteen minutes. Held in memory by the client, never in storage the
+        page can read. When it expires the client calls `/auth/refresh`,
+        which reads the httpOnly cookie.
+
+  headers:
+    RefreshCookie:
+      description: |
+        `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`. Thirty days,
+        single use, rotated on every refresh.
+      schema: { type: string }
+
+  parameters:
+    ArtistId:
+      name: artistId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    AlbumId:
+      name: albumId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TrackId:
+      name: trackId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PlaylistId:
+      name: playlistId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ItemId:
+      name: itemId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque. Pass back what the previous page returned as `nextCursor`.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  responses:
+    Problem:
+      description: Something the client has to handle.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details. Switch on `code`, show `detail`.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri, examples: ['https://earshot.app/problems/email-taken'] }
+        title: { type: string, examples: ['That email is already registered'] }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string, format: uri }
+        code:
+          type: string
+          description: The stable machine-readable one. Never reworded without a version change.
+          enum:
+            - email_taken
+            - invalid_credentials
+            - session_expired
+            - refresh_reused
+            - not_found
+            - forbidden
+            - validation_failed
+            - rate_limited
+            - track_unavailable
+            - room_closed
+
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password:
+          type: string
+          minLength: 12
+          maxLength: 256
+          description: Length only, no composition rules — that is the NIST guidance and it is what the domain enforces.
+
+    User:
+      type: object
+      required: [id, email, emailVerified, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        emailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    Session:
+      type: object
+      required: [user, accessToken, expiresAt]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        accessToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+
+    Artist:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        bio: { type: ['string', 'null'] }
+        imageUrl: { type: ['string', 'null'], format: uri }
+        followed: { type: boolean, description: Present only when signed in. }
+
+    TrackArtist:
+      type: object
+      required: [id, name, role]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        role: { type: string, enum: [primary, featured] }
+
+    Album:
+      type: object
+      required: [id, title, kind, artist]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        kind: { type: string, enum: [album, ep, single] }
+        releasedOn: { type: ['string', 'null'], format: date }
+        artworkUrl: { type: ['string', 'null'], format: uri }
+        artist: { $ref: '#/components/schemas/Artist' }
+
+    AlbumDetail:
+      allOf:
+        - $ref: '#/components/schemas/Album'
+        - type: object
+          required: [tracks]
+          properties:
+            tracks:
+              type: array
+              items: { $ref: '#/components/schemas/Track' }
+
+    Track:
+      type: object
+      required: [id, title, durationMs, position, album, artists]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        durationMs:
+          type: integer
+          minimum: 1
+          description: |
+            Required, although the column is nullable. A track is public only
+            once published, and publishing happens after the worker has
+            probed the file.
+        position: { type: integer, minimum: 1 }
+        explicit: { type: boolean }
+        album: { $ref: '#/components/schemas/Album' }
+        artists:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/TrackArtist' }
+        tags:
+          type: array
+          items: { type: string }
+        liked: { type: boolean, description: Present only when signed in. }
+
+    PlaybackTicket:
+      type: object
+      required: [trackId, playlistUrl, expiresAt, renditions]
+      properties:
+        trackId: { type: string, format: uuid }
+        playlistUrl: { type: string, format: uri }
+        expiresAt: { type: string, format: date-time }
+        renditions:
+          type: array
+          description: What the client can switch between. The player picks; this is for display.
+          items:
+            type: object
+            required: [bitrateKbps, segmentSeconds]
+            properties:
+              bitrateKbps: { type: integer, enum: [64, 128, 256] }
+              segmentSeconds: { type: integer, examples: [4] }
+
+    PlaybackState:
+      type: object
+      required: [positionMs, isPlaying, updatedAt]
+      properties:
+        item: { oneOf: [{ $ref: '#/components/schemas/QueueItem' }, { type: 'null' }] }
+        positionMs: { type: integer, minimum: 0 }
+        isPlaying: { type: boolean }
+        deviceId: { type: ['string', 'null'] }
+        updatedAt: { type: string, format: date-time }
+
+    PlaybackStateUpdate:
+      type: object
+      required: [positionMs, isPlaying]
+      properties:
+        itemId: { type: ['string', 'null'], format: uuid }
+        positionMs: { type: integer, minimum: 0 }
+        isPlaying: { type: boolean }
+        deviceId: { type: string }
+
+    QueueItem:
+      type: object
+      required: [id, sortKey, track, addedAt]
+      properties:
+        id: { type: string, format: uuid }
+        sortKey: { type: string }
+        track: { $ref: '#/components/schemas/Track' }
+        addedBy: { type: ['string', 'null'], format: uuid, description: Who queued it. Shown in rooms. }
+        addedAt: { type: string, format: date-time }
+
+    Queue:
+      type: object
+      required: [id, items]
+      properties:
+        id: { type: string, format: uuid }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/QueueItem' }
+
+    AddQueueItem:
+      type: object
+      required: [trackId]
+      properties:
+        trackId: { type: string, format: uuid }
+        after:
+          type: ['string', 'null']
+          format: uuid
+          description: Put it straight after this item. Omit for the end of the queue.
+
+    MoveItem:
+      type: object
+      description: |
+        The item lands between these two. Both omitted is refused — it says
+        nothing about where to put it.
+      properties:
+        after: { type: ['string', 'null'], format: uuid }
+        before: { type: ['string', 'null'], format: uuid }
+
+    Playlist:
+      type: object
+      required: [id, title, visibility, trackCount, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, maxLength: 200 }
+        description: { type: ['string', 'null'], maxLength: 2000 }
+        visibility: { type: string, enum: [private, unlisted, public] }
+        trackCount: { type: integer, minimum: 0 }
+        updatedAt: { type: string, format: date-time }
+
+    PlaylistDetail:
+      allOf:
+        - $ref: '#/components/schemas/Playlist'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/PlaylistItem' }
+
+    PlaylistItem:
+      type: object
+      required: [id, sortKey, track, addedAt]
+      properties:
+        id: { type: string, format: uuid }
+        sortKey: { type: string }
+        track: { $ref: '#/components/schemas/Track' }
+        addedAt: { type: string, format: date-time }
+
+    PlaylistInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: ['string', 'null'], maxLength: 2000 }
+        visibility: { type: string, enum: [private, unlisted, public], default: private }
+
+    AddPlaylistItem:
+      type: object
+      required: [trackId]
+      properties:
+        trackId: { type: string, format: uuid }
+        after: { type: ['string', 'null'], format: uuid }
+
+    Room:
+      type: object
+      required: [id, name, hostId, queuePermission, createdAt, closed]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 80 }
+        hostId: { type: string, format: uuid }
+        queuePermission: { type: string, enum: [host_only, open] }
+        createdAt: { type: string, format: date-time }
+        closed: { type: boolean }
+
+    RoomDetail:
+      allOf:
+        - $ref: '#/components/schemas/Room'
+        - type: object
+          required: [inviteCode]
+          properties:
+            inviteCode:
+              type: string
+              description: Returned only to the host. It is the whole access control.
+
+    RoomInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        queuePermission: { type: string, enum: [host_only, open], default: host_only }
+
+    RoomTicket:
+      type: object
+      required: [room, socketUrl, socketToken, expiresAt]
+      properties:
+        room: { $ref: '#/components/schemas/Room' }
+        socketUrl: { type: string, format: uri, examples: ['wss://earshot.app/rooms/socket'] }
+        socketToken: { type: string, description: 'Short-lived, and for this room only.' }
+        expiresAt: { type: string, format: date-time }
+
+    SearchResults:
+      type: object
+      required: [tracks, artists, albums, playlists]
+      properties:
+        tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+        artists: { type: array, items: { $ref: '#/components/schemas/Artist' } }
+        albums: { type: array, items: { $ref: '#/components/schemas/Album' } }
+        playlists: { type: array, items: { $ref: '#/components/schemas/Playlist' } }
+
+    AlbumPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Album' } }
+        nextCursor: { type: ['string', 'null'] }
+
+    PlaylistPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Playlist' } }
+        nextCursor: { type: ['string', 'null'] }
+
+    TrackPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Track' } }
+        nextCursor: { type: ['string', 'null'] }
