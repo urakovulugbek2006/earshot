@@ -17,7 +17,12 @@ blob-report/
 .playwright/
 
 # ── Go ───────────────────────────────────────────────────────────────
-bin/
+# Anchored, not bare `bin/`. A bare pattern matches a directory called bin at
+# ANY depth, and it quietly swallowed services/*/src/bin/serve.ts -- the
+# entry points of both TypeScript services. They ran locally for days because
+# the files were on disk; the first clean checkout could not start them.
+/bin/
+services/*/bin/
 *.exe
 *.test
 *.out
