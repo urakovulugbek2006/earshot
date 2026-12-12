@@ -19,8 +19,16 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { Verifier } from './access-token.ts';
 import type { CatalogClient } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
+import type { SocialClient } from './social-client.ts';
 
 export const REFRESH_COOKIE = 'earshot_refresh';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Set by requireSession, read by the room handlers. */
+    earshotUser?: string;
+  }
+}
 
 /** Scoped to the one path that uses it, so it is not sent with every request. */
 const COOKIE_PATH = '/api/v1/auth';
@@ -28,6 +36,7 @@ const COOKIE_PATH = '/api/v1/auth';
 export type BffDeps = {
   identity: IdentityClient;
   catalog: CatalogClient;
+  social: SocialClient;
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
@@ -194,6 +203,118 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     // and a BFF that rewrites a URL is a BFF that can break one.
     return answer.body;
   });
+
+  /* ── rooms ─────────────────────────────────────────────────────────── */
+
+  /**
+   * Every route here needs a session, and none of them decides anything.
+   * The BFF says "this is user 7"; social-svc decides whether user 7 may
+   * open, close or enter a room — including whether to hand back a socket
+   * ticket, which is the one credential the browser gets for the
+   * connection the BFF is not on (ADR-0022).
+   *
+   * `preValidation`, not the handler: the session is checked *before* the
+   * body schema, so an anonymous caller gets 401 and learns nothing about
+   * our schemas. Fastify validates before the handler runs, so doing this
+   * inside the handler would answer 422 to a stranger with a bad body.
+   */
+  const requireSession = async (req: FastifyRequest, reply: FastifyReply) => {
+    const claim = await identify(req, deps);
+    if (claim === null) {
+      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
+    }
+    req.earshotUser = claim.userId;
+  };
+
+  const forward = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    then: (userId: string) => Promise<Answer<unknown>>
+  ) => {
+    // preValidation has already run and refused anyone without a session.
+    const answer = await then(req.earshotUser as string);
+    if (!answer.ok) return passThrough(reply, answer);
+    if (answer.status === 204) return reply.code(204).send();
+    return reply.code(answer.status === 201 ? 201 : 200).send(answer.body);
+  };
+
+  app.post(
+    '/api/v1/rooms',
+    {
+      preValidation: requireSession,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['name'],
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 80 },
+            queuePermission: { type: 'string', enum: ['host_only', 'open'] },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { name, queuePermission } = req.body as {
+        name: string;
+        queuePermission?: 'host_only' | 'open';
+      };
+      return forward(req, reply, (userId) =>
+        deps.social.createRoom({
+          userId,
+          name,
+          ...(queuePermission === undefined ? {} : { queuePermission }),
+        })
+      );
+    }
+  );
+
+  app.get('/api/v1/rooms/:roomId', { preValidation: requireSession }, async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    return forward(req, reply, (userId) => deps.social.room({ userId, roomId }));
+  });
+
+  app.delete('/api/v1/rooms/:roomId', { preValidation: requireSession }, async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    return forward(req, reply, (userId) => deps.social.closeRoom({ userId, roomId }));
+  });
+
+  app.post(
+    '/api/v1/rooms/:roomId/invite-code',
+    { preValidation: requireSession },
+    async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+      return forward(req, reply, (userId) => deps.social.rotateInviteCode({ userId, roomId }));
+    }
+  );
+
+  app.post(
+    '/api/v1/rooms/join',
+    {
+      preValidation: requireSession,
+      schema: {
+        body: {
+          type: 'object',
+          minProperties: 1,
+          additionalProperties: false,
+          properties: {
+            inviteCode: { type: 'string', minLength: 16, maxLength: 64 },
+            roomId: { type: 'string', minLength: 36, maxLength: 36 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { inviteCode, roomId } = req.body as { inviteCode?: string; roomId?: string };
+      return forward(req, reply, (userId) =>
+        deps.social.join({
+          userId,
+          ...(inviteCode === undefined ? {} : { inviteCode }),
+          ...(roomId === undefined ? {} : { roomId }),
+        })
+      );
+    }
+  );
 
   return app;
 }

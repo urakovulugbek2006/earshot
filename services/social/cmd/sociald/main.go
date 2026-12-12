@@ -1,0 +1,90 @@
+// Command sociald serves rooms: the REST half behind the BFF, and the sync
+// socket the browser connects to directly (ADR-0022).
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, need("DATABASE_URL"))
+	if err != nil {
+		die(err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		die(fmt.Errorf("the database is not answering: %w", err))
+	}
+
+	secret := need("ROOM_TICKET_SECRET")
+	if len(secret) < 32 {
+		die(errors.New("ROOM_TICKET_SECRET must be at least 32 characters"))
+	}
+
+	handler := api.New(store.New(pool), rooms.NewHub(rooms.NewClock()))
+	handler.Ticket = []byte(secret)
+	handler.SocketURL = env("SOCIAL_PUBLIC_URL", "ws://127.0.0.1:4004")
+	// The browser runs on the web app's origin, not this one.
+	handler.AllowedOrigins = []string{env("WEB_ORIGIN", "127.0.0.1:3000"), "localhost:3000"}
+
+	addr := ":" + env("PORT", "4004")
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		// No ReadTimeout and no WriteTimeout: they apply to the whole
+		// connection, and a WebSocket is meant to stay open for hours. The
+		// socket handler does its own deadlines per read and per write,
+		// which is where they belong.
+		IdleTimeout: 120 * time.Second,
+	}
+
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+
+	fmt.Printf("sociald listening on %s\n", addr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		die(err)
+	}
+	fmt.Println("sociald stopped")
+}
+
+func need(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		die(fmt.Errorf("%s is not set. See docs/10-local-setup.md", name))
+	}
+	return v
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func die(err error) {
+	fmt.Fprintln(os.Stderr, "sociald:", err)
+	os.Exit(1)
+}

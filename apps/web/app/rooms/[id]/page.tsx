@@ -1,0 +1,330 @@
+'use client';
+
+/**
+ * One room: the socket, the player, and enough numbers on screen to tell
+ * whether the thing actually works.
+ *
+ * The drift and offset readouts are not debug clutter. The whole claim of
+ * this feature is "under 250 ms apart", and a claim nobody can see is a
+ * claim nobody can check — including the person who built it.
+ */
+import Link from 'next/link';
+import { useParams, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { Button, Label, Panel, StatusChip } from '@earshot/ui';
+
+import { RoomSync, targetPositionMs, type Action, type RoomState } from '../../lib/room-sync';
+import { useSession } from '../../lib/session';
+
+type Room = {
+  id: string;
+  name: string;
+  hostId: string;
+  queuePermission: 'host_only' | 'open';
+  inviteCode?: string;
+};
+
+type Track = { id: string; title: string; durationMs: number; artists: { name: string }[] };
+
+const mmss = (ms: number) => {
+  const total = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+};
+
+export default function RoomPage() {
+  const params = useParams<{ id: string }>();
+  const search = useSearchParams();
+  const { state: session, authedFetch } = useSession();
+
+  const [room, setRoom] = useState<Room | null>(null);
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [members, setMembers] = useState<string[]>([]);
+  const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting');
+  const [clock, setClock] = useState<{ offsetMs: number; rttMs: number } | null>(null);
+  const [drift, setDrift] = useState<{ driftMs: number; action: Action } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [needsGesture, setNeedsGesture] = useState(false);
+
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const sync = useRef<RoomSync | null>(null);
+
+  const roomId = params.id;
+  const signedIn = session.status === 'signed-in';
+
+  /** A playback ticket per track, fetched when the room asks for one.
+   *  Playlist URLs expire (ADR-0017), so the room carries a track id and
+   *  never a URL — a room that outlives six hours would otherwise hand
+   *  latecomers a dead link. */
+  const resolveTrack = useCallback(
+    async (trackId: string) => {
+      const res = await authedFetch(`/tracks/${trackId}/playback`);
+      if (!res.ok) throw new Error('no playback ticket');
+      const { playlistUrl } = (await res.json()) as { playlistUrl: string };
+      return playlistUrl;
+    },
+    [authedFetch]
+  );
+
+  // The catalogue, so the host has something to put on.
+  useEffect(() => {
+    void fetch('/api/v1/tracks?limit=50')
+      .then((res) => (res.ok ? res.json() : { items: [] }))
+      .then((page: { items: Track[] }) => setTracks(page.items))
+      .catch(() => setTracks([]));
+  }, []);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    let cancelled = false;
+    const code = search.get('code');
+
+    void (async () => {
+      const res = await authedFetch('/rooms/join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(code === null ? { roomId } : { inviteCode: code }),
+      });
+      if (!res.ok) {
+        if (!cancelled) setError('That room is not open to you.');
+        return;
+      }
+      const ticket = (await res.json()) as {
+        room: Room;
+        socketUrl: string;
+        socketToken: string;
+      };
+      if (cancelled) return;
+      setRoom(ticket.room);
+
+      const element = audio.current;
+      if (element === null) return;
+      const engine = new RoomSync({
+        socketUrl: ticket.socketUrl,
+        socketToken: ticket.socketToken,
+        audio: element,
+        resolveTrack,
+        on: (event) => {
+          switch (event.type) {
+            case 'state':
+              return setRoomState(event.state);
+            case 'members':
+              return setMembers(event.members);
+            case 'clock':
+              return setClock({ offsetMs: event.offsetMs, rttMs: event.rttMs });
+            case 'drift':
+              return setDrift({ driftMs: event.driftMs, action: event.action });
+            case 'status':
+              return setConnection(event.status);
+            case 'error':
+              return setError(event.detail || event.code);
+          }
+        },
+      });
+      sync.current = engine;
+      engine.connect();
+    })();
+
+    return () => {
+      cancelled = true;
+      sync.current?.close();
+      sync.current = null;
+    };
+  }, [roomId, signedIn, search, authedFetch, resolveTrack]);
+
+  // The browser will not start audio without a gesture, and a room's first
+  // track usually starts because somebody else pressed play. So watch for
+  // the refusal and offer a button, rather than looking broken.
+  useEffect(() => {
+    const element = audio.current;
+    if (element === null) return;
+    const check = () => {
+      if (roomState?.status === 'playing' && element.paused) setNeedsGesture(true);
+      if (!element.paused) setNeedsGesture(false);
+    };
+    const id = setInterval(check, 1000);
+    return () => clearInterval(id);
+  }, [roomState]);
+
+  const mayControl =
+    room !== null &&
+    session.status === 'signed-in' &&
+    (room.queuePermission === 'open' || room.hostId === session.user.id);
+
+  const playing = roomState?.status === 'playing';
+  const nowTrack = tracks.find((t) => t.id === roomState?.trackId);
+
+  return (
+    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
+      <div className="mx-auto w-full max-w-2xl">
+        <header className="mb-8 flex items-end justify-between gap-4">
+          <div>
+            <h1 className="text-[22px] font-semibold tracking-tight">
+              {room?.name ?? 'Room'}
+            </h1>
+            <p className="mt-1 text-[11.5px] text-muted">
+              {room === null
+                ? 'Joining…'
+                : room.queuePermission === 'open'
+                  ? 'Anyone here can control playback.'
+                  : 'The host controls playback.'}
+            </p>
+          </div>
+          <Link href="/rooms">
+            <Button variant="quiet">Leave</Button>
+          </Link>
+        </header>
+
+        {error !== null && (
+          <p role="alert" data-testid="room-error" className="mb-4 text-[11.5px] text-error">
+            {error}
+          </p>
+        )}
+
+        <Panel
+          title="Now playing"
+          aside={
+            connection === 'open' ? (
+              playing ? (
+                <StatusChip tone="live">in sync</StatusChip>
+              ) : (
+                <StatusChip tone="neutral">paused</StatusChip>
+              )
+            ) : (
+              <StatusChip tone="warn">{connection}</StatusChip>
+            )
+          }
+        >
+          <div className="p-4">
+            <p className="text-[12.5px]" data-testid="room-track">
+              {nowTrack?.title ?? (roomState?.trackId === undefined ? 'Nothing yet' : 'Loading…')}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted">
+              {nowTrack?.artists.map((a) => a.name).join(', ') ?? ''}
+            </p>
+
+            {needsGesture && (
+              <div className="mt-3">
+                <Button
+                  variant="accent"
+                  size="sm"
+                  onClick={() => void audio.current?.play().then(() => setNeedsGesture(false))}
+                >
+                  Join playback
+                </Button>
+                <span className="ml-2 text-[11px] text-muted">
+                  Your browser needs one click before it will make a sound.
+                </span>
+              </div>
+            )}
+
+            <audio ref={audio} data-testid="room-audio" className="mt-3 w-full" controls={false} />
+
+            <div className="mt-4 flex items-center gap-2">
+              <Button
+                variant="accent"
+                size="sm"
+                disabled={!mayControl || roomState?.trackId === undefined}
+                onClick={() => (playing ? sync.current?.pause() : sync.current?.play())}
+              >
+                {playing ? 'Pause' : 'Play'}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!mayControl || roomState?.trackId === undefined}
+                onClick={() => sync.current?.seek(0)}
+              >
+                Restart
+              </Button>
+              {!mayControl && <span className="text-[11px] text-muted">Only the host can.</span>}
+            </div>
+          </div>
+        </Panel>
+
+        {/* The numbers that say whether the feature works. */}
+        <div className="mt-6 grid gap-6 sm:grid-cols-2">
+          <Panel title="Sync">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 p-4 font-mono text-[11px]">
+              <dt className="text-muted">clock offset</dt>
+              <dd data-testid="offset">{clock === null ? '—' : `${clock.offsetMs.toFixed(1)} ms`}</dd>
+              <dt className="text-muted">round trip</dt>
+              <dd>{clock === null ? '—' : `${clock.rttMs.toFixed(1)} ms`}</dd>
+              <dt className="text-muted">drift</dt>
+              <dd data-testid="drift">
+                {drift === null ? '—' : `${drift.driftMs.toFixed(0)} ms`}
+              </dd>
+              <dt className="text-muted">correcting</dt>
+              <dd>{drift?.action ?? '—'}</dd>
+              <dt className="text-muted">room position</dt>
+              <dd data-testid="room-position">
+                {roomState === null || sync.current === null
+                  ? '—'
+                  : mmss(targetPositionMs(roomState, sync.current.serverNowMs))}
+              </dd>
+              <dt className="text-muted">version</dt>
+              <dd>{roomState?.version ?? '—'}</dd>
+            </dl>
+          </Panel>
+
+          <Panel title="Here now" aside={<Label>{members.length}</Label>}>
+            <ul className="p-4 font-mono text-[11px]">
+              {members.map((m) => (
+                <li key={m} className="truncate text-muted">
+                  {m === (session.status === 'signed-in' ? session.user.id : '') ? 'you' : m.slice(0, 8)}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </div>
+
+        {room?.inviteCode !== undefined && (
+          <div className="mt-6">
+            <Panel title="Invite">
+              <div className="p-4">
+                <p className="text-[11.5px] text-muted">
+                  Anyone with this can come in. It does not expire; rotate it instead.
+                </p>
+                <code
+                  data-testid="invite-code"
+                  className="mt-2 block rounded-sm border border-hair bg-base p-2 font-mono text-[11px] break-all"
+                >
+                  {room.inviteCode}
+                </code>
+              </div>
+            </Panel>
+          </div>
+        )}
+
+        {mayControl && (
+          <div className="mt-6">
+            <Panel title="Put something on">
+              <ul>
+                {tracks.map((track) => (
+                  <li
+                    key={track.id}
+                    className="flex items-center gap-3 border-t border-hair px-4 py-3 first:border-t-0"
+                  >
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Load ${track.title}`}
+                      onClick={() => sync.current?.load(track.id)}
+                    >
+                      Load
+                    </Button>
+                    <span className="min-w-0 flex-1 truncate text-[12px]">{track.title}</span>
+                    <span className="font-mono text-[11px] text-muted">
+                      {mmss(track.durationMs)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}

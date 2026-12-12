@@ -28,3 +28,4 @@ Format: Context → Options → Decision → Consequences.
 | [0019](0019-fastify-not-nest.md) | Fastify for the TypeScript HTTP layer, not NestJS | Accepted |
 | [0020](0020-object-storage.md) | Media on the filesystem behind the storage port — MinIO was archived upstream | Accepted |
 | [0021](0021-who-mints-the-playback-ticket.md) | catalog-svc mints the playback ticket, because it owns the rendition keys | Accepted |
+| [0022](0022-the-sync-socket-skips-the-bff.md) | The room socket goes straight to social-svc, carrying a short-lived ticket | Accepted |

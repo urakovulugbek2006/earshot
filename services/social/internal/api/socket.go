@@ -1,0 +1,211 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/urakovulugbek2006/earshot/pkg/ticket"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
+)
+
+// What the server sends. One envelope with a type, because a client that
+// has to guess what arrived is a client that will guess wrong.
+type outbound struct {
+	Type    string       `json:"type"`
+	State   *rooms.State `json:"state,omitempty"`
+	Members []string     `json:"members,omitempty"`
+	You     string       `json:"you,omitempty"`
+	// Clock handshake: the client's own t0 handed back, and the server's
+	// time at the moment of the reply.
+	T0 float64 `json:"t0,omitempty"`
+	T1 int64   `json:"t1,omitempty"`
+	// Sent with every message, so a client can sanity-check its offset
+	// without a round trip.
+	ServerNowMs int64  `json:"serverNowMs,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+}
+
+type inbound struct {
+	Type       string  `json:"type"`
+	TrackID    string  `json:"trackId,omitempty"`
+	PositionMs int64   `json:"positionMs,omitempty"`
+	T0         float64 `json:"t0,omitempty"`
+}
+
+// socket is the live half of a room.
+//
+// The ticket is checked before anything else happens, and it is checked
+// against the room in the path -- a valid ticket for another room opens
+// nothing here.
+func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("id")
+	if len(s.Ticket) == 0 {
+		http.Error(w, "rooms are not configured", http.StatusInternalServerError)
+		return
+	}
+	userID, err := ticket.Check(s.Ticket, roomID, r.URL.Query().Get("ticket"), s.Now())
+	if err != nil {
+		// Before the upgrade, so the browser sees a status rather than a
+		// socket that opens and immediately closes.
+		http.Error(w, "no", http.StatusUnauthorized)
+		return
+	}
+	stored, err := s.store.Room(r.Context(), roomID)
+	if err != nil || stored.Closed() {
+		http.Error(w, "no such room", http.StatusNotFound)
+		return
+	}
+
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		// The browser connects from the app's origin, which in production
+		// is a different host from this service. The ticket is what
+		// authorises the connection, not the Origin header -- but the
+		// check is still named here rather than silently disabled.
+		OriginPatterns: s.AllowedOrigins,
+	})
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow() //nolint:errcheck
+
+	room := s.hub.Room(roomID, stored.HostUserID, stored.QueuePermission)
+	conn := rooms.NewConn(userID)
+	s.hub.Join(roomID, conn)
+	// Leave first, announce second, in one defer. Two separate defers run
+	// last-registered-first, which announced the member list while this
+	// connection was still in it -- so the room was never told anybody
+	// had gone.
+	defer func() {
+		s.hub.Leave(roomID, conn)
+		s.announceMembers(roomID)
+	}()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// The writer is a goroutine of its own so that a slow client blocks
+	// nothing: the hub drops into a buffer, this drains it.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-conn.Closed():
+				return
+			case msg := <-conn.Out:
+				// A write that takes five seconds is a client that is gone.
+				wctx, done := context.WithTimeout(ctx, 5*time.Second)
+				err := ws.Write(wctx, websocket.MessageText, msg)
+				done()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	// Everything the new arrival needs in one message: where the room is,
+	// who is here, who they are, and what time it is.
+	state := room.State()
+	s.tell(conn, outbound{
+		Type: "snapshot", State: &state, Members: s.hub.Members(roomID),
+		You: userID, ServerNowMs: s.hub.NowMs(),
+	})
+	s.announceMembers(roomID)
+
+	for {
+		// A browser that is gone sends no close frame, so silence is the
+		// only signal. Twice the heartbeat interval, then the connection
+		// is reaped rather than left to haunt the member list.
+		rctx, done := context.WithTimeout(ctx, 2*rooms.HeartbeatEvery)
+		_, data, err := ws.Read(rctx)
+		done()
+		if err != nil {
+			return
+		}
+
+		var msg inbound
+		if err := json.Unmarshal(data, &msg); err != nil {
+			s.tell(conn, outbound{Type: "error", Code: "malformed", Detail: "not json"})
+			continue
+		}
+
+		switch msg.Type {
+		case "ping":
+			// Half of the clock handshake. The client works out the offset;
+			// the server only says when it saw this.
+			s.tell(conn, outbound{Type: "pong", T0: msg.T0, T1: s.hub.NowMs()})
+
+		case "heartbeat":
+			// Says nothing except "still here", which is the point.
+
+		case "load", "play", "pause", "seek":
+			next, err := room.Apply(userID, rooms.Command{
+				Type: msg.Type, TrackID: msg.TrackID, PositionMs: msg.PositionMs,
+			}, s.hub.NowMs())
+			if err != nil {
+				s.tell(conn, outbound{Type: "error", Code: codeFor(err), Detail: err.Error()})
+				continue
+			}
+			// To everyone, including the sender: the server's version of
+			// events is the only one, and a client that applied its own
+			// command optimistically has to be corrected by the same
+			// message as everybody else.
+			s.broadcastState(roomID, next)
+
+		default:
+			s.tell(conn, outbound{Type: "error", Code: "unknown_command", Detail: msg.Type})
+		}
+	}
+}
+
+func codeFor(err error) string {
+	switch {
+	case errors.Is(err, rooms.ErrNotAllowed):
+		return "forbidden"
+	case errors.Is(err, rooms.ErrNoTrack):
+		return "nothing_loaded"
+	default:
+		return "bad_command"
+	}
+}
+
+func (s *Server) tell(c *rooms.Conn, msg outbound) {
+	if msg.ServerNowMs == 0 && msg.Type != "pong" {
+		msg.ServerNowMs = s.hub.NowMs()
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	select {
+	case c.Out <- data:
+	default:
+		c.Close()
+	}
+}
+
+func (s *Server) broadcastState(roomID string, state rooms.State) {
+	data, err := json.Marshal(outbound{Type: "state", State: &state, ServerNowMs: s.hub.NowMs()})
+	if err != nil {
+		return
+	}
+	s.hub.Broadcast(roomID, data)
+}
+
+func (s *Server) announceMembers(roomID string) {
+	data, err := json.Marshal(outbound{
+		Type: "members", Members: s.hub.Members(roomID), ServerNowMs: s.hub.NowMs(),
+	})
+	if err != nil {
+		return
+	}
+	s.hub.Broadcast(roomID, data)
+}

@@ -111,7 +111,7 @@ jobs:
   # tests one layer; this is the only job that can tell you the layers are
   # connected to each other.
   e2e:
-    name: sign in and listen · real browser, whole stack
+    name: sign in, listen and sync · real browser, whole stack
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -133,6 +133,8 @@ jobs:
       MEDIA_ROOT: /tmp/earshot-media
       IDENTITY_URL: http://127.0.0.1:4001
       CATALOG_URL: http://127.0.0.1:4003
+      SOCIAL_URL: http://127.0.0.1:4004
+      ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -177,8 +179,9 @@ jobs:
           go run ./services/catalog/cmd/catalogd &
           go run ./services/media-worker/cmd/mediad &
           go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
+          go run ./services/social/cmd/sociald &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4004/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -208,6 +211,33 @@ jobs:
 
       - name: listen
         run: pnpm --filter @earshot/web e2e:listen
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # A second track, and a long one, published only now so the listen
+      # suite above saw exactly one. The room suite plays continuously while
+      # it waits for the guest to notice a slow link, which can take two and
+      # a half minutes: a short track would simply end mid-test and every
+      # reading after that would be of a stopped player.
+      - name: publish a long track for the room
+        run: |
+          ffmpeg -v error -f lavfi -i "sine=frequency=220:duration=240,volume=0.4" \
+                 -ac 2 -ar 44100 /tmp/long.wav -y
+          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Uzoq%20kecha&artist=Nazira" \
+               -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
+               --data-binary @/tmp/long.wav
+          for i in $(seq 1 120); do
+            n=$(curl -sf http://127.0.0.1:4000/api/v1/tracks | grep -c "Uzoq kecha" || true)
+            [ "$n" != "0" ] && { echo "published"; break; }
+            [ "$i" = 120 ] && { echo "::error::the worker never published the long track"; exit 1; }
+            sleep 1
+          done
+
+      # Two browser contexts in one room, and the only test in the project
+      # that can answer the product's actual question: do two people hear
+      # the same second at the same time. Chrome again, for the codec.
+      - name: listen together
+        run: pnpm --filter @earshot/web e2e:room
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
@@ -255,6 +285,14 @@ jobs:
       - run: gofmt -l . | tee /tmp/unformatted && test ! -s /tmp/unformatted
       - run: go vet ./...
       - run: go test ./...
+
+      # The room hub is the only genuinely concurrent thing in the project: a
+      # map of live sockets written by every arrival and read by every
+      # broadcast. A data race in there does not fail a test, it corrupts a
+      # room under load, so these packages run a second time under the race
+      # detector. Not the whole module: the detector roughly triples the
+      # runtime, and the rest of the code is ordinary request handling.
+      - run: go test -race ./services/social/... ./pkg/...
 
   compose:
     name: docker compose is valid

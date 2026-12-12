@@ -176,13 +176,22 @@ pnpm --filter @earshot/bff dev            # :4000 — the public door
 go run ./services/catalog/cmd/catalogd    # :4003 — uploads and the catalogue
 go run ./services/media-worker/cmd/mediad # :4002 — the media origin
 go run ./services/media-worker/cmd/worker -loop   # transcodes whatever arrives
+go run ./services/social/cmd/sociald      # :4004 — rooms, and the sync socket
 ```
 
 The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`
-as well as `IDENTITY_URL`, and catalogd needs `MEDIA_SIGNING_SECRET` — the
-same value mediad verifies with, because catalog mints the playback tickets
-([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). All of these are in
-`.env.example`.
+and `SOCIAL_URL` as well as `IDENTITY_URL`, and catalogd needs
+`MEDIA_SIGNING_SECRET` — the same value mediad verifies with, because catalog
+mints the playback tickets
+([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). sociald needs
+`ROOM_TICKET_SECRET`, which nothing else needs: it both mints and checks that
+ticket. All of these are in `.env.example`.
+
+`:4004` is the one exception to "only the BFF is public". The browser opens
+the sync socket on it directly, because a WebSocket proxied through the BFF
+would double the round trip the whole feature is measured on
+([ADR-0022](adr/0022-the-sync-socket-skips-the-bff.md)). The REST half of the
+same service — opening a room, joining by code — still goes through the BFF.
 
 Check it is alive:
 
@@ -222,16 +231,37 @@ A second or two later it is at <http://localhost:3000/listen>, and pressing
 Play streams it. Browsing that page needs no account; playing does, because
 a ticket is bandwidth and bandwidth is a bill.
 
-Two browser suites, and they test different things:
+### Listening together
+
+With sociald up, <http://localhost:3000/rooms> opens a room and gives you a
+32-character invite code. Open the same room in a second browser profile — a
+private window is enough, it needs its own session — paste the code, and the
+two players stay inside a quarter of a second of each other. The host has the
+controls; a guest's are disabled, because the server decides who may steer
+and the page only reflects that.
+
+The room screen shows its own `offset`, `rtt` and `drift` under the controls.
+That is not debug clutter left behind: both of the real bugs in the sync code
+were found by watching those three numbers disagree with the network the
+browser was actually on.
+
+Three browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
 (cd apps/web && pnpm exec next start --port 3000 &)
 pnpm --filter @earshot/web e2e          # signing in
 pnpm --filter @earshot/web e2e:listen   # playing a track
+pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-The second one needs a published track to exist first. It checks that a
+The last two need a published track to exist first, and `e2e:room` needs a
+long one — it plays continuously while it waits for the guest to notice a
+degraded link, which can take a couple of minutes, so seed it with something
+like `duration=240` rather than the 14-second file above. It launches two
+browser contexts, puts the guest behind a deliberately slow proxy
+(`apps/web/e2e/lib/laggy-proxy.mjs`) and asserts both that the room holds
+together and that the host was not dragged down to the guest's connection. It checks that a
 stranger can see the catalogue, that pressing Play without an account is
 refused in words rather than silence, and then — with an account — that the
 audio element's `currentTime` actually advances. Nothing short of that

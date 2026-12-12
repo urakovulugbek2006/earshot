@@ -275,9 +275,93 @@ This is the most interesting test suite in the project.
    idiosyncratic, and `playbackRate` nudging behaves differently. Test on a real
    device, not the simulator.
 4. **HLS segment boundaries.** Seeking lands on keyframe/segment boundaries, so
-   your seek granularity is the segment duration. Use **2-second segments** in the
-   transcode ladder specifically to make room sync feasible — a 10 s segment length
-   would make this feature impossible. *This is a week-3 decision that determines
-   whether week 6 works, which is exactly why architecture-first matters.*
+   your seek granularity is the segment duration. A short segment makes room sync
+   feasible — a 10 s segment length would make this feature impossible. *This is a
+   week-3 decision that determines whether week 6 works, which is exactly why
+   architecture-first matters.* The ladder shipped with **4 seconds**, not the 2 this
+   page first guessed at: see [ADR-0016](adr/0016-segment-length-remeasured.md) for the
+   request-rate arithmetic that moved it. 4 s is still an order of magnitude below
+   the 250 ms budget, because seek granularity is not what sets the drift — the
+   browser seeks to an exact `currentTime` inside the segment it fetched.
 5. **`audio.currentTime` precision** varies by browser (some quantize to ~20 ms,
    some to the buffer size). Don't chase drift below your measurement precision.
+
+
+---
+
+## Implementation notes
+
+Written after the feature was built, so this part is a record rather than a
+plan. Where it contradicts the sections above, this part is what the code does.
+
+### What shipped
+
+| Piece | Where |
+| --- | --- |
+| Ticket minting and checking | `pkg/ticket` |
+| Room state machine | `services/social/internal/rooms/state.go` |
+| Connection registry and fan-out | `services/social/internal/rooms/hub.go` |
+| Rooms table and invite codes | `services/social/internal/store` |
+| REST half, behind the BFF | `services/social/internal/api/server.go` |
+| The socket itself | `services/social/internal/api/socket.go` |
+| Client-side clock and corrector | `apps/web/app/lib/room-sync.ts` |
+| The room screen | `apps/web/app/rooms/[id]/page.tsx` |
+
+The socket skips the BFF and the browser connects to social-svc directly;
+[ADR-0022](adr/0022-the-sync-socket-skips-the-bff.md) records why, and what
+would change it.
+
+### What the browser test measured
+
+`apps/web/e2e/room.mjs` drives two browser contexts through the real stack —
+sign-up, open a room, join by code, load, play, pause — and reads
+`audio.currentTime` out of both. Positions are read sequentially, so each
+reading is taken with its own wall-clock timestamp and corrected to a common
+instant before the two are compared; otherwise the test would be measuring its
+own round trips.
+
+| Condition | Apart | Budget |
+| --- | --- | --- |
+| Both on loopback | 1 ms | 250 ms |
+| Eight seconds later | 1 ms | 250 ms |
+| Guest on a 400 ms asymmetric link | 35 ms | 400 ms |
+| After a pause | 0 ms | 250 ms |
+
+The loopback numbers are a floor, not a result: two clients on one machine
+share a link with no latency worth measuring. The third row is the one that
+says something.
+
+### Two things the test taught us that no amount of design would have
+
+**Chromium's network emulation does not touch an open WebSocket.** The plan
+above says to degrade the guest with CDP `Network.emulateNetworkConditions`.
+It was tried, and the guest's measured round trip stayed at 0.8 ms through
+forty seconds of 400 ms emulated latency — the emulation applies to the
+network stack's request path, and a socket that is already upgraded is not on
+it. A suite built on that would have reported a perfect result on a connection
+it was not in fact degrading. The replacement is `apps/web/e2e/lib/laggy-proxy.mjs`,
+a small HTTP/CONNECT proxy that holds bytes for a settable number of
+milliseconds **per direction**, with Chromium started behind it. Symmetric
+latency turned out to be the uninteresting case: the four-timestamp handshake
+cancels it exactly, and the test read 0 ms apart. The asymmetric case is the
+real limit — the offset estimate is wrong by about `(down - up) / 2`, which
+is why the slow-link row above is the one with a number in it.
+
+**The clock estimate has to forget.** `ClockEstimate` kept the lowest-RTT
+sample it had ever seen, which is the right answer on a stable link and the
+wrong one the moment the link changes: the guest's round-trip readout sat at
+0.9 ms while it was demonstrably on a 400 ms connection, because a sample from
+before the slowdown was still winning. It now drops samples older than 90
+seconds, and resets outright after two consecutive samples far outside the
+current estimate. Both bugs were visible only because the page shows its own
+`offset`, `rtt` and `drift` — a diagnostic readout earns its place.
+
+### Still open
+
+- Reconnection resumes from a fresh snapshot, not from `last_version`; a client
+  that drops for a minute replays nothing.
+- One hub per process, so rooms do not yet span replicas. The fan-out seam is
+  `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
+- Host migration, chat and `dj_rotation` are designed above and not built.
+- No metrics are exported yet. The histograms listed under *Testing it* are the
+  intended shape.

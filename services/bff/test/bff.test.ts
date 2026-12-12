@@ -28,6 +28,7 @@ import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
 import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
+import type { Room, RoomTicket, SocialClient } from '../src/social-client.ts';
 
 const MIGRATIONS = new URL('../../identity/migrations', import.meta.url).pathname;
 const SECRET = 'test-secret-at-least-32-chars-long';
@@ -118,6 +119,66 @@ const fakeCatalog: CatalogClient = {
   },
 };
 
+/**
+ * social-svc is Go, so like catalog it cannot be injected here. This fake
+ * records who the BFF said was calling, which is the one thing these tests
+ * are about: the BFF forwards an identity and decides nothing.
+ *
+ * Whether social-svc then makes the right decision is tested where it can
+ * be -- in its own Go tests, over a real socket.
+ */
+const aRoom: Room = {
+  id: '55555555-5555-4555-8555-555555555555',
+  name: 'Friday night',
+  hostId: '66666666-6666-4666-8666-666666666666',
+  queuePermission: 'host_only',
+  createdAt: '2026-12-12T00:00:00Z',
+  closed: false,
+};
+
+const social: { calls: { what: string; userId: string; arg?: string | undefined }[] } = {
+  calls: [],
+};
+
+const fakeSocial: SocialClient = {
+  createRoom: async ({ userId, name }) => {
+    social.calls.push({ what: 'createRoom', userId, arg: name });
+    return { ok: true, status: 201, body: { ...aRoom, hostId: userId, inviteCode: 'a'.repeat(32) } };
+  },
+  room: async ({ userId, roomId }) => {
+    social.calls.push({ what: 'room', userId, arg: roomId });
+    return { ok: true, status: 200, body: aRoom };
+  },
+  closeRoom: async ({ userId, roomId }) => {
+    social.calls.push({ what: 'closeRoom', userId, arg: roomId });
+    return { ok: true, status: 204, body: null };
+  },
+  rotateInviteCode: async ({ userId, roomId }) => {
+    social.calls.push({ what: 'rotate', userId, arg: roomId });
+    return { ok: true, status: 200, body: { ...aRoom, inviteCode: 'b'.repeat(32) } };
+  },
+  join: async ({ userId, inviteCode, roomId }) => {
+    social.calls.push({ what: 'join', userId, arg: inviteCode ?? roomId });
+    if (inviteCode === 'c'.repeat(32)) {
+      return {
+        ok: false,
+        status: 404,
+        problem: { type: 'x', title: 'No room with that code', status: 404, code: 'not_found' },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        room: aRoom,
+        socketUrl: 'ws://social.test/rooms/55555555-5555-4555-8555-555555555555/socket',
+        socketToken: 'room.user.1.sig',
+        expiresAt: '2030-01-01T00:00:00Z',
+      } as RoomTicket,
+    };
+  },
+};
+
 before(async () => {
   db = new PGlite();
   const sql = db as unknown as Sql;
@@ -136,6 +197,7 @@ before(async () => {
   app = makeApp({
     identity: injectingClient(identity),
     catalog: fakeCatalog,
+    social: fakeSocial,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
   });
@@ -342,5 +404,88 @@ describe('the catalogue', () => {
       headers: { authorization: `Bearer ${accessToken.slice(0, -2)}xx` },
     });
     assert.equal(res.statusCode, 401);
+  });
+});
+
+describe('rooms', () => {
+  const signedIn = async () => {
+    const { user, accessToken } = (await register()).json();
+    return { userId: user.id, headers: { authorization: `Bearer ${accessToken}` } };
+  };
+
+  it('needs a session for every room route', async () => {
+    for (const [method, url] of [
+      ['POST', '/api/v1/rooms'],
+      ['GET', `/api/v1/rooms/${aRoom.id}`],
+      ['DELETE', `/api/v1/rooms/${aRoom.id}`],
+      ['POST', `/api/v1/rooms/${aRoom.id}/invite-code`],
+      ['POST', '/api/v1/rooms/join'],
+    ] as const) {
+      const res = await app.inject({ method, url, payload: { name: 'x', inviteCode: 'a'.repeat(32) } });
+      assert.equal(res.statusCode, 401, `${method} ${url}`);
+    }
+  });
+
+  it('forwards the signed-in user and nothing else', async () => {
+    const { userId, headers } = await signedIn();
+    social.calls.length = 0;
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/rooms',
+      headers,
+      payload: { name: 'Friday night' },
+    });
+    assert.equal(res.statusCode, 201);
+    assert.deepEqual(social.calls, [{ what: 'createRoom', userId, arg: 'Friday night' }]);
+    // The host gets the code back, because social decided to send it.
+    assert.equal(res.json().inviteCode.length, 32);
+  });
+
+  it('refuses a room with no name or an invented permission', async () => {
+    const { headers } = await signedIn();
+    for (const payload of [
+      {},
+      { name: '' },
+      { name: 'x'.repeat(81) },
+      { name: 'x', queuePermission: 'anarchy' },
+      { name: 'x', hostId: 'me' },
+    ]) {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/rooms', headers, payload });
+      assert.equal(res.statusCode, 422, JSON.stringify(payload));
+    }
+  });
+
+  it('hands back the socket ticket as social minted it', async () => {
+    const { headers } = await signedIn();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/rooms/join',
+      headers,
+      payload: { inviteCode: 'a'.repeat(32) },
+    });
+    assert.equal(res.statusCode, 200);
+    const ticket = res.json();
+    assert.match(ticket.socketUrl, /\/socket$/);
+    assert.equal(ticket.socketToken, 'room.user.1.sig');
+  });
+
+  it('passes social\'s refusal through rather than inventing one', async () => {
+    const { headers } = await signedIn();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/rooms/join',
+      headers,
+      payload: { inviteCode: 'c'.repeat(32) },
+    });
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.json().code, 'not_found');
+  });
+
+  it('answers 204 to a close, with no body', async () => {
+    const { headers } = await signedIn();
+    const res = await app.inject({ method: 'DELETE', url: `/api/v1/rooms/${aRoom.id}`, headers });
+    assert.equal(res.statusCode, 204);
+    assert.equal(res.body, '');
   });
 });

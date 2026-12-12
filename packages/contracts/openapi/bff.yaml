@@ -646,9 +646,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [inviteCode]
+              description: |
+                An invite code, or -- for the host coming back to a room
+                they opened -- its id. The host pasting their own code back
+                to themselves is a step with no purpose.
+              minProperties: 1
               properties:
                 inviteCode: { type: string, minLength: 16, maxLength: 64 }
+                roomId:
+                  type: string
+                  format: uuid
+                  description: Accepted only from the room's host.
       responses:
         '200':
           description: |

@@ -152,9 +152,14 @@ export default function Listen() {
             <h1 className="text-[22px] font-semibold tracking-tight">Earshot</h1>
             <p className="mt-1 text-[11.5px] text-muted">Everything published, newest first.</p>
           </div>
-          <Link href="/">
-            <Button variant="quiet">{state.status === 'signed-in' ? 'Account' : 'Sign in'}</Button>
-          </Link>
+          <div className="flex gap-2">
+            <Link href="/rooms">
+              <Button variant="ghost">Rooms</Button>
+            </Link>
+            <Link href="/">
+              <Button variant="quiet">{state.status === 'signed-in' ? 'Account' : 'Sign in'}</Button>
+            </Link>
+          </div>
         </header>
 
         <Panel

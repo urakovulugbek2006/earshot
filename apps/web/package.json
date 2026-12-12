@@ -8,9 +8,10 @@
     "start": "next start --port 3000",
     "lint": "next lint --max-warnings 0",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/check-css.mjs",
+    "test": "node scripts/check-css.mjs && node --test --experimental-strip-types test/*.test.ts",
     "e2e": "node e2e/sign-in.mjs",
-    "e2e:listen": "node e2e/listen.mjs"
+    "e2e:listen": "node e2e/listen.mjs",
+    "e2e:room": "node e2e/room.mjs"
   },
   "dependencies": {
     "@earshot/tokens": "workspace:*",

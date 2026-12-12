@@ -80,6 +80,9 @@ export default function Home() {
                 <Link href="/listen">
                   <Button variant="accent">Listen</Button>
                 </Link>
+                <Link href="/rooms">
+                  <Button variant="ghost">Rooms</Button>
+                </Link>
                 <Link href="/gallery">
                   <Button variant="quiet">Design gallery</Button>
                 </Link>
