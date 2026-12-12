@@ -28,10 +28,15 @@ export type RoomEvent =
   | { type: 'members'; members: string[] }
   | { type: 'clock'; offsetMs: number; rttMs: number }
   | { type: 'drift'; driftMs: number; action: Action }
-  | { type: 'status'; status: 'connecting' | 'open' | 'closed' }
+  | { type: 'status'; status: ConnectionStatus }
   | { type: 'error'; code: string; detail: string };
 
 export type Action = 'none' | 'nudge' | 'seek' | 'reload';
+
+/** `reconnecting` is its own state, not a flavour of `closed`: a page that
+ *  says "closed" while it is in fact coming back makes people reload, which
+ *  is the one thing that actually loses their place. */
+export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
 /* ── the thresholds, in one place so they can be argued with ──────────────
    Below 50 ms nobody can hear it, and correcting costs an artefact you can.
@@ -51,6 +56,25 @@ const SEEK_COOLDOWN_MS = 5_000;
 const TICK_MS = 1_000;
 const RESYNC_EVERY_MS = 30_000;
 const HEARTBEAT_MS = 10_000;
+
+/* ── reconnecting ─────────────────────────────────────────────────────────
+   A socket dies for two quite different reasons: this one client's network
+   blinked, or the service restarted and every client in every room is about
+   to come back at once. The backoff is for the second case — a fixed delay
+   turns a deploy into a thundering herd, and the jitter is what spreads it.
+   The cap is low because the audio keeps playing while the socket is gone:
+   waiting a minute to reconnect means a minute of nobody correcting drift. */
+const RECONNECT_BASE_MS = 500;
+const RECONNECT_CAP_MS = 10_000;
+const RECONNECT_JITTER = 0.25;
+
+/** Delay before attempt n (0-based), with jitter. Pure, so it has a test
+ *  rather than a stopwatch. */
+export function backoffMs(attempt: number, random: () => number = Math.random): number {
+  const flat = Math.min(RECONNECT_BASE_MS * 2 ** Math.max(0, attempt), RECONNECT_CAP_MS);
+  // ±25%: enough to spread a herd, not enough to make the wait surprising.
+  return Math.round(flat * (1 + (random() * 2 - 1) * RECONNECT_JITTER));
+}
 
 /** performance.now(), never Date.now(): the latter jumps when NTP corrects
  *  the system clock or the user changes timezone, and a clock that jumps
@@ -151,8 +175,12 @@ export function actionFor(driftMs: number, canSeek: boolean): Action {
 }
 
 export type RoomSyncOptions = {
-  socketUrl: string;
-  socketToken: string;
+  /** Fetches a socket address and a fresh ticket. Called for every attempt,
+   *  not once: tickets live 60 seconds (pkg/ticket), so a reconnect after a
+   *  two-minute tunnel needs a new one. Returning null means the room is no
+   *  longer open to this user — a closed room, a revoked invite — and the
+   *  client stops trying rather than hammering a door that will not open. */
+  ticket(): Promise<{ socketUrl: string; socketToken: string } | null>;
   audio: HTMLAudioElement;
   /** Turns a track id into a playable URL. The room never carries one:
    *  playlist URLs expire (ADR-0017) and the room may outlive them. */
@@ -167,8 +195,15 @@ export class RoomSync {
   private loadedTrack: string | null = null;
   private timers: ReturnType<typeof setInterval>[] = [];
   private startTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSeekAt = -Infinity;
   private stopped = false;
+  private attempt = 0;
+  /** The last correction, folded into the next heartbeat. The server cannot
+   *  measure drift — it happens in two browsers — so this is how the
+   *  product's central claim becomes a number on a graph. */
+  private report: { driftMs: number; action: Action } | null = null;
+  private onVisible: (() => void) | null = null;
 
   private readonly o: RoomSyncOptions;
 
@@ -180,34 +215,110 @@ export class RoomSync {
   }
 
   connect(): void {
-    this.o.on({ type: 'status', status: 'connecting' });
-    const url = `${this.o.socketUrl}?ticket=${encodeURIComponent(this.o.socketToken)}`;
-    const ws = new WebSocket(url);
-    this.ws = ws;
-
-    ws.onopen = () => {
-      this.o.on({ type: 'status', status: 'open' });
-      // Eight samples 200 ms apart, as the room fills. Enough to find a
-      // good one; few enough to be done before the first track starts.
-      for (let i = 0; i < 8; i++) setTimeout(() => this.ping(), i * 200);
-      this.timers.push(setInterval(() => this.ping(), RESYNC_EVERY_MS));
-      this.timers.push(setInterval(() => this.send({ type: 'heartbeat' }), HEARTBEAT_MS));
-      this.timers.push(setInterval(() => void this.correct(), TICK_MS));
-    };
-
-    ws.onclose = () => {
-      this.o.on({ type: 'status', status: 'closed' });
-      this.clearTimers();
-    };
-
-    ws.onmessage = (ev) => void this.receive(ev);
+    void this.open('connecting');
+    // Coming back to a backgrounded tab: setTimeout is clamped to a second
+    // or more in the background, so the clock samples in there are late and
+    // the drift corrector has been running on stale information. Resample
+    // immediately rather than waiting up to thirty seconds for the next
+    // scheduled resync.
+    if (typeof document !== 'undefined' && this.onVisible === null) {
+      this.onVisible = () => {
+        if (document.visibilityState === 'visible') this.ping();
+      };
+      document.addEventListener('visibilitychange', this.onVisible);
+    }
   }
 
   close(): void {
     this.stopped = true;
     this.clearTimers();
+    if (this.onVisible !== null && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisible);
+      this.onVisible = null;
+    }
     this.ws?.close();
     this.ws = null;
+  }
+
+  private async open(status: 'connecting' | 'reconnecting'): Promise<void> {
+    if (this.stopped) return;
+    this.o.on({ type: 'status', status });
+
+    let credentials: { socketUrl: string; socketToken: string } | null;
+    try {
+      credentials = await this.o.ticket();
+    } catch {
+      // Could not even ask — usually the network, sometimes a BFF restart.
+      // Worth retrying: the room itself said nothing.
+      this.retry();
+      return;
+    }
+    if (credentials === null) {
+      // An answer, and the answer is no. Retrying would be a loop.
+      this.stopped = true;
+      this.o.on({ type: 'status', status: 'closed' });
+      this.o.on({ type: 'error', code: 'room_closed', detail: 'That room is no longer open.' });
+      return;
+    }
+    if (this.stopped) return;
+
+    // The version this client last saw, so the server can say whether
+    // anything happened while it was away. A resume that missed nothing
+    // costs no re-seek, which is the difference between a blink and a jump.
+    const resume = this.state === null ? '' : `&last_version=${this.state.version}`;
+    const url = `${credentials.socketUrl}?ticket=${encodeURIComponent(credentials.socketToken)}${resume}`;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.attempt = 0;
+      this.o.on({ type: 'status', status: 'open' });
+      // Eight samples 200 ms apart, as the room fills. Enough to find a
+      // good one; few enough to be done before the first track starts.
+      for (let i = 0; i < 8; i++) setTimeout(() => this.ping(), i * 200);
+      this.timers.push(setInterval(() => this.ping(), RESYNC_EVERY_MS));
+      this.timers.push(setInterval(() => this.heartbeat(), HEARTBEAT_MS));
+      this.timers.push(setInterval(() => void this.correct(), TICK_MS));
+    };
+
+    ws.onclose = () => {
+      this.clearTimers();
+      if (this.stopped) {
+        this.o.on({ type: 'status', status: 'closed' });
+        return;
+      }
+      this.retry();
+    };
+
+    ws.onmessage = (ev) => void this.receive(ev);
+  }
+
+  private retry(): void {
+    if (this.stopped || this.retryTimer !== null) return;
+    const wait = backoffMs(this.attempt);
+    this.attempt++;
+    this.o.on({ type: 'status', status: 'reconnecting' });
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.open('reconnecting');
+    }, wait);
+  }
+
+  /** The heartbeat says "still here", and carries this client's own
+   *  measurements if it has made any since the last one. */
+  private heartbeat(): void {
+    const report = this.report;
+    this.report = null;
+    if (report === null) {
+      this.send({ type: 'heartbeat' });
+      return;
+    }
+    this.send({
+      type: 'heartbeat',
+      driftMs: report.driftMs,
+      rttMs: this.clock.rttMs,
+      action: report.action,
+    });
   }
 
   /** Commands. The server decides; this only asks. */
@@ -241,6 +352,8 @@ export class RoomSync {
     this.timers = [];
     if (this.startTimer !== null) clearTimeout(this.startTimer);
     this.startTimer = null;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   private async receive(ev: MessageEvent): Promise<void> {
@@ -267,8 +380,17 @@ export class RoomSync {
           this.o.on({ type: 'members', members: msg['members'] as string[] });
         }
         if (state === undefined) return;
+        const resumed =
+          msg['resumed'] === true &&
+          state.trackId === this.loadedTrack &&
+          !this.o.audio.paused;
         this.state = state;
         this.o.on({ type: 'state', state });
+        // A resume that missed nothing: the audio element never stopped, so
+        // re-applying would seek it for no reason. Leave it playing and let
+        // the once-a-second corrector take care of whatever it drifted while
+        // the socket was down.
+        if (resumed) return;
         await this.apply(state);
         return;
       }
@@ -341,6 +463,7 @@ export class RoomSync {
     const drift = audio.currentTime * 1000 - target;
     const canSeek = mono() - this.lastSeekAt > SEEK_COOLDOWN_MS;
     const action = actionFor(drift, canSeek);
+    this.report = { driftMs: drift, action };
     this.o.on({ type: 'drift', driftMs: drift, action });
 
     switch (action) {

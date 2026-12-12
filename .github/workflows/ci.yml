@@ -241,6 +241,20 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
+      # The room suite kills the guest's socket, so a resumed reconnect must
+      # have been counted. This asserts the whole metrics path -- browser
+      # heartbeat to exported counter -- rather than that the file compiles.
+      - name: the metrics saw it happen
+        run: |
+          m=$(curl -sf 127.0.0.1:9404/metrics)
+          echo "$m" | grep -E '^earshot_' | grep -vE '_bucket|_created'
+          resumed=$(echo "$m" | awk -F' ' '/^earshot_room_joins_total\{kind="current"\}/ {print $2}')
+          [ -n "$resumed" ] && [ "${resumed%.*}" -ge 1 ] || {
+            echo "::error::no reconnect was counted as resumed"; exit 1; }
+          drift=$(echo "$m" | awk -F' ' '/^earshot_room_sync_drift_seconds_count/ {print $2}')
+          [ -n "$drift" ] && [ "${drift%.*}" -ge 1 ] || {
+            echo "::error::no client ever reported its drift"; exit 1; }
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -19,12 +19,19 @@
  * clock handshake cancels symmetric latency exactly, and its error is
  * bounded by the *asymmetry*. A proxy that could only add the same delay
  * both ways would make the sync look perfect and prove nothing.
+ *
+ * `cut` destroys every tunnel open through it, which is what a dropped
+ * connection looks like from the browser: no close frame, no warning, just
+ * a socket that stops. Killing the service instead would test the same
+ * thing for every client at once, which is a different failure.
  */
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
 
 export function startLaggyProxy({ port = 0, up = 0, down = 0 } = {}) {
   const delay = { up, down };
+  /** Every socket pair currently tunnelled, so they can be cut. */
+  const tunnels = new Set();
 
   /** Pipes a -> b, holding every chunk for the current latency. */
   const lag = (from, to, direction) => {
@@ -74,6 +81,11 @@ export function startLaggyProxy({ port = 0, up = 0, down = 0 } = {}) {
       lag(clientSocket, upstream, 'up');
       lag(upstream, clientSocket, 'down');
     });
+    const pair = { clientSocket, upstream };
+    tunnels.add(pair);
+    const forget = () => tunnels.delete(pair);
+    clientSocket.on('close', forget);
+    upstream.on('close', forget);
     upstream.on('error', () => clientSocket.destroy());
     clientSocket.on('error', () => upstream.destroy());
   });
@@ -86,6 +98,18 @@ export function startLaggyProxy({ port = 0, up = 0, down = 0 } = {}) {
         setLatency: ({ up: u = 0, down: d = 0 }) => {
           delay.up = u;
           delay.down = d;
+        },
+        /** Drop every open tunnel, as a flaky link or a restarted pod does.
+         *  Returns how many were cut, so a test can assert it cut something
+         *  rather than quietly cutting nothing. */
+        cut: () => {
+          const n = tunnels.size;
+          for (const { clientSocket, upstream } of tunnels) {
+            clientSocket.destroy();
+            upstream.destroy();
+          }
+          tunnels.clear();
+          return n;
         },
         close: () => new Promise((done) => server.close(done)),
       });

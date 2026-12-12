@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -29,6 +30,10 @@ type outbound struct {
 	ServerNowMs int64  `json:"serverNowMs,omitempty"`
 	Code        string `json:"code,omitempty"`
 	Detail      string `json:"detail,omitempty"`
+	// On a snapshot: this client arrived knowing the version it is being
+	// sent, so nothing happened while it was away. It can carry on playing
+	// instead of re-running the buffer barrier.
+	Resumed bool `json:"resumed,omitempty"`
 }
 
 type inbound struct {
@@ -36,6 +41,14 @@ type inbound struct {
 	TrackID    string  `json:"trackId,omitempty"`
 	PositionMs int64   `json:"positionMs,omitempty"`
 	T0         float64 `json:"t0,omitempty"`
+	// Folded into the heartbeat the client already sends: how far out it
+	// measured itself, how long its round trip is, and what it did about it.
+	// Pointers because a heartbeat without a report must not be recorded as
+	// a report of zero drift -- that would be a histogram that improves the
+	// worse the clients behave.
+	DriftMs *float64 `json:"driftMs,omitempty"`
+	RTTMs   *float64 `json:"rttMs,omitempty"`
+	Action  string   `json:"action,omitempty"`
 }
 
 // socket is the live half of a room.
@@ -75,6 +88,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	defer ws.CloseNow() //nolint:errcheck
 
 	room := s.hub.Room(roomID, stored.HostUserID, stored.QueuePermission)
+	metrics := s.hub.Metrics()
 	conn := rooms.NewConn(userID)
 	s.hub.Join(roomID, conn)
 	// Leave first, announce second, in one defer. Two separate defers run
@@ -113,10 +127,21 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 
 	// Everything the new arrival needs in one message: where the room is,
 	// who is here, who they are, and what time it is.
+	//
+	// A client that is coming back says which version it last saw. If the
+	// room is still on that version, nothing happened while it was away and
+	// it is told so -- a dropped socket then costs nothing audible, because
+	// the audio element never stopped and does not need to be re-seeked. The
+	// server trusts the number for nothing except this hint: it sends the
+	// full state regardless, so a client that lies about its version gets
+	// corrected by the same message everyone else gets.
 	state := room.State()
+	last, hadLast := lastVersion(r)
+	resumed := hadLast && last == state.Version
+	metrics.Joins.WithLabelValues(joinKind(hadLast, resumed)).Inc()
 	s.tell(conn, outbound{
 		Type: "snapshot", State: &state, Members: s.hub.Members(roomID),
-		You: userID, ServerNowMs: s.hub.NowMs(),
+		You: userID, ServerNowMs: s.hub.NowMs(), Resumed: resumed,
 	})
 	s.announceMembers(roomID)
 
@@ -144,16 +169,29 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			s.tell(conn, outbound{Type: "pong", T0: msg.T0, T1: s.hub.NowMs()})
 
 		case "heartbeat":
-			// Says nothing except "still here", which is the point.
+			// Says "still here", and carries the client's own measurements
+			// if it has any. The server cannot measure drift itself -- the
+			// thing being measured happens in two browsers -- so this is the
+			// only path by which the product's central claim becomes a
+			// number somebody can graph.
+			if msg.DriftMs != nil {
+				rtt := 0.0
+				if msg.RTTMs != nil {
+					rtt = *msg.RTTMs
+				}
+				metrics.ObserveReport(*msg.DriftMs, rtt, msg.Action)
+			}
 
 		case "load", "play", "pause", "seek":
 			next, err := room.Apply(userID, rooms.Command{
 				Type: msg.Type, TrackID: msg.TrackID, PositionMs: msg.PositionMs,
 			}, s.hub.NowMs())
 			if err != nil {
+				metrics.Commands.WithLabelValues(msg.Type, "rejected").Inc()
 				s.tell(conn, outbound{Type: "error", Code: codeFor(err), Detail: err.Error()})
 				continue
 			}
+			metrics.Commands.WithLabelValues(msg.Type, "accepted").Inc()
 			// To everyone, including the sender: the server's version of
 			// events is the only one, and a client that applied its own
 			// command optimistically has to be corrected by the same
@@ -161,8 +199,36 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			s.broadcastState(roomID, next)
 
 		default:
+			metrics.Commands.WithLabelValues("unknown", "rejected").Inc()
 			s.tell(conn, outbound{Type: "error", Code: "unknown_command", Detail: msg.Type})
 		}
+	}
+}
+
+// lastVersion reads the version a returning client says it has. Absent,
+// empty, negative or not a number all mean "I am new here", which is the
+// safe reading: the worst a wrong answer causes is a snapshot applied in
+// full, which is what a first connection does anyway.
+func lastVersion(r *http.Request) (int64, bool) {
+	raw := r.URL.Query().Get("last_version")
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func joinKind(hadLast, resumed bool) string {
+	switch {
+	case !hadLast:
+		return "fresh"
+	case resumed:
+		return "current"
+	default:
+		return "stale"
 	}
 }
 

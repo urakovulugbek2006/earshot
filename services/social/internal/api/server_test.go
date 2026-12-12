@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
@@ -50,14 +52,26 @@ func TestMain(m *testing.M) {
 
 func newServer(t *testing.T) *api.Server {
 	t.Helper()
+	s, _, _ := newServerWithMetrics(t)
+	return s
+}
+
+// newServerWithMetrics also hands back the hub and a registry of its own.
+// Of its own matters: a package-level registry would carry counters from one
+// test into the next, and an assertion on a counter that another test
+// already touched is an assertion about test order.
+func newServerWithMetrics(t *testing.T) (*api.Server, *rooms.Hub, *prometheus.Registry) {
+	t.Helper()
 	if _, err := pool.Exec(context.Background(),
 		`truncate social.rooms cascade`); err != nil {
 		t.Fatal(err)
 	}
-	s := api.New(store.New(pool), rooms.NewHub(rooms.NewClock()))
+	reg := prometheus.NewRegistry()
+	hub := rooms.NewHub(rooms.NewClock(), rooms.NewMetrics(reg))
+	s := api.New(store.New(pool), hub)
 	s.Ticket = []byte(testSecret)
 	s.SocketURL = "ws://social.test"
-	return s
+	return s, hub, reg
 }
 
 func do(t *testing.T, s *api.Server, method, path, user, body string) *httptest.ResponseRecorder {

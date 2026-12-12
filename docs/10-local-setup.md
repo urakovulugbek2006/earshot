@@ -193,6 +193,18 @@ would double the round trip the whole feature is measured on
 ([ADR-0022](adr/0022-the-sync-socket-skips-the-bff.md)). The REST half of the
 same service — opening a room, joining by code — still goes through the BFF.
 
+sociald also serves Prometheus metrics, on `127.0.0.1:9404` by default
+(`METRICS_ADDR`). On a second port precisely *because* `:4004` is public:
+
+```bash
+curl -s 127.0.0.1:9404/metrics | grep earshot_room
+```
+
+The interesting ones are `earshot_room_sync_drift_seconds`, which is the
+product's central claim as a number, and `earshot_room_joins_total{kind=…}`,
+where `current` counts reconnects that missed nothing. Both are fed by the
+clients: the server cannot measure whether two browsers agree.
+
 Check it is alive:
 
 ```bash
@@ -259,9 +271,11 @@ The last two need a published track to exist first, and `e2e:room` needs a
 long one — it plays continuously while it waits for the guest to notice a
 degraded link, which can take a couple of minutes, so seed it with something
 like `duration=240` rather than the 14-second file above. It launches two
-browser contexts, puts the guest behind a deliberately slow proxy
-(`apps/web/e2e/lib/laggy-proxy.mjs`) and asserts both that the room holds
-together and that the host was not dragged down to the guest's connection. It checks that a
+browser contexts and puts the guest behind a deliberately slow proxy
+(`apps/web/e2e/lib/laggy-proxy.mjs`), which can also **cut** the connection
+outright. Nine phases, and the three that matter: the room holds together on
+a bad link, the host is never dragged down to the guest's connection, and a
+guest whose socket is killed comes back by itself without the music jumping. It checks that a
 stranger can see the catalogue, that pressing Play without an account is
 refused in words rather than silence, and then — with an account — that the
 audio element's `currentTime` actually advances. Nothing short of that

@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/urakovulugbek2006/earshot/pkg/metrics"
+
 	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
@@ -37,7 +39,23 @@ func main() {
 		die(errors.New("ROOM_TICKET_SECRET must be at least 32 characters"))
 	}
 
-	handler := api.New(store.New(pool), rooms.NewHub(rooms.NewClock()))
+	// Metrics on a port of their own, because this service's main port is
+	// public: the browser opens the sync socket on it directly (ADR-0022).
+	// /metrics there would publish the room count and listener count to
+	// anyone who asked.
+	reg := metrics.NewRegistry()
+	hub := rooms.NewHub(rooms.NewClock(), rooms.NewMetrics(reg))
+	go hub.Janitor(ctx)
+	metricsAddr := env("METRICS_ADDR", "127.0.0.1:9404")
+	go func() {
+		if err := metrics.Serve(ctx, metricsAddr, reg); err != nil {
+			// Not fatal. A service that refuses to serve music because
+			// nobody can scrape it has its priorities backwards.
+			fmt.Fprintln(os.Stderr, "sociald: metrics:", err)
+		}
+	}()
+
+	handler := api.New(store.New(pool), hub)
 	handler.Ticket = []byte(secret)
 	handler.SocketURL = env("SOCIAL_PUBLIC_URL", "ws://127.0.0.1:4004")
 	// The browser runs on the web app's origin, not this one.
@@ -62,7 +80,7 @@ func main() {
 		_ = srv.Shutdown(shutdown)
 	}()
 
-	fmt.Printf("sociald listening on %s\n", addr)
+	fmt.Printf("sociald listening on %s, metrics on %s\n", addr, metricsAddr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		die(err)
 	}

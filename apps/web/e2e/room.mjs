@@ -205,7 +205,60 @@ try {
 
   proxy.setLatency({ up: 0, down: 0 });
 
-  console.log('8. pausing stops both of them');
+  console.log('8. the guest\u2019s socket is cut, and it comes back by itself');
+  // The failure being tested is not "the socket closed" -- that is trivial.
+  // It is what the user experiences: the audio element keeps playing while
+  // the socket is gone, so a reconnect must not re-seek it. The room holds
+  // its state for a minute after its last member leaves (EmptyRoomGrace),
+  // and the client tells the server which version it had, so a short outage
+  // should cost nothing audible at all.
+  const beforeCut = await read(guest.page);
+  const cut = proxy.cut();
+  check(cut > 0, `cut ${cut} open connection(s)`);
+
+  // It should notice and say so, rather than looking fine while dead.
+  const connection = guest.page.locator('[data-testid="connection"]');
+  const sawTrouble = await connection
+    .filter({ hasText: /reconnecting|connecting/ })
+    .first()
+    .waitFor({ state: 'attached', timeout: 15000 })
+    .then(() => true)
+    .catch(() => false);
+  check(sawTrouble, 'the guest noticed the connection had gone');
+
+  // And then come back without being touched.
+  await connection
+    .filter({ hasText: /in sync|paused/ })
+    .first()
+    .waitFor({ state: 'attached', timeout: 30000 });
+  const afterCut = await read(guest.page);
+  check(!afterCut.paused, 'the audio never stopped');
+  check(
+    afterCut.positionMs > beforeCut.positionMs,
+    'the track kept moving through the outage'
+  );
+
+  // The point: no jump. The position advanced by about the time that
+  // passed, not by a seek back to wherever the server thought the room was.
+  const elapsed = afterCut.at - beforeCut.at;
+  const advanced = afterCut.positionMs - beforeCut.positionMs;
+  console.log(
+    `       ${(elapsed / 1000).toFixed(1)}s passed, the guest advanced ${(advanced / 1000).toFixed(1)}s`
+  );
+  check(
+    Math.abs(advanced - elapsed) < 1000,
+    `the reconnect cost no jump (off by ${Math.abs(advanced - elapsed).toFixed(0)} ms)`
+  );
+
+  await host.page.waitForTimeout(3000);
+  const [a5, b5] = await Promise.all([read(host.page), read(guest.page)]);
+  const ref5 = Math.max(a5.at, b5.at);
+  const adjusted5 = [a5, b5].map((r) => r.positionMs + (ref5 - r.at) * r.rate);
+  const apart5 = Math.abs(adjusted5[0] - adjusted5[1]);
+  check(apart5 < BUDGET_MS, `${apart5.toFixed(0)} ms apart after reconnecting`);
+  await guest.page.screenshot({ path: `${SHOTS}/24-room-reconnected.png`, scale: 'css' });
+
+  console.log('9. pausing stops both of them');
   await host.page.getByRole('button', { name: 'Pause' }).click();
   await host.page.waitForTimeout(1500);
   const [a3, b3] = await Promise.all([read(host.page), read(guest.page)]);

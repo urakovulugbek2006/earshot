@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/urakovulugbek2006/earshot/services/social/internal/metricstest"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 )
 
@@ -34,6 +36,7 @@ type frame struct {
 	ServerNowMs int64
 	Code        string
 	Detail      string
+	Resumed     bool
 }
 
 type state struct {
@@ -46,8 +49,17 @@ type state struct {
 
 func dial(t *testing.T, srv *httptest.Server, roomID, token string) *client {
 	t.Helper()
+	return dialResuming(t, srv, roomID, token, "")
+}
+
+// dialResuming is dial plus the version a returning client says it last saw.
+func dialResuming(t *testing.T, srv *httptest.Server, roomID, token, lastVersion string) *client {
+	t.Helper()
 	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/rooms/" + roomID + "/socket?ticket=" + token
+	if lastVersion != "" {
+		url += "&last_version=" + lastVersion
+	}
 	ws, res, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		stop()
@@ -307,5 +319,164 @@ func TestNonsenseOnTheSocketIsAnsweredNotFatal(t *testing.T) {
 	c.send(map[string]any{"type": "ping", "t0": 7})
 	if got := c.await("pong"); got.T0 != 7 {
 		t.Errorf("the connection did not survive")
+	}
+}
+
+// A reconnect is only cheap if the client can tell nothing happened while it
+// was away. Otherwise every dropped socket costs a re-seek, which is audible.
+func TestAReconnectThatMissedNothingIsToldSo(t *testing.T) {
+	srv, room, join := socketRoom(t, "open")
+	id := room["id"].(string)
+	user := room["hostUser"].(string)
+
+	first := dial(t, srv, id, join(user))
+	first.send(map[string]any{"type": "load", "trackId": uuid.NewString()})
+	loaded := first.await("state")
+	version := loaded.State.Version
+	_ = first.ws.CloseNow()
+
+	// Back with the version it had: nothing moved, so it is told to carry on.
+	same := dialResuming(t, srv, id, join(user), strconv.FormatInt(version, 10))
+	snap := same.await("snapshot")
+	if !snap.Resumed {
+		t.Error("a client that is up to date was not told so")
+	}
+	if snap.State.Version != version || snap.State.TrackID != loaded.State.TrackID {
+		t.Errorf("the room changed under a reconnect: %+v", snap.State)
+	}
+	_ = same.ws.CloseNow()
+
+	// Back with a stale version: it missed something and must apply the
+	// snapshot in full.
+	stale := dialResuming(t, srv, id, join(user), strconv.FormatInt(version-1, 10))
+	if stale.await("snapshot").Resumed {
+		t.Error("a client that missed a command was told it was up to date")
+	}
+	_ = stale.ws.CloseNow()
+
+	// And a first-time arrival claims nothing at all.
+	fresh := dial(t, srv, id, join(uuid.NewString()))
+	if fresh.await("snapshot").Resumed {
+		t.Error("a brand new client was told it had resumed")
+	}
+}
+
+// The failure this is written from: one listener, one hiccup, and the room
+// they come back to has forgotten the track and is paused at zero.
+func TestTheRoomSurvivesEverybodyDroppingOut(t *testing.T) {
+	srv, room, join := socketRoom(t, "open")
+	id := room["id"].(string)
+	user := room["hostUser"].(string)
+	track := uuid.NewString()
+
+	c := dial(t, srv, id, join(user))
+	c.send(map[string]any{"type": "load", "trackId": track})
+	c.await("state")
+	c.send(map[string]any{"type": "play"})
+	playing := c.await("state")
+
+	// Gone, with no close frame -- a laptop lid, not a Leave button.
+	_ = c.ws.CloseNow()
+	time.Sleep(200 * time.Millisecond)
+
+	back := dial(t, srv, id, join(user))
+	snap := back.await("snapshot")
+	if snap.State.Version != playing.State.Version {
+		t.Errorf("version %d after reconnecting, was %d before",
+			snap.State.Version, playing.State.Version)
+	}
+	if snap.State.TrackID != track {
+		t.Errorf("the room forgot what was on: %q", snap.State.TrackID)
+	}
+	if snap.State.Status != "playing" {
+		t.Errorf("the room stopped itself when the last socket went: %q", snap.State.Status)
+	}
+}
+
+// The server cannot measure whether two people hear the same second. The
+// clients can, and they say so in the heartbeat they already send.
+func TestTheHeartbeatCarriesTheClientsOwnNumbers(t *testing.T) {
+	s, hub, reg := newServerWithMetrics(t)
+	srv := httptest.NewServer(s.Routes())
+	t.Cleanup(srv.Close)
+	host := uuid.NewString()
+	room := open(t, s, host, "open")
+	id := room["id"].(string)
+
+	body := `{"inviteCode":"` + room["inviteCode"].(string) + `"}`
+	res := do(t, s, http.MethodPost, "/rooms/join", host, body)
+	var ticket map[string]any
+	_ = json.Unmarshal(res.Body.Bytes(), &ticket)
+
+	c := dial(t, srv, id, ticket["socketToken"].(string))
+	c.await("snapshot")
+
+	// A bare heartbeat says only "still here" and must record nothing: a
+	// zero folded in here would make the drift histogram look better the
+	// quieter the clients are.
+	c.send(map[string]any{"type": "heartbeat"})
+	c.send(map[string]any{"type": "ping", "t0": 1})
+	c.await("pong")
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 0 {
+		t.Fatalf("a bare heartbeat recorded %d drift samples", n)
+	}
+
+	c.send(map[string]any{"type": "heartbeat", "driftMs": -180.0, "rttMs": 24.0, "action": "nudge"})
+	c.send(map[string]any{"type": "ping", "t0": 2})
+	c.await("pong") // the server handles messages in order, so this one lands after
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 1 {
+		t.Fatalf("drift samples = %d, want 1", n)
+	}
+	if got := metricstest.HistogramSum(t, reg, "earshot_room_sync_drift_seconds"); got < 0.17 || got > 0.19 {
+		t.Errorf("drift sum = %v, want 0.18 (the absolute value, in seconds)", got)
+	}
+	if got := metricstest.Counter(t, reg, "earshot_room_corrections_total", "nudge"); got != 1 {
+		t.Errorf("nudge corrections = %v, want 1", got)
+	}
+	if got := metricstest.Gauge(t, reg, "earshot_room_connections_active"); got != 1 {
+		t.Errorf("connections = %v, want 1", got)
+	}
+	if hub.RoomCount() != 1 {
+		t.Errorf("rooms = %d, want 1", hub.RoomCount())
+	}
+}
+
+func TestCommandsAreCountedByOutcome(t *testing.T) {
+	s, _, reg := newServerWithMetrics(t)
+	srv := httptest.NewServer(s.Routes())
+	t.Cleanup(srv.Close)
+	host := uuid.NewString()
+	room := open(t, s, host, "host_only")
+	id := room["id"].(string)
+
+	tok := func(user string) string {
+		body := `{"inviteCode":"` + room["inviteCode"].(string) + `"}`
+		res := do(t, s, http.MethodPost, "/rooms/join", user, body)
+		var ticket map[string]any
+		_ = json.Unmarshal(res.Body.Bytes(), &ticket)
+		return ticket["socketToken"].(string)
+	}
+
+	h := dial(t, srv, id, tok(host))
+	h.await("snapshot")
+	h.send(map[string]any{"type": "load", "trackId": uuid.NewString()})
+	h.await("state")
+
+	// A guest in a host-only room: refused, and the refusal is the number
+	// worth having. A room where this is climbing is a room with a confusing
+	// interface, not an attack.
+	g := dial(t, srv, id, tok(uuid.NewString()))
+	g.await("snapshot")
+	g.send(map[string]any{"type": "play"})
+	g.await("error")
+
+	if got := metricstest.Counter(t, reg, "earshot_room_commands_total", "accepted"); got != 1 {
+		t.Errorf("accepted = %v, want 1", got)
+	}
+	if got := metricstest.Counter(t, reg, "earshot_room_commands_total", "rejected"); got != 1 {
+		t.Errorf("rejected = %v, want 1", got)
+	}
+	if got := metricstest.Counter(t, reg, "earshot_room_joins_total", "fresh"); got != 2 {
+		t.Errorf("fresh joins = %v, want 2", got)
 	}
 }

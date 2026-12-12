@@ -49,8 +49,11 @@ within a second of being issued.
 - **The ticket is checked against the room in the path.** A valid ticket
   for room A opens nothing in room B. There is a test for exactly that.
 - **A reconnect needs a new ticket**, which costs one HTTP call through the
-  BFF. With the client's backoff (250 ms → 30 s, jittered) that is cheap,
-  and it means a revoked member cannot reconnect on an old ticket.
+  BFF. With the client's backoff (500 ms doubling to 10 s, ±25% jitter) that
+  is cheap, and it means a revoked member cannot reconnect on an old ticket.
+  The cap is 10 s rather than the 30 s first written here because the audio
+  keeps playing while the socket is gone: a long wait is a long stretch with
+  nobody correcting drift.
 - **In production both sit behind one ingress hostname**, so the browser
   still talks to one origin. This is a routing rule, not a second public
   address to publish.

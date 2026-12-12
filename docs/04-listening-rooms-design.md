@@ -188,20 +188,37 @@ remove someone from the member list — show them as "reconnecting" for 30 s.
 
 ## Reconnection
 
-Client stores the last `version` it saw. On reconnect:
+Client stores the last `version` it saw and says so when it comes back:
 
 ```
-client → RESUME { room_id, last_version }
-server → if gap is small:  DELTAS [ ... ]
-         if gap is large or version unknown:  SNAPSHOT { full RoomState }
+client → GET /rooms/{id}/socket?ticket=…&last_version=N
+server → SNAPSHOT { full RoomState, resumed: N == current version }
 ```
+
+**No deltas.** The plan above called for replaying the commands a client
+missed, and that turned out to be a design for a log the room does not keep.
+Room state is absolute, not accumulated — four numbers that describe the
+present — so a snapshot *is* the replay, whatever the gap. `resumed` is the
+only thing `last_version` buys, and it is worth having: it tells the client
+that nothing happened while it was away, so it can leave its audio element
+alone instead of re-seeking it. A dropped socket then costs nothing audible.
+The server sends the full state either way, so a client that lies about its
+version is corrected by the same message everyone else gets.
 
 Then redo the clock-sync handshake from scratch — the offset is stale and
 possibly wrong (the client may have changed networks entirely).
 
-Client-side backoff: 250 ms, 500 ms, 1 s, 2 s, 4 s, 8 s, capped at 30 s, with
-±20% jitter. Never a fixed interval — that's how you build a thundering herd
-against your own server.
+Client-side backoff: 500 ms doubling to a 10-second cap, ±25% jitter. Never a
+fixed interval — that's how you build a thundering herd against your own
+server. The cap is lower than the 30 s first written here because the audio
+keeps playing while the socket is gone: a long wait is a long stretch with
+nobody correcting drift.
+
+And the half of reconnection that is not the client's at all: **the room has
+to still be there.** Deleting it when the last socket closes destroys the
+room of anybody whose network blinked, because a dropped browser and a
+departed one look identical from here. An empty room is kept for a minute
+instead ([ADR-0023](adr/0023-the-room-outlives-its-last-listener.md)).
 
 ---
 
@@ -260,6 +277,11 @@ This is the most interesting test suite in the project.
 - `coordinated_start_ready_latency_ms` histogram
 - `room_hard_seeks_total` counter — if this is high, your lead time is wrong
 - `ws_connections_active` gauge
+
+What shipped is in *Implementation notes* below, under slightly different
+names. The room-size label was dropped: it multiplies every series by the
+number of size buckets, and nothing in the product yet acts on the
+difference.
 
 ---
 
@@ -358,12 +380,95 @@ seconds, and resets outright after two consecutive samples far outside the
 current estimate. Both bugs were visible only because the page shows its own
 `offset`, `rtt` and `drift` — a diagnostic readout earns its place.
 
+### Reconnecting, and what it cost to get right
+
+Three separate things had to be true before a dropped socket stopped being a
+ruined listening session, and only one of them was on the client.
+
+**The room has to survive.** Covered in
+[ADR-0023](adr/0023-the-room-outlives-its-last-listener.md): an empty room is
+now marked rather than deleted, and swept a minute later. The test that
+proves it is written from the failure — load a track, play it, kill the
+socket with no close frame, come back — and with the grace period removed it
+reports exactly what the user would have seen: *version 1 after reconnecting,
+was 3 before · the room forgot what was on · the room stopped itself when the
+last socket went.*
+
+**The client has to come back on its own**, with a backoff that doubles and
+jitters, and with a *fresh ticket each attempt* — tickets live 60 seconds, so
+anything longer than a short blink needs a new one. The ticket call is the
+same `POST /rooms/join` as the first connection, which means authorisation is
+re-checked on every attempt: a member removed while they were away does not
+reconnect. A flat refusal stops the retry loop; a network failure does not.
+
+**And the reconnect must not be audible.** The audio element never stopped —
+a dead socket does not pause anything — so re-applying the state would seek a
+player that was already in the right place. With `resumed: true` the client
+leaves it alone. The browser test measures precisely this: it reads the
+guest's position, cuts its connection at the proxy, waits for the page to
+report itself back, and reads again.
+
+```
+8. the guest's socket is cut, and it comes back by itself
+  ok   cut 1 open connection(s)
+  ok   the guest noticed the connection had gone
+  ok   the audio never stopped
+       0.8s passed, the guest advanced 0.8s
+  ok   the reconnect cost no jump (off by 0 ms)
+  ok   8 ms apart after reconnecting
+```
+
+The cut is done by the test's own proxy rather than by restarting the
+service, because restarting drops every client at once — a different failure,
+and one that hides whether *this* client recovered.
+
+### What is actually exported
+
+`sociald` serves Prometheus metrics on a second port (`METRICS_ADDR`,
+default `127.0.0.1:9404`). A second port because the service's main port is
+public — the browser opens the socket on it directly — and `/metrics` there
+would publish the room count, the listener count and how well the service is
+coping to anyone who asked.
+
+| Metric | What it answers |
+| --- | --- |
+| `earshot_room_connections_active` | How many people are listening right now |
+| `earshot_rooms_live` | How many rooms are held in memory, grace period included |
+| `earshot_room_commands_total{command,outcome}` | What people press, and how often it is refused |
+| `earshot_room_joins_total{kind}` | `fresh`, `current` or `stale` — how many reconnects cost nothing |
+| `earshot_room_slow_clients_total` | Connections dropped for not draining their buffer |
+| `earshot_room_sync_drift_seconds` | **The product's claim, as a number** |
+| `earshot_room_clock_rtt_seconds` | The round trip of the sample each client's clock is using |
+| `earshot_room_corrections_total{action}` | `none`, `nudge`, `seek`, `reload` |
+
+The last three are reported by the clients, not measured here, and that is
+unavoidable: whether two people hear the same second is a fact about two
+browsers. Each client folds its numbers into the heartbeat it already sends,
+so this costs no extra messages. They are self-reported, so they are clamped
+and their labels come from a fixed set — an unclamped `driftMs` from a
+browser is a `+Inf` bucket and a meaningless average, and a label taken
+straight from a message is how a metrics endpoint grows a million series.
+
+After one run of the browser suite, from the live endpoint:
+
+```
+earshot_room_joins_total{kind="fresh"} 2
+earshot_room_joins_total{kind="current"} 1      # the reconnect, resumed
+earshot_room_sync_drift_seconds_count 13
+earshot_room_sync_drift_seconds_sum 0.568       # ~44 ms mean, including the bad-link phase
+earshot_room_corrections_total{action="none"} 13
+```
+
+Thirteen drift samples and not one correction needed: every reading was
+inside the 50 ms dead zone, the degraded phase included.
+
 ### Still open
 
-- Reconnection resumes from a fresh snapshot, not from `last_version`; a client
-  that drops for a minute replays nothing.
 - One hub per process, so rooms do not yet span replicas. The fan-out seam is
   `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
+- Presence flaps on a reconnect: the member list loses and regains the person.
 - Host migration, chat and `dj_rotation` are designed above and not built.
-- No metrics are exported yet. The histograms listed under *Testing it* are the
-  intended shape.
+- Nothing scrapes the metrics yet. There is no Prometheus in the compose file,
+  so today they are read with `curl`.
+- `coordinated_start_ready_latency_ms` is not exported, which means `LeadMs`
+  is still the 1500 ms guess it started as rather than a measured p95.

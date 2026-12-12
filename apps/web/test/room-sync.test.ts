@@ -1,15 +1,21 @@
 /**
  * The arithmetic a room is made of.
  *
- * These three functions decide whether two people hear the same thing at
- * the same moment. They are pure on purpose: no socket, no audio element,
+ * These functions decide whether two people hear the same thing at the same
+ * moment, and how a client that lost its connection comes back. They are pure on purpose: no socket, no audio element,
  * no React — so they can be tested by reading numbers rather than by
  * opening four browsers and listening.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { ClockEstimate, actionFor, targetPositionMs, type RoomState } from '../app/lib/room-sync.ts';
+import {
+  ClockEstimate,
+  actionFor,
+  backoffMs,
+  targetPositionMs,
+  type RoomState,
+} from '../app/lib/room-sync.ts';
 
 const playing = (over: Partial<RoomState> = {}): RoomState => ({
   version: 1,
@@ -166,5 +172,36 @@ describe('estimating the server clock', () => {
       `after a run of slow samples the estimate should follow (got ${clock.offsetMs})`
     );
     assert.ok(clock.rttMs > 390, `and so should the reported rtt (got ${clock.rttMs})`);
+  });
+});
+
+describe('backing off', () => {
+  // The point of the backoff is not this client. It is the other five
+  // hundred: a service restart drops every socket at once, and a fixed
+  // delay brings them all back in the same millisecond.
+  it('doubles, and stops doubling at the cap', () => {
+    const flat = (n: number) => backoffMs(n, () => 0.5); // 0.5 -> no jitter
+    assert.equal(flat(0), 500);
+    assert.equal(flat(1), 1_000);
+    assert.equal(flat(2), 2_000);
+    assert.equal(flat(4), 8_000);
+    assert.equal(flat(5), 10_000, 'capped');
+    assert.equal(flat(50), 10_000, 'still capped, however long it has been failing');
+  });
+
+  it('spreads the herd', () => {
+    // The extremes of the jitter, which is what a herd actually experiences.
+    assert.equal(backoffMs(3, () => 0), 3_000, '-25%');
+    assert.equal(backoffMs(3, () => 1), 5_000, '+25%');
+
+    const waits = new Set(Array.from({ length: 50 }, () => backoffMs(3)));
+    assert.ok(waits.size > 25, `50 clients produced only ${waits.size} distinct delays`);
+  });
+
+  it('never waits a negative or absurd amount', () => {
+    for (const attempt of [-5, 0, 1, 100, 1e6]) {
+      const wait = backoffMs(attempt);
+      assert.ok(wait >= 300 && wait <= 12_500, `attempt ${attempt} waited ${wait} ms`);
+    }
   });
 });

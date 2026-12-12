@@ -1,6 +1,7 @@
 package rooms
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -13,7 +14,12 @@ import (
 // layer knows how to do, and both become a Redis call without the socket
 // layer noticing.
 type Hub struct {
-	clock *Clock
+	clock   *Clock
+	metrics *Metrics
+	// How long an empty room is kept. EmptyRoomGrace, except in tests,
+	// which would otherwise have to wait a minute to watch a sweep happen.
+	// Set it before the hub is in use; nothing reads it under a lock.
+	Grace time.Duration
 
 	mu    sync.RWMutex
 	rooms map[string]*liveRoom
@@ -22,7 +28,26 @@ type Hub struct {
 type liveRoom struct {
 	room    *Room
 	members map[*Conn]struct{}
+	// When the last member left, on the hub's clock, and whether it has.
+	// Two fields rather than a zero sentinel: the clock counts from this
+	// process starting, so zero is a real timestamp for the first
+	// millisecond of a run, and a room that emptied then would never be
+	// swept. A test caught exactly that.
+	empty   bool
+	emptyAt int64
 }
+
+// EmptyRoomGrace is how long an empty room is kept before it is forgotten.
+//
+// Without it, a room with one listener in it is destroyed the instant their
+// Wi-Fi hiccups, and the reconnect two seconds later lands in a brand new
+// room: paused, at zero, version 1. That is the single worst thing a sync
+// service can do to somebody on a train. With it, the reconnect finds the
+// same room object, the same version, and the music keeps playing.
+//
+// A minute is long enough for a tunnel and short enough that an abandoned
+// room is not held for an afternoon.
+const EmptyRoomGrace = 60 * time.Second
 
 // Conn is one browser. The socket layer owns the actual connection; this is
 // the part the hub needs: who it is, and somewhere to put a message.
@@ -48,21 +73,33 @@ func (c *Conn) Close() {
 
 func (c *Conn) Closed() <-chan struct{} { return c.closed }
 
-// send never blocks. A full buffer means this client has not read 32
-// messages, which at the rate a room produces them means it is gone.
-func (c *Conn) send(msg []byte) {
+// send never blocks, and reports whether the message got as far as the
+// buffer. A full buffer means this client has not read 32 messages, which at
+// the rate a room produces them means it is gone.
+func (c *Conn) send(msg []byte) bool {
 	select {
 	case c.Out <- msg:
+		return true
 	default:
 		c.Close()
+		return false
 	}
 }
 
-func NewHub(clock *Clock) *Hub {
-	return &Hub{clock: clock, rooms: map[string]*liveRoom{}}
+// NewHub builds the hub. m may be nil, which means "do not export
+// anything" rather than "crash on the first connection".
+func NewHub(clock *Clock, m *Metrics) *Hub {
+	if m == nil {
+		m = NewMetrics(nil)
+	}
+	return &Hub{clock: clock, metrics: m, Grace: EmptyRoomGrace, rooms: map[string]*liveRoom{}}
 }
 
 func (h *Hub) NowMs() int64 { return h.clock.NowMs() }
+
+// Metrics is what the socket layer records into. Exposed rather than passed
+// separately so there is one of them and no way to wire up a second.
+func (h *Hub) Metrics() *Metrics { return h.metrics }
 
 // Room returns the live room, creating it from the stored row if this is
 // the first person through the door. A room with nobody in it holds no
@@ -71,10 +108,13 @@ func (h *Hub) Room(id, hostUserID, permission string) *Room {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if live, ok := h.rooms[id]; ok {
+		// Re-occupied, so it is no longer a candidate for sweeping.
+		live.empty = false
 		return live.room
 	}
 	live := &liveRoom{room: NewRoom(id, hostUserID, permission), members: map[*Conn]struct{}{}}
 	h.rooms[id] = live
+	h.metrics.Rooms.Set(float64(len(h.rooms)))
 	return live.room
 }
 
@@ -83,13 +123,18 @@ func (h *Hub) Join(roomID string, c *Conn) {
 	defer h.mu.Unlock()
 	if live, ok := h.rooms[roomID]; ok {
 		live.members[c] = struct{}{}
+		live.empty = false
+		h.metrics.Connections.Inc()
 	}
 }
 
-// Leave forgets a connection, and forgets the room itself once the last one
-// goes. Keeping it would leak a room per room ever opened; dropping it
-// means a room that empties and refills starts paused at zero, which is
-// both correct and what anybody would expect.
+// Leave forgets a connection. The room itself is kept for EmptyRoomGrace
+// after the last member goes, and Sweep is what actually forgets it.
+//
+// This used to delete the room immediately, which is tidy and wrong: a solo
+// listener who loses their connection for three seconds would come back to a
+// room reset to paused-at-zero. Holding it costs one small struct per room
+// per minute; dropping it costs the feature.
 func (h *Hub) Leave(roomID string, c *Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -97,10 +142,53 @@ func (h *Hub) Leave(roomID string, c *Conn) {
 	if !ok {
 		return
 	}
+	if _, was := live.members[c]; was {
+		h.metrics.Connections.Dec()
+	}
 	delete(live.members, c)
 	c.Close()
 	if len(live.members) == 0 {
-		delete(h.rooms, roomID)
+		live.empty = true
+		live.emptyAt = h.clock.NowMs()
+	}
+}
+
+// Sweep forgets rooms that have been empty for longer than the grace period.
+// Returns how many it dropped, which is what the test asserts on.
+func (h *Hub) Sweep() int {
+	cutoff := h.clock.NowMs() - h.Grace.Milliseconds()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	dropped := 0
+	for id, live := range h.rooms {
+		if len(live.members) == 0 && live.empty && live.emptyAt <= cutoff {
+			delete(h.rooms, id)
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		h.metrics.Rooms.Set(float64(len(h.rooms)))
+	}
+	return dropped
+}
+
+// Janitor runs Sweep until ctx is cancelled. Twice per grace period, so a
+// room is forgotten between one and one and a half minutes after emptying --
+// close enough for something whose only job is to stop a map growing.
+func (h *Hub) Janitor(ctx context.Context) {
+	every := h.Grace / 2
+	if every <= 0 {
+		every = EmptyRoomGrace / 2
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			h.Sweep()
+		}
 	}
 }
 
@@ -120,7 +208,12 @@ func (h *Hub) Broadcast(roomID string, msg []byte) {
 	h.mu.RUnlock()
 
 	for _, c := range members {
-		c.send(msg)
+		if !c.send(msg) {
+			// Dropped for not reading. Counted, because "a few clients are
+			// being disconnected" and "every client is being disconnected"
+			// look identical in a log and nothing alike on a graph.
+			h.metrics.SlowClients.Inc()
+		}
 	}
 }
 

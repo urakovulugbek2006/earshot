@@ -14,7 +14,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button, Label, Panel, StatusChip } from '@earshot/ui';
 
-import { RoomSync, targetPositionMs, type Action, type RoomState } from '../../lib/room-sync';
+import {
+  RoomSync,
+  targetPositionMs,
+  type Action,
+  type ConnectionStatus,
+  type RoomState,
+} from '../../lib/room-sync';
 import { useSession } from '../../lib/session';
 
 type Room = {
@@ -41,7 +47,7 @@ export default function RoomPage() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [members, setMembers] = useState<string[]>([]);
-  const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting');
+  const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [clock, setClock] = useState<{ offsetMs: number; rttMs: number } | null>(null);
   const [drift, setDrift] = useState<{ driftMs: number; action: Action } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,29 +86,32 @@ export default function RoomPage() {
     let cancelled = false;
     const code = search.get('code');
 
-    void (async () => {
+    // Joining is also how a ticket is minted, so this is the function the
+    // sync engine calls for every connection attempt and not just the first:
+    // a ticket is good for 60 seconds, and a reconnect after a tunnel needs
+    // a fresh one. A flat refusal — the room closed, the invite was rotated
+    // — comes back as null, which tells the engine to stop trying.
+    const ticket = async () => {
       const res = await authedFetch('/rooms/join', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(code === null ? { roomId } : { inviteCode: code }),
       });
-      if (!res.ok) {
-        if (!cancelled) setError('That room is not open to you.');
-        return;
-      }
-      const ticket = (await res.json()) as {
-        room: Room;
-        socketUrl: string;
-        socketToken: string;
-      };
-      if (cancelled) return;
-      setRoom(ticket.room);
+      if (res.status === 401 || res.status === 403 || res.status === 404) return null;
+      if (!res.ok) throw new Error(`join: ${res.status}`);
+      const body = (await res.json()) as { room: Room; socketUrl: string; socketToken: string };
+      if (!cancelled) setRoom(body.room);
+      return { socketUrl: body.socketUrl, socketToken: body.socketToken };
+    };
 
-      const element = audio.current;
-      if (element === null) return;
+    // No separate first fetch: the engine asks for a ticket itself, on this
+    // attempt and on every retry, and a refusal arrives as an error event
+    // like any other. One code path for the first connection and the
+    // hundredth is one code path to get wrong.
+    const element = audio.current;
+    if (element !== null) {
       const engine = new RoomSync({
-        socketUrl: ticket.socketUrl,
-        socketToken: ticket.socketToken,
+        ticket,
         audio: element,
         resolveTrack,
         on: (event) => {
@@ -116,6 +125,10 @@ export default function RoomPage() {
             case 'drift':
               return setDrift({ driftMs: event.driftMs, action: event.action });
             case 'status':
+              // A connection that came back clears whatever the loss of the
+              // last one put on screen. Leaving a stale "retrying…" under a
+              // working room is how people reload a page that was fine.
+              if (event.status === 'open') setError(null);
               return setConnection(event.status);
             case 'error':
               return setError(event.detail || event.code);
@@ -124,7 +137,7 @@ export default function RoomPage() {
       });
       sync.current = engine;
       engine.connect();
-    })();
+    }
 
     return () => {
       cancelled = true;
@@ -187,12 +200,18 @@ export default function RoomPage() {
           aside={
             connection === 'open' ? (
               playing ? (
-                <StatusChip tone="live">in sync</StatusChip>
+                <StatusChip tone="live">
+                  <span data-testid="connection">in sync</span>
+                </StatusChip>
               ) : (
-                <StatusChip tone="neutral">paused</StatusChip>
+                <StatusChip tone="neutral">
+                  <span data-testid="connection">paused</span>
+                </StatusChip>
               )
             ) : (
-              <StatusChip tone="warn">{connection}</StatusChip>
+              <StatusChip tone="warn">
+                <span data-testid="connection">{connection}</span>
+              </StatusChip>
             )
           }
         >
