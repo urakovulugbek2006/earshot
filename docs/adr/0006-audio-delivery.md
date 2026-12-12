@@ -12,6 +12,12 @@
 >
 > Two further numbers in this ADR are wrong: container overhead is 1.4%, not
 > 2–3%, and `hls.js` is 121.7 KiB gzip, not ~45 KiB.
+>
+> **MinIO is also gone.** The open-source server was archived upstream and no
+> longer receives security updates, so media live on the filesystem behind
+> the storage port — [ADR-0020](0020-object-storage.md). The prefix-
+> partitioning advice below still applies: it is about how keys are laid out,
+> not about who stores them.
 
 ## Context
 

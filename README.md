@@ -49,7 +49,7 @@ bff ──┬── identity-svc    (NestJS)  users, sessions, tokens
 media-worker  (Go + ffmpeg)  transcode → HLS, waveform, artwork
 analytics-svc (Go)           Kafka → ClickHouse
 
-PostgreSQL · Redis · Meilisearch · MinIO · Redpanda · ClickHouse
+PostgreSQL · Redis · Meilisearch · Redpanda · ClickHouse
 OpenTelemetry → Prometheus · Grafana · Loki · Tempo
 ```
 
@@ -83,7 +83,7 @@ Start here. The documents are the project at this stage.
 | [Networking](docs/11-networking.md) | Public surface, room transport, media delivery arithmetic, timeouts and retries |
 | [Testing & QA](docs/12-testing-and-qa.md) | The double taxonomy, which test per layer, how to test synchronization, flakiness policy |
 | [Local setup](docs/10-local-setup.md) | Prerequisites, the data layer, the token build, and the Docker Hub trap |
-| [ADRs](docs/adr/) | Fifteen decisions, each with the rejected options and why, several already superseded |
+| [ADRs](docs/adr/) | Twenty decisions, each with the rejected options and why, several already superseded |
 | [Design system](design/) | Token source of truth, light and dark |
 
 ## Three decisions worth skipping to

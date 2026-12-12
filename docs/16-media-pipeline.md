@@ -86,13 +86,17 @@ segment — the guarantee a bucket gives for free and `os.Create` does not. Its
 tests include the path-traversal cases, because a storage key is
 attacker-shaped data the moment uploads exist.
 
-**The S3 adapter is not written yet, and that is deliberate.** The MinIO
-server binary cannot be downloaded in the environment this was built in
-(`dl.min.io` is blocked by the egress proxy), so an S3 adapter here would be
-eighty lines nobody had run. The port is the part that matters
-architecturally; the adapter is a morning's work the day there is a bucket to
-point it at. Writing it now would mean claiming something works on the
-strength of having typed it.
+**There is no S3 adapter, and after 2026-12-12 there is no MinIO either.**
+The open-source MinIO server was archived upstream — the download now returns
+410 with a notice saying it receives no security updates — so the filesystem
+store is the store, by decision rather than by circumstance
+([ADR-0020](adr/0020-object-storage.md)). Rented S3 becomes a real option at
+week 8, when there is a server and a bucket to write the adapter against.
+
+Worth noticing what the port bought. It was written for an ordinary reason —
+a bucket is awkward in development — and the payoff arrived from a direction
+nobody was watching: the store it was abstracting over ceased to exist, and
+nothing above it had to change.
 
 ## Part 5 — what is verified, and how
 

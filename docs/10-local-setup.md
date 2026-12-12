@@ -36,9 +36,10 @@ It matters for more than convenience:
   (`public.ecr.aws/docker/library/...`), `quay.io`, GitHub Container Registry —
   are the usual answer. Worth deciding before week 8 rather than during it.
 
-One tag is deliberately **not** pinned: MinIO. Its tags are timestamps
-(`RELEASE.2025-…`), and a guessed one is worse than `latest`. Pin it from a
-real `docker pull` output before week 8.
+Every tag is pinned. There used to be an exception — MinIO, whose tags are
+timestamps — and it is gone along with the service: the open-source MinIO
+server was archived upstream and the image stopped receiving security
+updates ([ADR-0020](adr/0020-object-storage.md)).
 
 ## Start the data layer
 
@@ -64,30 +65,26 @@ sudo -u postgres createdb -O earshot earshot
 
 That covers everything needed up to week 5.
 
-MinIO, Redpanda and ClickHouse **do** install without Docker on a normal
-machine — MinIO is a single binary, and the other two publish apt repositories.
-Docker is still the better choice for them locally: six services with pinned
-versions, one `up`, one `down`, and nothing left installed on the host when
-you are finished.
+Redpanda and ClickHouse publish apt repositories, so they install without
+Docker too. Docker is still the better choice locally: five services with
+pinned versions, one `up`, one `down`, and nothing left on the host
+afterwards. Ubuntu's own `clickhouse-server` package is from 2018 and not
+worth using.
 
-A note for anyone running this in a restricted environment: their download
-hosts (`dl.min.io`, `packages.clickhouse.com`, `dl.redpanda.com`) may be
-blocked by an egress proxy even when apt and npm are not, and Ubuntu's own
-`clickhouse-server` package is from 2018 and not worth using. In that case
-those three cannot be verified locally at all, and the compose file is the
-only path.
+Media no longer needs a server at all. Transcoded audio is written to a
+directory through the storage port ([ADR-0020](adr/0020-object-storage.md)),
+so there is nothing to install for it.
 
 | Service | Port | What it is for |
 |---|---|---|
 | PostgreSQL | 5432 | Source of truth. One schema per service, no cross-schema reads (ADR-0005) |
 | Redis | 6379 | Sessions, token denylist, playback queue, room state, presence, rate limits |
 | Meilisearch | 7700 | Search projection, built from the event log (ADR-0007) |
-| MinIO | 9000 / 9001 | HLS segments and artwork · S3 API / web console |
 | Redpanda | 9092 / 9644 | Kafka API · the outbox relay publishes here |
-| ClickHouse | 8123 / 9009 | Play events and artist analytics |
+| ClickHouse | 8123 / 9000 | Play events and artist analytics |
 
-ClickHouse's native port is remapped to **9009** because MinIO already holds
-9000. Easy to lose an hour to.
+ClickHouse has its usual 9000 back. It was remapped to 9009 only because
+MinIO held that port, and MinIO is gone.
 
 ## Migrations
 

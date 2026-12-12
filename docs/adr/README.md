@@ -12,7 +12,7 @@ Format: Context → Options → Decision → Consequences.
 | [0003](0003-catalog-source.md) | Creative Commons seed catalog plus user uploads | Accepted |
 | [0004](0004-infrastructure.md) | Docker Compose for development, k3s for production | Accepted |
 | [0005](0005-service-decomposition.md) | Five services, shared Postgres with schema-per-service | Accepted |
-| [0006](0006-audio-delivery.md) | HLS with AAC, three renditions, two-second segments | Rationale falsified by measurement; segment length reopened in 0016 |
+| [0006](0006-audio-delivery.md) | HLS with AAC, three renditions, two-second segments | Rationale falsified by measurement (0016); MinIO superseded by 0020 |
 | [0007](0007-transactional-outbox.md) | Transactional outbox for all event publishing | Accepted |
 | [0008](0008-design-direction.md) | Direction C ("Signal") as the design system, light and dark | Superseded: palette by 0010, visual language by 0012 |
 | [0009](0009-timurid-palette.md) | Timurid turquoise as the brand colour | Superseded by 0010 |
@@ -26,3 +26,4 @@ Format: Context → Options → Decision → Consequences.
 | [0017](0017-signed-playlists.md) | Signed playlists with pre-signed segments, six-hour expiry | Accepted |
 | [0018](0018-social-owns-the-library.md) | `social-svc` owns the library: playlists, likes, follows | Accepted |
 | [0019](0019-fastify-not-nest.md) | Fastify for the TypeScript HTTP layer, not NestJS | Accepted |
+| [0020](0020-object-storage.md) | Media on the filesystem behind the storage port — MinIO was archived upstream | Accepted |

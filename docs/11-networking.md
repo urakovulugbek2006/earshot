@@ -49,9 +49,8 @@ discovering in week 8 that week 6 was built wrong.
 | 5432 | postgres | **no, and this is the one that gets leaked** |
 | 6379 | redis | no |
 | 7700 | meilisearch | no |
-| 9000/9001 | minio | no (9000 proxied read-only for media) |
 | 9092 | redpanda | no |
-| 8123/9009 | clickhouse | no |
+| 8123/9000 | clickhouse | no |
 
 `docker-compose.yml` publishes most of these to the host because that is what
 makes local development pleasant. **That file must never run on the server.**
