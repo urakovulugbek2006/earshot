@@ -329,7 +329,9 @@ own round trips.
 
 The loopback numbers are a floor, not a result: two clients on one machine
 share a link with no latency worth measuring. The third row is the one that
-says something.
+says something — and it reproduces: the same suite on a GitHub runner, a
+different machine with a different CPU, read 38 ms where this one read 35.
+A measurement that only holds on the machine it was taken on is an anecdote.
 
 ### Two things the test taught us that no amount of design would have
 
