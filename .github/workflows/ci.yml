@@ -143,8 +143,12 @@ jobs:
       - name: migrate
         run: pnpm migrate all
 
+      # Through turbo, not `pnpm --filter`. The pnpm filter runs that one
+      # package's script and nothing else, so @earshot/tokens never builds
+      # and globals.css fails to resolve the stylesheet it imports. Turbo
+      # knows build depends on ^build.
       - name: build the web app
-        run: pnpm --filter @earshot/web build
+        run: pnpm build --filter=@earshot/web
 
       - name: install chromium
         run: pnpm --filter @earshot/web exec playwright install --with-deps chromium
