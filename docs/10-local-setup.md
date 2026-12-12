@@ -164,6 +164,17 @@ Style Dictionary earns its keep across several output platforms (CSS, Swift,
 Kotlin); Earshot emits one. If a native client ever appears, swap the script
 and keep `tokens.json` untouched — that is what the DTCG format is for.
 
+## A note on `pnpm test`
+
+Running the whole suite builds the web app first. That is not incidental:
+`apps/web/scripts/check-css.mjs` reads the stylesheet Next produces, so
+without a build it has nothing to check.
+
+It used to pass anyway — on a machine where `.next/` happened to be lying
+around from an earlier build. CI, which starts from an empty checkout, is
+where that stopped being true. `apps/web/turbo.json` now declares the
+dependency, so the build happens whether or not the output is already there.
+
 ## API contracts
 
 ```bash
