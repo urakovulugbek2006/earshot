@@ -25,9 +25,17 @@ const check = (ok, what) => {
 };
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
+// Playwright's own Chromium is built without the proprietary codecs, so it
+// cannot decode AAC -- and AAC is what the ladder is encoded in (ADR-0006).
+// It loads the playlist, fetches every segment, and sits at 0.00s forever.
+// PLAYWRIGHT_CHANNEL=chrome runs real Google Chrome instead, which has them;
+// CI sets it. A container with a full Chromium of its own points
+// PLAYWRIGHT_EXECUTABLE at that and needs neither.
 const executablePath = process.env.PLAYWRIGHT_EXECUTABLE;
+const channel = process.env.PLAYWRIGHT_CHANNEL;
 const browser = await chromium.launch({
   args: ['--no-sandbox'],
+  ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
 const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
@@ -84,7 +92,19 @@ try {
           const started = Date.now();
           const tick = () => {
             if (el.currentTime > 1) return resolve(el.currentTime);
-            if (Date.now() - started > 25000) return reject(new Error('audio never advanced past 1s'));
+            if (Date.now() - started > 25000) {
+              // Say what the browser thought, not just that nothing moved.
+              // "audio never advanced" with no codec, no error and no
+              // readyState is a morning lost to guessing.
+              return reject(
+                new Error(
+                  `audio never advanced past 1s ` +
+                    `(readyState ${el.readyState}, networkState ${el.networkState}, ` +
+                    `error ${el.error ? el.error.code : 'none'}, paused ${el.paused}, ` +
+                    `canPlay aac ${el.canPlayType('audio/mp4; codecs="mp4a.40.2"') || 'no'})`
+                )
+              );
+            }
             setTimeout(tick, 200);
           };
           tick();
@@ -116,6 +136,11 @@ try {
   check(!listing.includes('.m3u8'), 'no playlist key in the listing');
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
+  const said = await page
+    .locator('[data-testid="player-error"]')
+    .textContent()
+    .catch(() => null);
+  if (said !== null) console.error(`       the page said: ${said}`);
   await shot('19-failure');
   failures++;
 } finally {

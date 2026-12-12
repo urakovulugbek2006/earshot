@@ -158,9 +158,13 @@ jobs:
       - name: build the web app
         run: pnpm build --filter=@earshot/web
 
-      - name: install chromium and ffmpeg
+      # Chrome as well as Chromium, and not for the sake of coverage:
+      # Playwright's Chromium is built without the proprietary codecs, so it
+      # cannot decode the AAC our ladder is encoded in. It would load the
+      # playlist, fetch every segment and play silence forever.
+      - name: install browsers and ffmpeg
         run: |
-          pnpm --filter @earshot/web exec playwright install --with-deps chromium
+          pnpm --filter @earshot/web exec playwright install --with-deps chromium chrome
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       # Backgrounded, then waited for. Sleeping a fixed number of seconds is
@@ -204,6 +208,8 @@ jobs:
 
       - name: listen
         run: pnpm --filter @earshot/web e2e:listen
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
 
       - uses: actions/upload-artifact@v4
         if: failure()
