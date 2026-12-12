@@ -2,9 +2,10 @@
 
 What happens between a file somebody uploads and a track somebody hears.
 
-**Status, 2026-12-12:** transcoding and storage are written and verified.
-Uploading and publishing are not; nor is the S3 adapter, for the reason in
-Part 4.
+**Status, 2026-12-12:** uploading, transcoding, storage and serving are
+written and verified. Publishing — the step that turns a finished transcode
+into a playable track row — is not, and neither is the S3 adapter, for the
+reason in Part 4.
 
 ---
 
@@ -156,13 +157,45 @@ was really a policy one.
 | Every segment of a real transcoded track is fetchable | Go test: transcode, serve, fetch each line of the manifest |
 | **A signed playlist plays in a browser** | Chromium with `hls.js`, cross-origin: 120.02 s, seek to 70 s landed, 19 requests, all 200 |
 
-## Part 7 — next
+## Part 7 — accepting the upload
 
-1. An upload endpoint on `catalog-svc`, writing an `uploads` row and the
-   source object.
-2. The worker triggered by that, rather than by hand. The trigger is a
-   Redpanda topic ([ADR-0007](adr/0007-transactional-outbox.md)) — also
-   blocked in this environment, so for now the CLI is the trigger.
-3. Signed playlists ([ADR-0017](adr/0017-signed-playlists.md)): the `.m3u8`
-   is generated per request with each segment URL signed, rather than served
-   as a static file.
+`POST /uploads` on `catalog-svc`. It is internal: the BFF authenticates and
+forwards the user's id in a header, because the BFF forwards an identity and
+never a permission.
+
+**The order of the two writes is chosen, not incidental.** The bytes are
+stored first and the row second. Storing first can leave an object nobody
+references, which a sweep collects. Recording first can leave a row pointing
+at nothing, which is a worker that fails forever on a file that was never
+there. If the row fails, the object is deleted on the way out.
+
+The row and its outbox event go in **one transaction** — the point of
+[ADR-0007](adr/0007-transactional-outbox.md). There is no instant where the
+upload exists and nothing has been told about it, and none where an event
+names a row that rolled back.
+
+The size cap is applied **while reading**, not after. `Content-Length` is a
+claim; the reader stops at the limit either way.
+
+One thing worth copying elsewhere: **the storage key contains the row's id.**
+The first version generated a uuid for the key and let Postgres generate
+another for the row, which worked perfectly and meant a stray object could
+not be traced back to its upload by name. That is an hour lost at three in
+the morning, so there is now one id and a test that says so.
+
+| Verified | How |
+|---|---|
+| A 21 MB upload arrives byte-identical | `curl` against the running service, compared with `stat` |
+| Row and outbox event appear together | Go test against real Postgres, counting both |
+| The response never says where the bytes live | Go test grepping the body for the key |
+| An unknown or malformed uploader is refused | Go test, three shapes including `' or 1=1 --` |
+| A body over the cap is refused and nothing is kept | Go test asserting zero rows afterwards |
+| A failed upload cannot be recorded without a reason | Go test: the check constraint refuses it |
+
+## Part 8 — next
+
+1. **Publishing.** The worker consumes `UploadReceived`, transcodes, and
+   `catalog-svc` writes the artist, album, track and renditions. Until
+   Redpanda is reachable the worker reads the outbox table directly, which
+   is the relay minus the hop.
+2. The relay itself, once there is a broker to publish to.

@@ -11,8 +11,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/urakovulugbek2006/earshot/pkg/storage"
 	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/mediad"
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
 )
 
 func main() {

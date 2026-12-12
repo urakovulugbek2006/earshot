@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
+	"github.com/urakovulugbek2006/earshot/pkg/storage"
 )
 
 func newStore(t *testing.T) (*storage.Filesystem, string) {

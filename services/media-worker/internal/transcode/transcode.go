@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
+	"github.com/urakovulugbek2006/earshot/pkg/storage"
 )
 
 // Ladder is the three qualities from ADR-0006.

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
+	"github.com/urakovulugbek2006/earshot/pkg/storage"
 	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/transcode"
 )
 

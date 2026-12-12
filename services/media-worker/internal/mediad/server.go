@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/sign"
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/storage"
+	"github.com/urakovulugbek2006/earshot/pkg/sign"
+	"github.com/urakovulugbek2006/earshot/pkg/storage"
 )
 
 const Prefix = "/media/"

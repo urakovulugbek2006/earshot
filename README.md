@@ -132,10 +132,11 @@ spikes/               Throwaway code that answered one question, kept for its fi
 apps/web/             Next.js 15 — the client, and the browser test that proves the chain
 services/identity/    TypeScript — accounts, sessions, refresh-token rotation, HTTP
 services/bff/         TypeScript — the only public door; holds the session cookie
-services/catalog/     Go (migrations only so far) — artists, albums, tracks
+services/catalog/     Go — artists, albums, tracks, and the upload endpoint
 services/playback/    Go (migrations only so far) — queues, now playing
 services/social/      Go (migrations only so far) — rooms, chat, the library
 services/media-worker/ Go — probe, transcode to HLS, store
+pkg/                  Go code shared between services: storage, URL signing
 packages/migrate/     The migration runner every service shares
 packages/tokens/      design/tokens.json -> CSS custom properties
 packages/ui/          Component library + Storybook

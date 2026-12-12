@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urakovulugbek2006/earshot/services/media-worker/internal/sign"
+	"github.com/urakovulugbek2006/earshot/pkg/sign"
 )
 
 var (
