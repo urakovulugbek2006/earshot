@@ -7,11 +7,15 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test --experimental-strip-types test/*.test.ts"
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "dev": "node --experimental-strip-types --watch src/bin/serve.ts",
+    "start": "node --experimental-strip-types src/bin/serve.ts"
   },
   "dependencies": {
     "@earshot/migrate": "workspace:*",
     "@node-rs/argon2": "2.0.2",
+    "fastify": "5.2.0",
+    "jose": "5.9.6",
     "pg": "8.13.1"
   },
   "devDependencies": {
@@ -19,5 +23,9 @@
     "@types/node": "22.10.2",
     "@types/pg": "8.11.10",
     "typescript": "5.7.2"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./migrations": "./migrations/"
   }
 }

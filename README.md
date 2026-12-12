@@ -129,7 +129,8 @@ design/               Design tokens — the source of truth for every colour and
 spikes/               Throwaway code that answered one question, kept for its findings
 
 apps/web/             Next.js 15 — the client
-services/identity/    TypeScript — accounts, sessions, refresh-token rotation
+services/identity/    TypeScript — accounts, sessions, refresh-token rotation, HTTP
+services/bff/         TypeScript — the only public door; holds the session cookie
 services/catalog/     Go (migrations only so far) — artists, albums, tracks
 services/playback/    Go (migrations only so far) — queues, now playing
 services/social/      Go (migrations only so far) — rooms, chat, the library

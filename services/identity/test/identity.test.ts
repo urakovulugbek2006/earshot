@@ -29,6 +29,7 @@ import {
 } from '../src/domain/errors.ts';
 import { decideRotation, type StoredRefreshToken } from '../src/domain/session.ts';
 import { argon2Hasher, refreshTokenMinter } from '../src/adapters/crypto.ts';
+import { makeAccessTokenMinter } from '../src/adapters/jwt.ts';
 import { makeSessionRepository, makeUserRepository, type Sql } from '../src/adapters/postgres.ts';
 import {
   refreshSession,
@@ -189,6 +190,9 @@ describe(`identity service [${process.env['DATABASE_URL'] ? 'real postgres' : 'p
       sessions: makeSessionRepository(sql),
       hasher: argon2Hasher,
       tokens: refreshTokenMinter,
+      // The real minter, not a stub: signing is cheap, and a stub here would
+      // mean nothing ever checks that what we hand out can be verified.
+      access: makeAccessTokenMinter('test-secret-at-least-32-chars-long'),
       clock,
     };
   });

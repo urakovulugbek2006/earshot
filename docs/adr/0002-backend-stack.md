@@ -1,6 +1,12 @@
 # ADR-0002: Go for core services, TypeScript for BFF and identity
 
-**Status:** Accepted · **Date:** 2026-10-25
+**Status:** Accepted; the framework choice superseded by
+[ADR-0019](0019-fastify-not-nest.md) · **Date:** 2026-10-25
+
+> The language split below stands. "(NestJS)" does not: the auth ecosystem it
+> was chosen for has since been written by hand and tested, and Nest's
+> decorator-based injection needs a build step this service deliberately does
+> not have. Fastify instead — [ADR-0019](0019-fastify-not-nest.md).
 
 ## Context
 

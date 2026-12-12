@@ -14,6 +14,7 @@ import {
 } from '../domain/errors.ts';
 import { decideRotation, refreshExpiryFrom } from '../domain/session.ts';
 import type {
+  AccessTokenMinter,
   Clock,
   PasswordHasher,
   RefreshTokenMinter,
@@ -27,6 +28,7 @@ export type Deps = {
   sessions: SessionRepository;
   hasher: PasswordHasher;
   tokens: RefreshTokenMinter;
+  access: AccessTokenMinter;
   clock: Clock;
 };
 
@@ -36,6 +38,9 @@ export type IssuedSession = {
   /** Returned to the client exactly once. Never stored, never logged. */
   refreshToken: string;
   refreshExpiresAt: Date;
+  /** Fifteen minutes. Held in memory by the client, never in storage. */
+  accessToken: string;
+  accessExpiresAt: Date;
 };
 
 /* ── register ─────────────────────────────────────────────────────────── */
@@ -88,7 +93,14 @@ export async function signIn(
 export async function refreshSession(
   deps: Deps,
   input: { refreshToken: string }
-): Promise<{ sessionId: string; refreshToken: string; refreshExpiresAt: Date; userId: string }> {
+): Promise<{
+  sessionId: string;
+  refreshToken: string;
+  refreshExpiresAt: Date;
+  userId: string;
+  accessToken: string;
+  accessExpiresAt: Date;
+}> {
   const now = deps.clock.now();
   const presentedHash = deps.tokens.hashOf(input.refreshToken);
   const stored = await deps.sessions.findTokenByHash(presentedHash);
@@ -121,11 +133,15 @@ export async function refreshSession(
     throw new RefreshTokenReused(outcome.sessionId);
   }
 
+  const access = await deps.access.mint(rotated.userId, now);
+
   return {
     sessionId: outcome.sessionId,
     refreshToken: next.value,
     refreshExpiresAt: expiresAt,
     userId: rotated.userId,
+    accessToken: access.token,
+    accessExpiresAt: access.expiresAt,
   };
 }
 
@@ -152,7 +168,16 @@ async function openSession(deps: Deps, user: User, userAgent: string | null): Pr
     userAgent,
   });
 
-  return { user, sessionId, refreshToken: token.value, refreshExpiresAt: expiresAt };
+  const access = await deps.access.mint(user.id, now);
+
+  return {
+    user,
+    sessionId,
+    refreshToken: token.value,
+    refreshExpiresAt: expiresAt,
+    accessToken: access.token,
+    accessExpiresAt: access.expiresAt,
+  };
 }
 
 export { EmailAlreadyRegistered };

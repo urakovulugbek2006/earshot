@@ -37,6 +37,20 @@ export interface RefreshTokenMinter {
   hashOf(value: string): string;
 }
 
+/**
+ * Mints the short-lived token every other service checks.
+ *
+ * A port rather than a direct call, for the same reason the clock is one: a
+ * test must be able to see what was minted without decoding a real JWT, and
+ * production must be able to rotate the signing key without the use cases
+ * learning that keys exist.
+ */
+export interface AccessTokenMinter {
+  mint(userId: UserId, now: Date): Promise<{ token: string; expiresAt: Date }>;
+  /** @throws if the token is expired, tampered with, or signed by someone else. */
+  verify(token: string, now: Date): Promise<{ userId: UserId }>;
+}
+
 export interface UserRepository {
   findByEmail(email: Email): Promise<User | null>;
   findById(id: UserId): Promise<User | null>;

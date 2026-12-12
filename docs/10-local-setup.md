@@ -164,6 +164,38 @@ Style Dictionary earns its keep across several output platforms (CSS, Swift,
 Kotlin); Earshot emits one. If a native client ever appears, swap the script
 and keep `tokens.json` untouched — that is what the DTCG format is for.
 
+## Running the services
+
+Two processes, both straight from source — there is no build step in the
+TypeScript services ([ADR-0019](adr/0019-fastify-not-nest.md)).
+
+```bash
+pnpm up                                   # the data layer
+pnpm migrate all                          # the schemas
+set -a && source .env && set +a           # DATABASE_URL, ACCESS_TOKEN_SECRET, IDENTITY_URL
+
+pnpm --filter @earshot/identity dev       # :4001 — internal only
+pnpm --filter @earshot/bff dev            # :4000 — the public door
+```
+
+Check it is alive:
+
+```bash
+curl -s localhost:4000/api/v1/health
+curl -sX POST localhost:4000/api/v1/auth/register \
+  -H 'content-type: application/json' \
+  -d '{"email":"you@example.com","password":"correct horse battery"}' -i
+```
+
+The response carries an `accessToken` in the body and the refresh token in a
+`Set-Cookie` header — **never in the body**. That split is the point: page
+JavaScript can read the access token and has fifteen minutes of use for it,
+and cannot read the refresh token at all.
+
+Only `:4000` is meant to be public. `:4001` listens on `0.0.0.0` so it works
+inside a container network, and in production it is reachable only from
+inside the cluster (`docs/11-networking.md` Part 2).
+
 ## A note on `pnpm test`
 
 Running the whole suite builds the web app first. That is not incidental:

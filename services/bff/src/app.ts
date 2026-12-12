@@ -1,0 +1,177 @@
+/**
+ * The BFF: the only HTTP surface a browser reaches.
+ *
+ * Two jobs, and it should never grow a third:
+ *
+ *   1. **Hold the session.** The refresh token goes into an httpOnly cookie
+ *      here and is never returned in a body. Page JavaScript cannot read it,
+ *      so an XSS does not become a stolen session.
+ *   2. **Forward an identity, never a permission.** It passes "this is user
+ *      7" inward. Whether user 7 may delete playlist 3 is decided by the
+ *      service that owns playlists — see the confused-deputy note in
+ *      docs/09-threat-model.md.
+ *
+ * Request and response shapes are the ones in packages/contracts.
+ */
+import cookie from '@fastify/cookie';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+
+import type { Verifier } from './access-token.ts';
+import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
+
+export const REFRESH_COOKIE = 'earshot_refresh';
+
+/** Scoped to the one path that uses it, so it is not sent with every request. */
+const COOKIE_PATH = '/api/v1/auth';
+
+export type BffDeps = {
+  identity: IdentityClient;
+  verifyAccessToken: Verifier;
+  /** False in development, where there is no TLS to be Secure about. */
+  secureCookies: boolean;
+};
+
+const credentials = {
+  type: 'object',
+  required: ['email', 'password'],
+  additionalProperties: false,
+  properties: {
+    email: { type: 'string', minLength: 3, maxLength: 254 },
+    password: { type: 'string', minLength: 1, maxLength: 256 },
+  },
+} as const;
+
+const problem = (status: number, code: string, title: string) => ({
+  type: `https://earshot.app/problems/${code.replace(/_/g, '-')}`,
+  title,
+  status,
+  code,
+});
+
+export function makeApp(deps: BffDeps): FastifyInstance {
+  const app = Fastify({
+    logger: false,
+    disableRequestLogging: true,
+    ajv: { customOptions: { removeAdditional: false } },
+  });
+
+  app.register(cookie);
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err.validation) {
+      return send(reply, 422, problem(422, 'validation_failed', 'That will not do'));
+    }
+    return send(reply, 500, problem(500, 'internal', 'Something went wrong'));
+  });
+
+  app.setNotFoundHandler((_req, reply) =>
+    send(reply, 404, problem(404, 'not_found', 'No such route'))
+  );
+
+  app.get('/api/v1/health', async () => ({ ok: true }));
+
+  /* ── auth ──────────────────────────────────────────────────────────── */
+
+  const open = async (
+    reply: FastifyReply,
+    answer: Answer<IssuedSession>,
+    status: number
+  ): Promise<FastifyReply> => {
+    if (!answer.ok) return passThrough(reply, answer);
+
+    const { user, accessToken, accessExpiresAt, refreshToken, refreshExpiresAt } = answer.body;
+    reply.setCookie(REFRESH_COOKIE, refreshToken, {
+      httpOnly: true,
+      secure: deps.secureCookies,
+      sameSite: 'strict',
+      path: COOKIE_PATH,
+      expires: new Date(refreshExpiresAt),
+    });
+    // Note what is NOT here: refreshToken. It exists in the cookie and
+    // nowhere a script can reach.
+    return reply.code(status).send({ user, accessToken, expiresAt: accessExpiresAt });
+  };
+
+  app.post('/api/v1/auth/register', { schema: { body: credentials } }, async (req, reply) => {
+    const { email, password } = req.body as { email: string; password: string };
+    return open(reply, await deps.identity.register({ email, password, userAgent: ua(req) }), 201);
+  });
+
+  app.post('/api/v1/auth/login', { schema: { body: credentials } }, async (req, reply) => {
+    const { email, password } = req.body as { email: string; password: string };
+    return open(reply, await deps.identity.login({ email, password, userAgent: ua(req) }), 200);
+  });
+
+  app.post('/api/v1/auth/refresh', async (req, reply) => {
+    const token = req.cookies[REFRESH_COOKIE];
+    if (!token) {
+      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
+    }
+    const answer = await deps.identity.refresh(token);
+    if (!answer.ok) {
+      // The session is over however it ended, so the cookie goes. Leaving a
+      // dead one behind means the browser keeps presenting it and the client
+      // keeps seeing 401 without understanding why.
+      reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
+      return passThrough(reply, answer);
+    }
+    return open(reply, answer, 200);
+  });
+
+  app.post('/api/v1/auth/logout', async (req, reply) => {
+    const token = req.cookies[REFRESH_COOKIE];
+    if (token) await deps.identity.logout(token);
+    reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
+    // Signing out twice is not an error, and neither is signing out when you
+    // were never signed in.
+    return reply.code(204).send();
+  });
+
+  app.get('/api/v1/me', async (req, reply) => {
+    const claim = await identify(req, deps);
+    if (claim === null) {
+      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
+    }
+    const answer = await deps.identity.user(claim.userId);
+    if (!answer.ok) return passThrough(reply, answer);
+    return answer.body;
+  });
+
+  return app;
+}
+
+/* ── helpers ──────────────────────────────────────────────────────────── */
+
+function ua(req: FastifyRequest): string | null {
+  const value = req.headers['user-agent'];
+  return typeof value === 'string' ? value.slice(0, 500) : null;
+}
+
+/** Verifies the bearer token locally. No round trip: that is the point of a JWT. */
+async function identify(req: FastifyRequest, deps: BffDeps): Promise<{ userId: string } | null> {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
+  try {
+    return await deps.verifyAccessToken(header.slice(7));
+  } catch {
+    // Expired, tampered with, or signed by someone else — all the same answer
+    // to the client, and none of them worth distinguishing out loud.
+    return null;
+  }
+}
+
+function send(reply: FastifyReply, status: number, body: unknown): FastifyReply {
+  return reply.code(status).type('application/problem+json').send(body);
+}
+
+/**
+ * Hands an inner service's problem body to the client unchanged.
+ *
+ * Safe only because identity's problems are already written for a client:
+ * they carry a stable `code` and no internals. A service whose errors said
+ * more than that would need translating here instead.
+ */
+function passThrough(reply: FastifyReply, answer: { status: number; problem: unknown }): FastifyReply {
+  const body = answer.problem ?? problem(answer.status, 'internal', 'Something went wrong');
+  return send(reply, answer.status, body);
+}
