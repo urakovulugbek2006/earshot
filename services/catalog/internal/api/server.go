@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/urakovulugbek2006/earshot/pkg/sign"
 	"github.com/urakovulugbek2006/earshot/pkg/storage"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/store"
 )
@@ -29,6 +31,13 @@ type Server struct {
 	store *store.Store
 	media storage.Store
 	Now   func() time.Time
+
+	// Signing a playback URL needs the same secret mediad verifies with,
+	// and the origin those URLs point at. catalog-svc mints the ticket
+	// because it owns the rendition keys -- ADR-0021 says why, and what
+	// would move the job elsewhere.
+	Signing   []byte
+	MediaBase string
 }
 
 func New(s *store.Store, media storage.Store) *Server {
@@ -42,6 +51,12 @@ func (s *Server) Routes() *http.ServeMux {
 	})
 	mux.HandleFunc("POST /uploads", s.createUpload)
 	mux.HandleFunc("GET /uploads/{id}", s.getUpload)
+
+	// The read path. Nothing here is per-user: the BFF authenticates and
+	// shapes, catalog answers what the catalogue contains.
+	mux.HandleFunc("GET /tracks", s.listTracks)
+	mux.HandleFunc("GET /tracks/{id}", s.getTrack)
+	mux.HandleFunc("GET /tracks/{id}/playback", s.playbackTicket)
 
 	// The worker's side. Pull rather than push: catalog does not know where
 	// workers are or how many there are, and a worker that is busy simply
@@ -254,4 +269,163 @@ func view(u store.Upload) uploadView {
 		TrackID:       u.TrackID,
 		CreatedAt:     u.CreatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+// ── the read path ────────────────────────────────────────────────────────
+
+type artistJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type trackArtistJSON struct {
+	artistJSON
+	Role string `json:"role"`
+}
+
+type albumJSON struct {
+	ID     string     `json:"id"`
+	Title  string     `json:"title"`
+	Kind   string     `json:"kind"`
+	Artist artistJSON `json:"artist"`
+}
+
+type trackJSON struct {
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Position   int               `json:"position"`
+	DurationMs int64             `json:"durationMs"`
+	Album      albumJSON         `json:"album"`
+	Artists    []trackArtistJSON `json:"artists"`
+}
+
+// The wire shape is written out rather than tagged onto the store struct, so
+// that adding a column cannot leak it. `published_at` and `withdrawn_at` are
+// the catalogue's business, and a storage key must never reach a browser.
+func trackToJSON(t store.Track) trackJSON {
+	performers := make([]trackArtistJSON, 0, len(t.Artists))
+	for _, a := range t.Artists {
+		performers = append(performers, trackArtistJSON{
+			artistJSON: artistJSON{ID: a.ID, Name: a.Name}, Role: a.Role,
+		})
+	}
+	return trackJSON{
+		ID: t.ID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
+		Album: albumJSON{
+			ID: t.Album.ID, Title: t.Album.Title, Kind: t.Album.Kind,
+			Artist: artistJSON{ID: t.Album.Artist.ID, Name: t.Album.Artist.Name},
+		},
+		Artists: performers,
+	}
+}
+
+func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			fail(w, http.StatusUnprocessableEntity, "validation_failed",
+				"limit is a number between 1 and 100")
+			return
+		}
+		limit = n
+	}
+
+	tracks, next, err := s.store.ListTracks(r.Context(), r.URL.Query().Get("cursor"), limit)
+	if errors.Is(err, store.ErrBadCursor) {
+		// A cursor the client mangled is its mistake, not a server fault.
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "That cursor is not one of ours")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not list tracks")
+		return
+	}
+
+	items := make([]trackJSON, 0, len(tracks))
+	for _, t := range tracks {
+		items = append(items, trackToJSON(t))
+	}
+	// nextCursor is required by the contract and null on the last page, so
+	// the client has one thing to check rather than two.
+	var cursor *string
+	if next != "" {
+		cursor = &next
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": cursor})
+}
+
+func (s *Server) getTrack(w http.ResponseWriter, r *http.Request) {
+	t, err := s.store.GetTrack(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) || isBadUUID(r.PathValue("id")) {
+		fail(w, http.StatusNotFound, "not_found", "No such track")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read that track")
+		return
+	}
+	writeJSON(w, http.StatusOK, trackToJSON(t))
+}
+
+// playbackTicket hands back a signed playlist URL and when it dies.
+//
+// It is not an authorisation decision and must not read like one: it says
+// "these bytes, until this time", nothing about who is asking. The gate is
+// one layer up, at the BFF (ADR-0021).
+func (s *Server) playbackTicket(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if isBadUUID(id) {
+		fail(w, http.StatusNotFound, "not_found", "No such track")
+		return
+	}
+	if len(s.Signing) == 0 || s.MediaBase == "" {
+		// Better a loud 500 than a URL nothing can verify.
+		fail(w, http.StatusInternalServerError, "internal", "Playback is not configured")
+		return
+	}
+
+	renditions, err := s.store.Renditions(r.Context(), id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read that track")
+		return
+	}
+	if len(renditions) == 0 {
+		// Either there is no such track or it has no audio yet. From here
+		// the two are the same thing: nothing to play.
+		fail(w, http.StatusNotFound, "not_found", "Nothing to play there")
+		return
+	}
+
+	// The player picks a rendition, so the ticket points at the middle of
+	// the ladder and lists the rest. 128k is the one a cold start should
+	// get: good enough to keep, cheap enough to abandon.
+	chosen := renditions[0]
+	for _, rr := range renditions {
+		if rr.BitrateKbps == 128 {
+			chosen = rr
+		}
+	}
+
+	// Rounded up to the hour, so two listeners starting the same track in
+	// the same hour get byte-identical URLs and a CDN can cache them.
+	expires := sign.ExpiryFor(s.Now())
+	shape := make([]map[string]int, 0, len(renditions))
+	for _, rr := range renditions {
+		shape = append(shape, map[string]int{
+			"bitrateKbps": rr.BitrateKbps, "segmentSeconds": rr.SegmentSeconds,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"trackId": id,
+		"playlistUrl": fmt.Sprintf("%s/media/%s?%s", strings.TrimRight(s.MediaBase, "/"),
+			chosen.PlaylistKey, sign.Sign(s.Signing, chosen.PlaylistKey, expires)),
+		"expiresAt":  expires.UTC().Format(time.RFC3339),
+		"renditions": shape,
+	})
+}
+
+func isBadUUID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err != nil
 }

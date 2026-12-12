@@ -6,6 +6,7 @@
  * Browser -> Next (rewrite) -> BFF -> identity -> Postgres, and back with a
  * token the page holds in memory and a cookie it cannot read.
  */
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 
 import { Button, Field, Panel, StatusChip } from '@earshot/ui';
@@ -76,9 +77,12 @@ export default function Home() {
                 <Button variant="ghost" onClick={() => void signOut()}>
                   Sign out
                 </Button>
-                <a href="/gallery">
+                <Link href="/listen">
+                  <Button variant="accent">Listen</Button>
+                </Link>
+                <Link href="/gallery">
                   <Button variant="quiet">Design gallery</Button>
-                </a>
+                </Link>
               </div>
             </div>
           </Panel>

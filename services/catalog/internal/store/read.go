@@ -1,0 +1,207 @@
+package store
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// What a client is shown. Deliberately not the row: `withdrawn_at` and
+// `isrc` are the catalogue's business, and a storage key must never reach a
+// browser (ADR-0017 -- the URL is signed at read time, so a stored one would
+// be stale within hours).
+type Track struct {
+	ID          string
+	Title       string
+	Position    int
+	DurationMs  int64
+	PublishedAt time.Time
+	Album       Album
+	Artists     []TrackArtist
+}
+
+type Album struct {
+	ID     string
+	Title  string
+	Kind   string
+	Artist Artist
+}
+
+type Artist struct {
+	ID   string
+	Name string
+}
+
+type TrackArtist struct {
+	Artist
+	Role string
+}
+
+// The same query twice would drift, so both reads share one body and differ
+// only in their predicate. `where true` keeps the clause list uniform.
+const trackSelect = `
+	select t.id, t.title, t.position, t.duration_ms, t.published_at,
+	       al.id, al.title, al.kind,
+	       aa.id, aa.name,
+	       ta.role, ar.id, ar.name
+	  from catalog.tracks t
+	  join catalog.albums al on al.id = t.album_id
+	  join catalog.artists aa on aa.id = al.artist_id
+	  join catalog.track_artists ta on ta.track_id = t.id
+	  join catalog.artists ar on ar.id = ta.artist_id
+	 where t.published_at is not null and t.withdrawn_at is null`
+
+// ListTracks returns published tracks, newest first.
+//
+// Keyset pagination, not OFFSET. Offset re-counts the rows it skips on every
+// page, so page 50 costs fifty times page 1, and a track published while
+// somebody is paging shifts every later page by one -- they see a duplicate
+// and miss another. A cursor says "everything after this exact row", which
+// is stable and costs the same at any depth (tracks_newest_idx, 0003).
+func (s *Store) ListTracks(ctx context.Context, cursor string, limit int) ([]Track, string, error) {
+	if limit < 1 || limit > 100 {
+		limit = 20
+	}
+	args := []any{limit + 1} // one extra: its existence is the next cursor
+	where := ""
+	if cursor != "" {
+		at, id, err := decodeCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		// Published_at alone is not unique -- two tracks published in the
+		// same transaction share it to the microsecond -- so the id breaks
+		// the tie and nothing is skipped or shown twice.
+		where = " and (t.published_at, t.id) < ($2, $3)"
+		args = append(args, at, id)
+	}
+
+	// The join multiplies rows by performer, so the limit cannot be applied
+	// to the join. The ids are chosen first, then filled in.
+	rows, err := s.pool.Query(ctx, `
+		with page as (
+		  select id, published_at from catalog.tracks t
+		   where t.published_at is not null and t.withdrawn_at is null`+where+`
+		   order by t.published_at desc, t.id desc
+		   limit $1
+		)`+trackSelect+`
+		   and t.id in (select id from page)
+		 order by t.published_at desc, t.id desc, (ta.role = 'primary') desc`, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+
+	tracks, err := scanTracks(rows)
+	if err != nil {
+		return nil, "", err
+	}
+
+	next := ""
+	if len(tracks) > limit {
+		last := tracks[limit-1]
+		next = encodeCursor(last.PublishedAt, last.ID)
+		tracks = tracks[:limit]
+	}
+	return tracks, next, nil
+}
+
+func (s *Store) GetTrack(ctx context.Context, id string) (Track, error) {
+	rows, err := s.pool.Query(ctx, trackSelect+` and t.id = $1 order by (ta.role = 'primary') desc`, id)
+	if err != nil {
+		return Track{}, err
+	}
+	defer rows.Close()
+
+	tracks, err := scanTracks(rows)
+	if err != nil {
+		return Track{}, err
+	}
+	if len(tracks) == 0 {
+		// Also the answer for a withdrawn track. Tracks are never deleted
+		// (logical model, part 3), so a playlist can hold one that is no
+		// longer served; the client renders it unavailable rather than
+		// treating it as a broken link.
+		return Track{}, ErrNotFound
+	}
+	return tracks[0], nil
+}
+
+// Renditions are what a playback ticket is built from (ADR-0021).
+func (s *Store) Renditions(ctx context.Context, trackID string) ([]Rendition, error) {
+	rows, err := s.pool.Query(ctx,
+		`select bitrate_kbps, segment_seconds, playlist_key, duration_ms
+		   from catalog.renditions where track_id = $1 order by bitrate_kbps`, trackID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Rendition
+	for rows.Next() {
+		var r Rendition
+		if err := rows.Scan(&r.BitrateKbps, &r.SegmentSeconds, &r.PlaylistKey, &r.DurationMs); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// One track per id, performers appended in the order the query returned them.
+func scanTracks(rows pgx.Rows) ([]Track, error) {
+	var out []Track
+	byID := map[string]int{}
+	for rows.Next() {
+		var t Track
+		var performer TrackArtist
+		if err := rows.Scan(
+			&t.ID, &t.Title, &t.Position, &t.DurationMs, &t.PublishedAt,
+			&t.Album.ID, &t.Album.Title, &t.Album.Kind,
+			&t.Album.Artist.ID, &t.Album.Artist.Name,
+			&performer.Role, &performer.ID, &performer.Name,
+		); err != nil {
+			return nil, err
+		}
+		if i, seen := byID[t.ID]; seen {
+			out[i].Artists = append(out[i].Artists, performer)
+			continue
+		}
+		t.Artists = []TrackArtist{performer}
+		byID[t.ID] = len(out)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ErrBadCursor is a client mistake, not a server one: a 422, not a 500.
+var ErrBadCursor = errors.New("catalog: unreadable cursor")
+
+// Opaque to the client by contract, so base64 of a private format rather
+// than anything it could construct. Changing the format breaks only cursors
+// in flight, which is why there is no promise about what is inside.
+func encodeCursor(at time.Time, id string) string {
+	return base64.RawURLEncoding.EncodeToString(
+		[]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id))
+}
+
+func decodeCursor(c string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(c)
+	if err != nil {
+		return time.Time{}, "", ErrBadCursor
+	}
+	parts := strings.SplitN(string(raw), "|", 2)
+	if len(parts) != 2 {
+		return time.Time{}, "", ErrBadCursor
+	}
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return time.Time{}, "", fmt.Errorf("%w: %v", ErrBadCursor, err)
+	}
+	return at, parts[1], nil
+}

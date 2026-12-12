@@ -27,3 +27,4 @@ Format: Context → Options → Decision → Consequences.
 | [0018](0018-social-owns-the-library.md) | `social-svc` owns the library: playlists, likes, follows | Accepted |
 | [0019](0019-fastify-not-nest.md) | Fastify for the TypeScript HTTP layer, not NestJS | Accepted |
 | [0020](0020-object-storage.md) | Media on the filesystem behind the storage port — MinIO was archived upstream | Accepted |
+| [0021](0021-who-mints-the-playback-ticket.md) | catalog-svc mints the playback ticket, because it owns the rendition keys | Accepted |

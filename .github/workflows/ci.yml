@@ -105,12 +105,13 @@ jobs:
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
 
-  # The walking skeleton, driven by a real browser against the whole chain:
-  # Chromium -> Next -> BFF -> identity -> Postgres. Everything else in this
-  # file tests one layer; this is the only job that can tell you the layers
-  # are connected to each other.
+  # Driven by a real browser against the whole chain: Chromium -> Next ->
+  # BFF -> identity and catalog -> Postgres, plus audio that ffmpeg really
+  # encoded, served by the real media origin. Everything else in this file
+  # tests one layer; this is the only job that can tell you the layers are
+  # connected to each other.
   e2e:
-    name: sign in · real browser, whole stack
+    name: sign in and listen · real browser, whole stack
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -128,9 +129,16 @@ jobs:
     env:
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
+      MEDIA_SIGNING_SECRET: ci_only_media_secret_at_least_32_chars
+      MEDIA_ROOT: /tmp/earshot-media
       IDENTITY_URL: http://127.0.0.1:4001
+      CATALOG_URL: http://127.0.0.1:4003
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: go.sum
       - uses: pnpm/action-setup@v4
         with:
           version: 10.28.0
@@ -150,17 +158,23 @@ jobs:
       - name: build the web app
         run: pnpm build --filter=@earshot/web
 
-      - name: install chromium
-        run: pnpm --filter @earshot/web exec playwright install --with-deps chromium
+      - name: install chromium and ffmpeg
+        run: |
+          pnpm --filter @earshot/web exec playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       # Backgrounded, then waited for. Sleeping a fixed number of seconds is
       # how a suite becomes flaky on a slow runner.
       - name: start the services
         run: |
+          mkdir -p "$MEDIA_ROOT"
           node --experimental-strip-types services/identity/src/bin/serve.ts &
           node --experimental-strip-types services/bff/src/bin/serve.ts &
+          go run ./services/catalog/cmd/catalogd &
+          go run ./services/media-worker/cmd/mediad &
+          go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -171,6 +185,25 @@ jobs:
 
       - name: sign in
         run: pnpm --filter @earshot/web e2e
+
+      # A real file through the real pipeline, because the browser test is
+      # about playing audio and there is no honest way to fake the audio.
+      - name: publish a track
+        run: |
+          ffmpeg -v error -f lavfi -i "sine=frequency=330:duration=14,volume=0.4" \
+                 -ac 2 -ar 44100 /tmp/seed.wav -y
+          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+               -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
+               --data-binary @/tmp/seed.wav
+          for i in $(seq 1 60); do
+            n=$(curl -sf http://127.0.0.1:4000/api/v1/tracks | grep -c Qurultoy || true)
+            [ "$n" != "0" ] && { echo "published"; break; }
+            [ "$i" = 60 ] && { echo "::error::the worker never published it"; exit 1; }
+            sleep 1
+          done
+
+      - name: listen
+        run: pnpm --filter @earshot/web e2e:listen
 
       - uses: actions/upload-artifact@v4
         if: failure()

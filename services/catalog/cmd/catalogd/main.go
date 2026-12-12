@@ -39,10 +39,22 @@ func main() {
 		die(err)
 	}
 
+	// Playback tickets are signed here (ADR-0021), with the secret mediad
+	// verifies with. Required at start rather than at the first play: a
+	// service that accepts traffic it cannot serve is worse than one down.
+	secret := need("MEDIA_SIGNING_SECRET")
+	if len(secret) < 32 {
+		die(fmt.Errorf("MEDIA_SIGNING_SECRET must be at least 32 characters"))
+	}
+
+	handler := api.New(store.New(pool), media)
+	handler.Signing = []byte(secret)
+	handler.MediaBase = env("MEDIA_URL", "http://127.0.0.1:4002")
+
 	addr := ":" + env("PORT", "4003")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.New(store.New(pool), media).Routes(),
+		Handler:           handler.Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Generous: this endpoint accepts audio files, and a slow phone
 		// uploading 80 MB is a normal client rather than an attack.

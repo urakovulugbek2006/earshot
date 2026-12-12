@@ -26,6 +26,7 @@ import {
 
 import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
+import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
 
 const MIGRATIONS = new URL('../../identity/migrations', import.meta.url).pathname;
@@ -63,6 +64,60 @@ function injectingClient(svc: FastifyInstance): IdentityClient {
   };
 }
 
+/**
+ * catalog-svc is Go, so it cannot be injected into this process the way
+ * identity is. This fake stands in for it, and it is deliberately dumb: it
+ * records what the BFF asked for so these tests can check the forwarding and
+ * the gate, and nothing else.
+ *
+ * What it does NOT prove is that catalog answers this shape. That is proven
+ * where it can be — in catalog's own Go tests against real Postgres, and in
+ * the browser end-to-end run that plays an actual track.
+ */
+const aTrack: Track = {
+  id: '11111111-1111-4111-8111-111111111111',
+  title: 'Qurultoy',
+  position: 1,
+  durationMs: 9000,
+  album: {
+    id: '22222222-2222-4222-8222-222222222222',
+    title: 'Qurultoy',
+    kind: 'single',
+    artist: { id: '33333333-3333-4333-8333-333333333333', name: 'Nazira' },
+  },
+  artists: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Nazira', role: 'primary' }],
+};
+
+const asked: { listTracks: unknown[]; playback: string[] } = { listTracks: [], playback: [] };
+
+const fakeCatalog: CatalogClient = {
+  listTracks: async (query) => {
+    asked.listTracks.push(query);
+    return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } as TrackPage };
+  },
+  track: async (trackId) =>
+    trackId === aTrack.id
+      ? { ok: true, status: 200, body: aTrack }
+      : {
+          ok: false,
+          status: 404,
+          problem: { type: 'x', title: 'No such track', status: 404, code: 'not_found' },
+        },
+  playback: async (trackId) => {
+    asked.playback.push(trackId);
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        trackId,
+        playlistUrl: 'http://media.test/media/tracks/11/track/128/index.m3u8?exp=1&sig=x',
+        expiresAt: '2030-01-01T00:00:00Z',
+        renditions: [{ bitrateKbps: 128, segmentSeconds: 4 }],
+      } as PlaybackTicket,
+    };
+  },
+};
+
 before(async () => {
   db = new PGlite();
   const sql = db as unknown as Sql;
@@ -80,6 +135,7 @@ before(async () => {
 
   app = makeApp({
     identity: injectingClient(identity),
+    catalog: fakeCatalog,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
   });
@@ -222,5 +278,69 @@ describe('the BFF', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/nope' });
     assert.equal(res.statusCode, 404);
     assert.match(res.headers['content-type'] as string, /application\/problem\+json/);
+  });
+});
+
+describe('the catalogue', () => {
+  it('lets anyone browse, because a shop window needs no account', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/tracks' });
+    assert.equal(res.statusCode, 200);
+    const page = res.json();
+    assert.equal(page.items[0].title, 'Qurultoy');
+    assert.equal(page.items[0].album.artist.name, 'Nazira');
+    assert.equal(page.nextCursor, null);
+  });
+
+  it('forwards cursor and limit, and refuses a limit nobody meant', async () => {
+    asked.listTracks.length = 0;
+    const ok = await app.inject({ method: 'GET', url: '/api/v1/tracks?cursor=abc&limit=5' });
+    assert.equal(ok.statusCode, 200);
+    assert.deepEqual(asked.listTracks, [{ cursor: 'abc', limit: 5 }]);
+
+    for (const url of ['/api/v1/tracks?limit=0', '/api/v1/tracks?limit=101', '/api/v1/tracks?limit=lots']) {
+      const bad = await app.inject({ method: 'GET', url });
+      assert.equal(bad.statusCode, 422, url);
+    }
+  });
+
+  it('passes a 404 through with its code intact', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/v1/tracks/44444444-4444-4444-8444-444444444444',
+    });
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.json().code, 'not_found');
+  });
+
+  it('will not mint a playback ticket for a stranger', async () => {
+    asked.playback.length = 0;
+    const res = await app.inject({ method: 'GET', url: `/api/v1/tracks/${aTrack.id}/playback` });
+    assert.equal(res.statusCode, 401);
+    assert.equal(res.json().code, 'session_expired');
+    // Not merely refused at the end: catalog was never asked at all.
+    assert.deepEqual(asked.playback, []);
+  });
+
+  it('mints one for a signed-in listener', async () => {
+    const { accessToken } = (await register()).json();
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/tracks/${aTrack.id}/playback`,
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    assert.equal(res.statusCode, 200);
+    const ticket = res.json();
+    assert.equal(ticket.trackId, aTrack.id);
+    assert.match(ticket.playlistUrl, /sig=/);
+  });
+
+  it('refuses a tampered token rather than trusting the header', async () => {
+    const { accessToken } = (await register()).json();
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/tracks/${aTrack.id}/playback`,
+      headers: { authorization: `Bearer ${accessToken.slice(0, -2)}xx` },
+    });
+    assert.equal(res.statusCode, 401);
   });
 });

@@ -163,17 +163,26 @@ and keep `tokens.json` untouched — that is what the DTCG format is for.
 
 ## Running the services
 
-Two processes, both straight from source — there is no build step in the
-TypeScript services ([ADR-0019](adr/0019-fastify-not-nest.md)).
+The TypeScript ones run straight from source — there is no build step
+([ADR-0019](adr/0019-fastify-not-nest.md)). The Go ones are `go run`.
 
 ```bash
 pnpm up                                   # the data layer
 pnpm migrate all                          # the schemas
-set -a && source .env && set +a           # DATABASE_URL, ACCESS_TOKEN_SECRET, IDENTITY_URL
+set -a && source .env && set +a           # DATABASE_URL, secrets, service URLs
 
 pnpm --filter @earshot/identity dev       # :4001 — internal only
 pnpm --filter @earshot/bff dev            # :4000 — the public door
+go run ./services/catalog/cmd/catalogd    # :4003 — uploads and the catalogue
+go run ./services/media-worker/cmd/mediad # :4002 — the media origin
+go run ./services/media-worker/cmd/worker -loop   # transcodes whatever arrives
 ```
+
+The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`
+as well as `IDENTITY_URL`, and catalogd needs `MEDIA_SIGNING_SECRET` — the
+same value mediad verifies with, because catalog mints the playback tickets
+([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). All of these are in
+`.env.example`.
 
 Check it is alive:
 
@@ -198,16 +207,38 @@ inside the cluster (`docs/11-networking.md` Part 2).
 With the four processes up — Postgres, identity, the BFF and the web app —
 open <http://localhost:3000>, create an account, and you are signed in.
 
-Or let a browser do it:
+### Hearing it work
+
+With catalogd, mediad and the worker up as well, put a real file in:
+
+```bash
+ffmpeg -f lavfi -i "sine=frequency=330:duration=14" -ac 2 -ar 44100 song.wav
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+     -H "X-Earshot-User: $(python3 -c 'import uuid;print(uuid.uuid4())')" \
+     --data-binary @song.wav
+```
+
+A second or two later it is at <http://localhost:3000/listen>, and pressing
+Play streams it. Browsing that page needs no account; playing does, because
+a ticket is bandwidth and bandwidth is a bill.
+
+Two browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
 (cd apps/web && pnpm exec next start --port 3000 &)
-pnpm --filter @earshot/web e2e
+pnpm --filter @earshot/web e2e          # signing in
+pnpm --filter @earshot/web e2e:listen   # playing a track
 ```
 
-Seven checks through real Chromium. Two of them are the point of the whole
-session design:
+The second one needs a published track to exist first. It checks that a
+stranger can see the catalogue, that pressing Play without an account is
+refused in words rather than silence, and then — with an account — that the
+audio element's `currentTime` actually advances. Nothing short of that
+proves audio is playing.
+
+Seven checks through real Chromium in the first suite. Two of them are the
+point of the whole session design:
 
 - **Reload the page and you stay signed in.** The access token lived in a
   variable and is gone; the cookie is not, so the app trades it for a new
@@ -218,6 +249,14 @@ session design:
 
 If this environment already has a Chromium that Playwright did not install,
 point at it: `PLAYWRIGHT_EXECUTABLE=/path/to/chromium`.
+
+**The Go tests share this database.** They truncate the catalogue tables
+when each test starts, not when it ends, so after a test run the dev
+catalogue holds whatever the last test left. That is deliberate — a failed
+test you can still inspect is worth more than a tidy database — but it means
+`/listen` may show tracks with no audio behind them. Clear them with
+`truncate catalog.artists, catalog.albums, catalog.tracks, catalog.uploads,
+catalog.outbox_events cascade;` and upload again.
 
 ## A note on `pnpm test`
 

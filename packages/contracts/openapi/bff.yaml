@@ -231,6 +231,28 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/AlbumDetail' } }
         '404': { $ref: '#/components/responses/Problem' }
 
+  /tracks:
+    get:
+      tags: [catalog]
+      summary: Published tracks, newest first
+      operationId: listTracks
+      description: |
+        A plain listing straight off the catalogue, not the search projection
+        -- so unlike `/search` it shows a track the moment it is published.
+        It exists because "what is in here" is a real screen (new releases,
+        and the whole catalogue while it is small), and because a projection
+        that is seconds behind is the wrong thing to hand someone who has
+        just uploaded a file and wants to hear it.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '422': { $ref: '#/components/responses/Problem' }
+
   /tracks/{trackId}:
     get:
       tags: [catalog]

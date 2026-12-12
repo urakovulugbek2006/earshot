@@ -3,6 +3,7 @@
  * The BFF, listening. The only process in the system with a public port.
  */
 import { makeVerifier } from '../access-token.ts';
+import { httpCatalogClient } from '../catalog-client.ts';
 import { httpIdentityClient } from '../identity-client.ts';
 import { makeApp } from '../app.ts';
 
@@ -17,6 +18,7 @@ const need = (name: string): string => {
 
 const app = makeApp({
   identity: httpIdentityClient(need('IDENTITY_URL')),
+  catalog: httpCatalogClient(need('CATALOG_URL')),
   verifyAccessToken: makeVerifier(need('ACCESS_TOKEN_SECRET')),
   // Secure cookies need TLS; development runs on plain http and the browser
   // would silently drop them.

@@ -309,10 +309,121 @@ curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
 go run ./services/media-worker/cmd/worker -link tracks/xx/<track-id>/128/index.m3u8
 ```
 
-## Part 9 — next
+## Part 9 — reading it back, and playing it
+
+A published track nobody can find is not a feature. Part 9 is the read path:
+the listing, the track, and the ticket that turns a row into sound.
+
+### Three endpoints
+
+```
+GET /tracks            newest first, keyset pagination
+GET /tracks/{id}       one track, with its album and performers
+GET /tracks/{id}/playback   a signed playlist URL and when it dies
+```
+
+All three live on catalog-svc and all three are reached through the BFF,
+which authenticates and shapes but owns no rule of its own.
+
+**Browsing is open; playing is not.** Anyone may see what is in the
+catalogue — that is a shop window, and an app that demands an account before
+showing one gets no users. A ticket is different: it is bandwidth, and
+bandwidth is a bill. The contract said this before the code did (`401` on
+the ticket, not on the listing).
+
+### Why `/tracks` exists when `/search` is in the contract
+
+`/search` reads the search projection, which is built from the event log and
+is therefore seconds behind the catalogue. Handing that to somebody who has
+just uploaded a file and wants to hear it is the wrong answer. `/tracks`
+reads the catalogue directly, so a track appears the moment it is published.
+They are different questions and they deserve different endpoints.
+
+### Keyset pagination, not OFFSET
+
+```sql
+where (t.published_at, t.id) < ($2, $3)
+order by t.published_at desc, t.id desc
+limit $1
+```
+
+`OFFSET 1000` makes the database walk and discard a thousand rows, so page
+50 costs fifty times page 1. Worse, it is *wrong* on a moving list: publish
+a track while somebody is paging and every later page shifts by one — they
+see a row twice and never see another.
+
+A cursor says "everything after this exact row". Same cost at any depth, and
+nothing is skipped or repeated.
+
+**The id in the cursor is not decoration.** Two tracks published in the same
+transaction share `published_at` to the microsecond, and a cursor on the
+timestamp alone cannot tell them apart: the next page starts in an arbitrary
+place. There is a test that publishes four tracks in one statement and pages
+through them one at a time; with the id removed from the comparison it finds
+one of four.
+
+The cursor is base64 of a private format. It is opaque by contract, so the
+format can change and only cursors in flight break.
+
+### The ticket
+
+catalog-svc signs it, because catalog owns the rendition keys — the
+reasoning, and the one thing that would move the job elsewhere, is in
+[ADR-0021](adr/0021-who-mints-the-playback-ticket.md).
+
+```json
+{
+  "trackId": "810c05ef-…",
+  "playlistUrl": "http://127.0.0.1:4002/media/tracks/81/810c05ef-…/128/index.m3u8?exp=1797116400&sig=Tas8…",
+  "expiresAt": "2026-12-12T23:00:00Z",
+  "renditions": [{"bitrateKbps": 64, "segmentSeconds": 4}, …]
+}
+```
+
+128k is what a cold start gets: good enough to keep, cheap enough to
+abandon. The expiry is **on the hour**, never six hours from this instant,
+so two listeners starting the same track in the same hour get byte-identical
+URLs and a CDN can cache them. A per-request expiry would hand every
+listener their own cache key and defeat the cache entirely.
+
+### No key ever reaches a browser
+
+The wire shapes are written out by hand rather than tagged onto the database
+structs. That is the whole defence: adding a column cannot leak it, because
+nothing serialises the row. A `playlist_key` in a response is a permanent URL
+in waiting, and the point of ADR-0017 is that clients get signed URLs that
+expire.
+
+### The page
+
+`/listen` lists what is published and plays it with hls.js, loaded on demand
+— about 120 KiB that a visitor who only browses should never pay for. Safari
+plays HLS natively and hls.js refuses to run there, so the native path is
+not a fallback: it is the only path on iOS, which is half the phones a music
+app meets.
+
+| Verified | How |
+|---|---|
+| The listing shows a published track whole, and hides an unfinished one | Go test against real Postgres |
+| No storage key in any response | Go test grepping the body |
+| Five tracks, two per page, each seen exactly once | Go test paging to the end |
+| Four tracks published in the same instant all appear | Go test; fails with 1 of 4 if the cursor drops the id |
+| A mangled cursor or an absurd limit is 422, not 500 | Go test, five shapes |
+| An unknown id and a malformed one both 404 | Go test — telling them apart tells a stranger which ids exist |
+| The ticket's URL is one mediad accepts | Go test signing here and verifying with mediad's own verifier |
+| The signature is bound to its key | Go test: another key with the same signature is refused |
+| The expiry is on the hour, and six-ish hours away | Go test reading the clock |
+| An unconfigured server refuses to mint rather than hand out a URL nothing can verify | Go test |
+| The BFF forwards cursor and limit, and refuses a limit nobody meant | Node test, 422 on 0, 101 and "lots" |
+| Playing without a session is refused, and catalog is never even asked | Node test asserting the fake was not called |
+| **A stranger sees the catalogue, is refused playback in words, signs up, and hears audio** | Chromium against the whole stack: `currentTime` passes 1 s on audio ffmpeg encoded |
+
+## Part 10 — next
 
 1. **The outbox relay**, once there is a broker to publish to. The three
    `/internal` endpoints are what it replaces.
 2. **Serving media in dev through one origin** (Caddy or the BFF), so the
    web app does not talk to `:4002` directly.
 3. **An S3 adapter** behind the storage port, and backups (week 8).
+4. **The room player**, where position is shared and a 403 on an expired
+   signature becomes `expired → refetch → resume` rather than a message.

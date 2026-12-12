@@ -9,11 +9,13 @@
     "lint": "next lint --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/check-css.mjs",
-    "e2e": "node e2e/sign-in.mjs"
+    "e2e": "node e2e/sign-in.mjs",
+    "e2e:listen": "node e2e/listen.mjs"
   },
   "dependencies": {
     "@earshot/tokens": "workspace:*",
     "@earshot/ui": "workspace:*",
+    "hls.js": "1.5.20",
     "next": "15.1.3",
     "react": "19.0.0",
     "react-dom": "19.0.0"

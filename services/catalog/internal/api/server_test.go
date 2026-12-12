@@ -65,7 +65,20 @@ func newServer(t *testing.T) (*http.ServeMux, storage.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.New(store.New(pool), media).Routes(), media
+	return newAPI(t, media).Routes(), media
+}
+
+// Configured the way catalogd configures it, signing secret included, so a
+// test exercises the real thing rather than a server missing half its
+// settings. testSecret is a literal: it signs nothing anybody serves.
+const testSecret = "test-secret-at-least-32-characters-long"
+
+func newAPI(t *testing.T, media storage.Store) *api.Server {
+	t.Helper()
+	s := api.New(store.New(pool), media)
+	s.Signing = []byte(testSecret)
+	s.MediaBase = "http://media.test"
+	return s
 }
 
 func upload(t *testing.T, mux *http.ServeMux, user, body string) *httptest.ResponseRecorder {

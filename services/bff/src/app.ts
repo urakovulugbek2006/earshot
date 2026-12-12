@@ -17,6 +17,7 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
+import type { CatalogClient } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 
 export const REFRESH_COOKIE = 'earshot_refresh';
@@ -26,6 +27,7 @@ const COOKIE_PATH = '/api/v1/auth';
 
 export type BffDeps = {
   identity: IdentityClient;
+  catalog: CatalogClient;
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
@@ -134,6 +136,62 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     }
     const answer = await deps.identity.user(claim.userId);
     if (!answer.ok) return passThrough(reply, answer);
+    return answer.body;
+  });
+
+  /* ── catalogue ─────────────────────────────────────────────────────── */
+
+  /**
+   * Browsing is open; playing is not.
+   *
+   * Anyone may see what is in the catalogue — that is a shop window, and
+   * requiring an account to look at one is how an app gets no users. A
+   * playback ticket is different: it is bandwidth, and bandwidth is a bill.
+   * The contract says the same thing (`401` on the ticket, not on the
+   * listing).
+   */
+  app.get(
+    '/api/v1/tracks',
+    {
+      schema: {
+        querystring: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            cursor: { type: 'string', maxLength: 200 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { cursor, limit } = req.query as { cursor?: string; limit?: number };
+      const answer = await deps.catalog.listTracks({
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(limit === undefined ? {} : { limit }),
+      });
+      if (!answer.ok) return passThrough(reply, answer);
+      return answer.body;
+    }
+  );
+
+  app.get('/api/v1/tracks/:trackId', async (req, reply) => {
+    const { trackId } = req.params as { trackId: string };
+    const answer = await deps.catalog.track(trackId);
+    if (!answer.ok) return passThrough(reply, answer);
+    return answer.body;
+  });
+
+  app.get('/api/v1/tracks/:trackId/playback', async (req, reply) => {
+    const claim = await identify(req, deps);
+    if (claim === null) {
+      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
+    }
+    const { trackId } = req.params as { trackId: string };
+    const answer = await deps.catalog.playback(trackId);
+    if (!answer.ok) return passThrough(reply, answer);
+    // Handed straight through. The ticket is already the contract's shape,
+    // and a BFF that rewrites a URL is a BFF that can break one.
     return answer.body;
   });
 
