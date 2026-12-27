@@ -98,6 +98,11 @@ func TestAHostAndAGuestOnDifferentPodsShareOneRoom(t *testing.T) {
 		t.Fatalf("the start is %d ms ahead as the other pod sees it, want about %d", lead, rooms.LeadMs)
 	}
 
+	b.say(uuid.NewString(), "hello from over here")
+	if got := bodies(a.await("chat")); len(got) != 1 || got[0] != "hello from over here" {
+		t.Fatalf("chat did not cross pods: %q", got)
+	}
+
 	// Authorisation is the same everywhere: the guest may not steer, whichever
 	// pod they happen to have landed on.
 	b.send(map[string]any{"type": "pause"})

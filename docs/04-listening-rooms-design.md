@@ -580,6 +580,37 @@ The scrape needs `METRICS_ADDR=0.0.0.0:9404`, because a container cannot reach
 the loopback address the port binds to by default. That default stays, since
 the port publishes room and listener counts.
 
+### Chat
+
+One frame type each way on the socket that was already there. `chat` in, with an
+id the client made up; `chat` out, to everybody including the sender, once it is
+stored. The decisions in it:
+
+- **Stored, then said.** The other way round, a line everybody read could be
+  missing for the next person to arrive.
+- **The client names the message.** A client whose connection died cannot know
+  whether its last line arrived. It sends everything unconfirmed again under the
+  same id; the server finds the first copy and answers the sender with it, and
+  the room hears nothing twice. Until the room says it back, the page shows the
+  line as "sending…".
+- **Arriving and coming back are the same thing**: the last 50 messages, merged
+  by id. Somebody away for more than 50 has a gap, and is not told so.
+- **Whoever has the invite code can read what was said before they came.** That
+  follows from history being the room's and there being no membership to check.
+- **The limit is a count over the messages**, 20 in any 60 seconds per person per
+  room, inside the insert. One limit across tabs and pods with no counter in
+  Redis; two tabs racing can overshoot it by one.
+- **Chat may not delay the clock.** The read loop answers pings, and a ping
+  waiting behind an insert reports a round trip that is not the network's. Each
+  connection's chat runs beside it, in order.
+  `TestASlowChatDoesNotDelayTheClock` locks the table and times a ping.
+- **If Redis is down when a line is said**, it is stored but only heard on the
+  sender's pod; the others get it with the history when they next connect.
+
+`e2e:room` cuts the guest's connection and types a line in the same breath, and
+checks that both pages show the same three lines once each. With the resend
+taken out of the client it fails there.
+
 ### Across more than one pod
 
 What shipped is [ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md):
@@ -640,7 +671,13 @@ pod killed under the browser suite.
   the stored row, but nobody re-asserts who is connected until they reconnect.
 - **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
   measures the skew between them; a startup check against Redis `TIME` would.
-- Chat and `dj_rotation` are designed above and not built.
+- `dj_rotation` is designed above and not built; neither is the limit of 10
+  playback commands in 10 s. The chat limit exists, the playback one does not,
+  so somebody who may steer can still flood the room with commands.
+- **People are shown as the first eight characters of an id**, in the member
+  list and now beside everything they say. There is no display name anywhere in
+  the system yet; identity has only an email, which is not one.
+- Chat has no moderation: the host cannot remove a message or a person.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
   no dashboard beyond Prometheus's own graph page.

@@ -276,7 +276,38 @@ try {
     `they paused ${Math.abs(a3.positionMs - b3.positionMs).toFixed(0)} ms apart`
   );
 
-  console.log('10. the host leaves, and the room is not left with nobody at the controls');
+  console.log('10. they talk, and a dropped connection neither loses a line nor repeats it');
+  const heard = (page) => page.locator('[data-testid="chat-line"][data-status="sent"]');
+  const bodies = (page) => heard(page).locator('[data-testid="chat-body"]').allTextContents();
+  const type = async (page, text) => {
+    await page.getByLabel('Message').fill(text);
+    await page.getByLabel('Message').press('Enter');
+  };
+  // Markup on purpose: it has to arrive as the characters somebody typed.
+  const markup = '<img src=x onerror="document.title=1"> hi';
+  await type(host.page, markup);
+  await heard(guest.page).nth(0).waitFor({ timeout: 5000 });
+  check((await bodies(guest.page))[0] === markup, 'the guest reads what the host typed, as text');
+  // Cut and typed in the same breath, so this one has no connection to go
+  // down. Nobody presses anything again.
+  proxy.cut();
+  await type(guest.page, 'said into the void');
+  await heard(host.page).nth(1).waitFor({ timeout: 30000 });
+  await type(host.page, 'got you');
+  await heard(guest.page).nth(2).waitFor({ timeout: 5000 });
+  const said = [markup, 'said into the void', 'got you'];
+  const [onHost, onGuest] = [await bodies(host.page), await bodies(guest.page)];
+  check(
+    JSON.stringify(onHost) === JSON.stringify(said) && JSON.stringify(onGuest) === JSON.stringify(said),
+    `both have the same ${said.length} lines, once each`
+  );
+  check(
+    (await guest.page.locator('[data-testid="chat-line"]').count()) === said.length,
+    'and the guest is not still showing one as unsent'
+  );
+  await guest.page.screenshot({ path: `${SHOTS}/26-room-chat.png`, scale: 'css', fullPage: true });
+
+  console.log('11. the host leaves, and the room is not left with nobody at the controls');
   // Until now the guest has had no controls at all: this is the panel that
   // only somebody who may steer is shown.
   const guestLoad = guest.page.getByRole('button', { name: /^Load / }).first();

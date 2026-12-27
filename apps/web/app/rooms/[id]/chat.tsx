@@ -1,0 +1,100 @@
+'use client';
+
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+
+import { Button, Field, Panel } from '@earshot/ui';
+
+import type { ChatLine } from '../../lib/chat';
+
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+export function Chat({
+  lines,
+  you,
+  say,
+}: {
+  lines: ChatLine[];
+  you: string;
+  say: (body: string, again?: string) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const list = useRef<HTMLOListElement | null>(null);
+  // Follow the conversation only while the reader is at the end of it: being
+  // pulled down mid-sentence because somebody else spoke is worse than having
+  // to scroll.
+  const following = useRef(true);
+
+  useEffect(() => {
+    const el = list.current;
+    if (el !== null && following.current) el.scrollTop = el.scrollHeight;
+  }, [lines]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const body = draft.trim();
+    if (body === '') return;
+    following.current = true;
+    say(body);
+    setDraft('');
+  };
+
+  return (
+    <Panel title="Chat">
+      <ol
+        ref={list}
+        role="log"
+        aria-label="Room chat"
+        tabIndex={0}
+        className="max-h-72 overflow-y-auto px-4 pt-4 text-[12px]"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
+        {lines.length === 0 && <li className="text-muted">Nobody has said anything yet.</li>}
+        {lines.map((line) => (
+          <li key={line.id} data-testid="chat-line" data-status={line.status} className="mb-2">
+            <span className="mr-2 font-mono text-[11px] text-muted">
+              {line.status !== 'sent' || line.author === you ? 'you' : line.author.slice(0, 8)}
+            </span>
+            <span data-testid="chat-body" className="break-words whitespace-pre-wrap">
+              {line.body}
+            </span>
+            {line.status === 'sent' && (
+              <time
+                dateTime={new Date(line.atMs).toISOString()}
+                className="ml-2 font-mono text-[11px] text-muted"
+              >
+                {clock(line.atMs)}
+              </time>
+            )}
+            {line.status === 'sending' && <span className="ml-2 text-[11px] text-muted">sending…</span>}
+            {line.status === 'failed' && (
+              <span className="ml-2 text-[11px] text-error">
+                Not sent. {line.reason}{' '}
+                <button type="button" className="underline" onClick={() => say(line.body, line.id)}>
+                  Try again
+                </button>
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+      <form onSubmit={submit} className="flex items-end gap-2 p-4">
+        <Field
+          id="chat-message"
+          label="Message"
+          className="min-w-0 flex-1"
+          autoComplete="off"
+          maxLength={2000}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <Button type="submit" disabled={draft.trim() === ''}>
+          Send
+        </Button>
+      </form>
+    </Panel>
+  );
+}

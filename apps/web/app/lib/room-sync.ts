@@ -14,6 +14,7 @@
  *
  * Framework-free on purpose. React re-renders; a clock must not.
  */
+import { ChatLog, type ChatLine, type ChatMessage } from './chat.ts';
 
 export type RoomState = {
   version: number;
@@ -23,11 +24,14 @@ export type RoomState = {
   startedAtMs: number;
 };
 
+/** The whole log each time rather than what changed: the page renders all of
+ *  it, and an event it missed would otherwise be a message it never shows. */
 export type RoomEvent =
   | { type: 'state'; state: RoomState }
   // `away` are those of `members` whose connection dropped and who are expected
   // back; the server gives up on them after half a minute.
   | { type: 'members'; members: string[]; away: string[]; host: string | undefined }
+  | { type: 'chat'; lines: ChatLine[] }
   | { type: 'clock'; offsetMs: number; rttMs: number }
   | { type: 'drift'; driftMs: number; action: Action }
   | { type: 'status'; status: ConnectionStatus }
@@ -206,6 +210,7 @@ export type RoomSyncOptions = {
 export class RoomSync {
   private ws: WebSocket | null = null;
   private readonly clock = new ClockEstimate();
+  private readonly chat = new ChatLog();
   private state: RoomState | null = null;
   private loadedTrack: string | null = null;
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -293,6 +298,8 @@ export class RoomSync {
     ws.onopen = () => {
       this.attempt = 0;
       this.o.on({ type: 'status', status: 'open' });
+      // Whatever the last connection took with it, or was typed since.
+      for (const m of this.chat.unconfirmed) this.send({ type: 'chat', ...m });
       // Eight samples 200 ms apart, as the room fills. Enough to find a
       // good one; few enough to be done before the first track starts.
       for (let i = 0; i < 8; i++) setTimeout(() => this.ping(), i * 200);
@@ -354,6 +361,15 @@ export class RoomSync {
   }
   seek(positionMs: number): void {
     this.send({ type: 'seek', positionMs: Math.max(0, Math.round(positionMs)) });
+  }
+
+  /** Says something, now or as soon as there is a connection. `again` is the id
+   *  of a refused message being retried. */
+  say(body: string, again?: string): void {
+    const id = again ?? crypto.randomUUID();
+    this.chat.add(id, body);
+    this.o.on({ type: 'chat', lines: this.chat.lines });
+    this.send({ type: 'chat', id, body });
   }
 
   get serverNowMs(): number {
@@ -418,7 +434,20 @@ export class RoomSync {
       case 'members':
         this.o.on(membersOf(msg));
         return;
+      case 'chat':
+        this.chat.heard((msg['messages'] as ChatMessage[] | undefined) ?? []);
+        this.o.on({ type: 'chat', lines: this.chat.lines });
+        return;
       case 'error':
+        // About one message, so it belongs beside that message and not across
+        // the top of the room.
+        if (
+          typeof msg['ref'] === 'string' &&
+          this.chat.refused(msg['ref'], String(msg['detail'] ?? ''))
+        ) {
+          this.o.on({ type: 'chat', lines: this.chat.lines });
+          return;
+        }
         this.o.on({
           type: 'error',
           code: String(msg['code'] ?? ''),

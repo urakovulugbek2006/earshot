@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button, Label, Panel, StatusChip } from '@earshot/ui';
 
+import type { ChatLine } from '../../lib/chat';
 import {
   RoomSync,
   targetPositionMs,
@@ -22,6 +23,7 @@ import {
   type RoomState,
 } from '../../lib/room-sync';
 import { useSession } from '../../lib/session';
+import { Chat } from './chat';
 
 type Room = {
   id: string;
@@ -48,6 +50,7 @@ export default function RoomPage() {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [members, setMembers] = useState<string[]>([]);
   const [away, setAway] = useState<string[]>([]);
+  const [chat, setChat] = useState<ChatLine[]>([]);
   // Who holds the controls now. Not `room.hostId`: that is the owner, and the
   // controls move when the owner is gone.
   const [host, setHost] = useState<string | null>(null);
@@ -126,8 +129,16 @@ export default function RoomPage() {
               setHost(event.host ?? null);
               setAway(event.away);
               return setMembers(event.members);
+            case 'chat':
+              return setChat(event.lines);
             case 'clock':
-              return setClock({ offsetMs: event.offsetMs, rttMs: event.rttMs });
+              // The engine's offset is from this page's own stopwatch, which
+              // starts at zero, so it is a date. What a person can read is how
+              // far this device's clock is from the server's.
+              return setClock({
+                offsetMs: event.offsetMs - (Date.now() - performance.now()),
+                rttMs: event.rttMs,
+              });
             case 'drift':
               return setDrift({ driftMs: event.driftMs, action: event.action });
             case 'status':
@@ -309,6 +320,14 @@ export default function RoomPage() {
               ))}
             </ul>
           </Panel>
+        </div>
+
+        <div className="mt-6">
+          <Chat
+            lines={chat}
+            you={session.status === 'signed-in' ? session.user.id : ''}
+            say={(body, again) => sync.current?.say(body, again)}
+          />
         </div>
 
         {room?.inviteCode !== undefined && (

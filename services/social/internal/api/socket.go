@@ -12,6 +12,7 @@ import (
 
 	"github.com/urakovulugbek2006/earshot/pkg/ticket"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
 )
 
 // What the server sends. One envelope with a type, because a client that
@@ -43,6 +44,11 @@ type outbound struct {
 	// sent, so nothing happened while it was away. It can carry on playing
 	// instead of re-running the buffer barrier.
 	Resumed bool `json:"resumed,omitempty"`
+	// Chat, oldest first: one line as it is said, or the recent ones on
+	// arrival.
+	Messages []chatLine `json:"messages,omitempty"`
+	// On an error about a chat message: which one.
+	Ref string `json:"ref,omitempty"`
 }
 
 type inbound struct {
@@ -61,6 +67,9 @@ type inbound struct {
 	// How long this client took to get a new track playable. Its own pointer
 	// for the same reason as DriftMs: absent is not zero.
 	ReadyMs *float64 `json:"readyMs,omitempty"`
+	// A chat message: the client's own id for it, and what it says.
+	ID   string `json:"id,omitempty"`
+	Body string `json:"body,omitempty"`
 }
 
 // socket is the live half of a room.
@@ -179,6 +188,11 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	})
 	s.announcePresence(roomID)
 
+	// As deep as the rate limit, so that only somebody over it can fill it.
+	chatter := make(chan inbound, store.ChatLimit)
+	defer close(chatter)
+	go s.chat(roomID, userID, conn, chatter)
+
 	for {
 		// A browser that is gone sends no close frame, so silence is the
 		// only signal. Twice the heartbeat interval, then the connection
@@ -218,6 +232,14 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 			if msg.ReadyMs != nil {
 				metrics.ObserveReady(*msg.ReadyMs)
+			}
+
+		case "chat":
+			select {
+			case chatter <- msg:
+			default:
+				metrics.Chat.WithLabelValues("too_fast").Inc()
+				s.refuseChat(conn, msg.ID, "chat_too_fast", chatTooFast)
 			}
 
 		case "load", "play", "pause", "seek":

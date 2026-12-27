@@ -127,7 +127,7 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 ## Where it stands
 
 Built and tested end to end: accounts and sessions, upload → transcode →
-publish, the catalogue and playback, and listening rooms with reconnection and
-metrics, and rooms that span replicas through Redis. Not built: search,
-playlists and likes, chat, and the production deployment. The current edge of the work is at the end of
-`docs/04-listening-rooms-design.md`.
+publish, the catalogue and playback, and listening rooms with reconnection,
+chat and metrics, spanning replicas through Redis. Not built: search, playlists
+and likes, and the production deployment. The current edge of the work is at the
+end of `docs/04-listening-rooms-design.md`.

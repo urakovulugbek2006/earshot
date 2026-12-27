@@ -32,6 +32,8 @@ type frame struct {
 	State       *state `json:"state"`
 	Members     []string
 	Away        []string
+	Messages    []chatLine
+	Ref         string
 	Host        string
 	You         string
 	T0          float64
@@ -40,6 +42,11 @@ type frame struct {
 	Code        string
 	Detail      string
 	Resumed     bool
+}
+
+type chatLine struct {
+	ID, Author, Body string
+	AtMs             int64
 }
 
 type state struct {
