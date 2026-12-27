@@ -1,0 +1,34 @@
+# What the exported histograms are for. Each rule answers one question the
+# design asked, so a dashboard or an alert reads a named series instead of
+# re-deriving a quantile from buckets.
+groups:
+  - name: earshot_rooms
+    rules:
+      # The product's claim as a ratio: what share of the drift readings were
+      # inside the 250 ms budget. The histogram has a bucket edge at exactly
+      # 0.25 for this reason; a quantile read off buckets that do not line up
+      # with the budget is an estimate, this is a count.
+      #
+      # The `> 0` is load-bearing: with no readings at all this is 0/0, which
+      # is NaN rather than "no data", and NaN fails every comparison an alert
+      # makes -- so a silent service would read as neither healthy nor sick.
+      - record: earshot:room_sync_within_budget:ratio_rate5m
+        expr: |
+          sum(rate(earshot_room_sync_drift_seconds_bucket{le="0.25"}[5m]))
+            /
+          (sum(rate(earshot_room_sync_drift_seconds_count[5m])) > 0)
+
+      # For reading the tail rather than the budget. Interpolated between
+      # bucket edges, so treat it as an estimate.
+      - record: earshot:room_sync_drift_seconds:p95_rate5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(earshot_room_sync_drift_seconds_bucket[5m])))
+
+      # The number LeadMs should be chosen from. An hour, not five minutes:
+      # a client reports one of these per track load, so a short window is
+      # mostly empty and its quantile mostly noise.
+      - record: earshot:room_ready_seconds:p95_rate1h
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(earshot_room_ready_seconds_bucket[1h])))

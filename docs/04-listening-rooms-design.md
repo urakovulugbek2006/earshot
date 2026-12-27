@@ -515,6 +515,28 @@ A `reload` correction loads the source again and is counted too.
 Thirteen drift samples and not one correction needed: every reading was
 inside the 50 ms dead zone, the degraded phase included.
 
+### Reading the metrics
+
+Prometheus joined the compose file behind a profile, with a scrape config and
+three recording rules (`ops/prometheus`). The rules are tested with
+`promtool test rules`, and the test found a real mistake on its first run: the
+within-budget ratio divided by the number of readings, which with no readings
+is 0/0 — `NaN`, not "no data". Every comparison an alert makes is false for
+`NaN`, so a silent service would have read as neither healthy nor sick. The
+divisor is now filtered to be non-zero, which makes the series absent instead.
+That was then checked against a real `sociald` and a real Prometheus: the
+target scraped, and the ratio came back empty rather than `NaN`.
+
+Two things were not done from here. The compose service itself was not started,
+because this environment has no Docker daemon, so the pinned image and the
+`host.docker.internal` route are untested. And the ratio has not been
+evaluated over real drift data, only over synthetic series in the unit test;
+the first browser run with Prometheus attached will be its first real reading.
+
+The scrape needs `METRICS_ADDR=0.0.0.0:9404`, because a container cannot reach
+the loopback address the port binds to by default. That default stays, since
+the port publishes room and listener counts.
+
 ### Still open
 
 - One hub per process, so rooms do not yet span replicas. The fan-out seam is
@@ -522,8 +544,9 @@ inside the 50 ms dead zone, the degraded phase included.
 - Presence has no "reconnecting" state of its own: a dropped listener is simply
   still in the list for 30 seconds, so the client cannot yet show them dimmed.
 - Host migration, chat and `dj_rotation` are designed above and not built.
-- Nothing scrapes the metrics yet. There is no Prometheus in the compose file,
-  so today they are read with `curl`.
+- Alerting. Prometheus now scrapes the metrics and records the three numbers
+  that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
+  no dashboard beyond Prometheus's own graph page.
 - `LeadMs` is still the 1500 ms guess. The measurement now exists
   (`earshot_room_ready_seconds`) but only holds loopback samples, which cannot
   justify changing it; it needs clients on real networks.

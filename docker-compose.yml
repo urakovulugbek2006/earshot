@@ -101,9 +101,35 @@ services:
         hard: 262144
     restart: unless-stopped
 
+  # Reads what the room service exports (ops/prometheus). Behind a profile,
+  # not part of `pnpm up`: it is optional, and an image nobody has pulled yet
+  # should not be able to break the data layer for someone who does not want
+  # it. Start it with: docker compose --profile metrics up -d prometheus
+  #
+  # It scrapes the host, where the services run, so sociald must listen for
+  # metrics on more than loopback -- see docs/10-local-setup.md. The tag is
+  # pinned but has not been pulled from this environment; the config and the
+  # rules were checked with promtool and a local Prometheus instead.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["metrics"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - promdata:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
   meilidata:
   redpandadata:
   chdata:
+  promdata:

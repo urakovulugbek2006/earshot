@@ -254,6 +254,12 @@ jobs:
           drift=$(echo "$m" | awk -F' ' '/^earshot_room_sync_drift_seconds_count/ {print $2}')
           [ -n "$drift" ] && [ "${drift%.*}" -ge 1 ] || {
             echo "::error::no client ever reported its drift"; exit 1; }
+          # The number LeadMs is meant to be chosen from. Reported separately
+          # from drift, so it can break separately: a client that stops timing
+          # `canplay` would leave every other metric green.
+          ready=$(echo "$m" | awk -F' ' '/^earshot_room_ready_seconds_count/ {print $2}')
+          [ -n "$ready" ] && [ "${ready%.*}" -ge 1 ] || {
+            echo "::error::no client ever reported how long it took to be ready"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -317,4 +323,15 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+          docker compose --profile metrics config --quiet
           echo "compose file is valid"
+
+      # The rules are code that decides whether an alert fires, so they get a
+      # test like any other. promtool ships in the distribution's prometheus
+      # package; nothing here needs the daemon to run.
+      - name: the recording rules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends prometheus
+          promtool check rules ops/prometheus/rules.yml
+          promtool test rules ops/prometheus/rules_test.yml

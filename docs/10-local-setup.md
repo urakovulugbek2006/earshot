@@ -205,6 +205,34 @@ product's central claim as a number, and `earshot_room_joins_total{kind=…}`,
 where `current` counts reconnects that missed nothing. Both are fed by the
 clients: the server cannot measure whether two browsers agree.
 
+To have something read them instead of `curl`, there is a Prometheus in the
+compose file, behind a profile so `pnpm up` does not depend on it:
+
+```bash
+METRICS_ADDR=0.0.0.0:9404 go run ./services/social/cmd/sociald
+docker compose --profile metrics up -d prometheus      # http://localhost:9090
+```
+
+The `0.0.0.0` is the catch. The container reaches the host as
+`host.docker.internal`, which is not loopback, and the default binds loopback
+precisely so the room and listener counts are not published. Setting it for a
+session on a development machine is fine; setting it anywhere else is the
+mistake the default exists to prevent.
+
+The rules in `ops/prometheus/rules.yml` turn the histograms into the three
+numbers worth watching, and have their own tests:
+
+```bash
+promtool test rules ops/prometheus/rules_test.yml
+```
+
+- `earshot:room_sync_within_budget:ratio_rate5m` — the share of drift readings
+  inside 250 ms. This is the product's claim as a single number; it is absent,
+  not zero, when nobody is reporting.
+- `earshot:room_sync_drift_seconds:p95_rate5m` — the tail, for when the ratio
+  drops and the question is by how much.
+- `earshot:room_ready_seconds:p95_rate1h` — what `LeadMs` should be set from.
+
 Check it is alive:
 
 ```bash

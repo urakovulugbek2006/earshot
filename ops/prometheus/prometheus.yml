@@ -1,0 +1,19 @@
+# Local scraping, so the numbers the rooms export are read by something other
+# than `curl`. The services run on the host (docs/10), and Prometheus runs in
+# a container, so the target is the host as seen from inside one.
+#
+# sociald binds its metrics port to 127.0.0.1 by default, which a container
+# cannot reach. For this to work, start it with METRICS_ADDR=0.0.0.0:9404 —
+# and mind that this is then reachable from your network, which is why the
+# default is not that.
+global:
+  scrape_interval: 5s      # short on purpose: a dev loop that waits 15 s to see a change gets abandoned
+  evaluation_interval: 5s
+
+rule_files:
+  - /etc/prometheus/rules.yml
+
+scrape_configs:
+  - job_name: sociald
+    static_configs:
+      - targets: ["host.docker.internal:9404"]
