@@ -458,6 +458,42 @@ close frame instead, which is what it had always meant to model.
 Not measured: the browser suite (`pnpm e2e:room`) has not been re-run against
 this change, so the end-to-end claim rests on the Go socket tests.
 
+### When the host leaves
+
+Until now "host" meant the user in the stored row, and a `host_only` room whose
+host went away stayed up with the play button disabled for everybody. The word
+was doing two jobs, so they are split (ADR-0024): the **owner** is who the room
+belongs to and can close it or rotate its code, and does not move; the
+**controller** is who may steer playback right now, which starts as the owner
+and moves.
+
+`Hub.Reconcile` picks it from who is actually connected, whenever somebody
+arrives, leaves or a presence grace runs out. The owner holds it whenever they
+are present; otherwise the current controller keeps it while they count as
+present, which includes the 30-second grace, so **a blink never hands the room
+away**; otherwise the longest-connected member, ties broken by id. It rides in
+the `members` message (and the snapshot) as `host`.
+
+Tests, from the way it goes wrong rather than from the code: the longest-present
+and not the first in a map; a dropped host keeps the room; a host who never
+returns is replaced and the owner takes it back on return; an owner-less room
+is taken by whoever is in it. Two of them were broken on purpose and failed —
+one with a blink moving control, one picking the newest instead of the oldest.
+Over real sockets, a guest is refused while the host is there, told it is in
+charge when they leave, and its `load` then takes effect.
+
+`e2e:room` has a tenth phase: the host's tab is closed, the guest's "put
+something on" panel appears, and what they press plays. The panel is shown
+only to somebody who may steer, and the guest is not the owner, so it appearing
+can only be the migration. The tab close sends a close frame, so it is believed
+at once (0.0 s in the run); a host who vanished without one would be held for
+the 30-second grace first, and that path is covered by the hub test, not the
+browser.
+
+A returning owner takes the controls back immediately, even from a guest
+partway through choosing. Simple, and a surprise for the guest — ADR-0024 says
+what to change if it annoys.
+
 ### What is actually exported
 
 `sociald` serves Prometheus metrics on a second port (`METRICS_ADDR`,
@@ -543,7 +579,7 @@ the port publishes room and listener counts.
   `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
 - Presence has no "reconnecting" state of its own: a dropped listener is simply
   still in the list for 30 seconds, so the client cannot yet show them dimmed.
-- Host migration, chat and `dj_rotation` are designed above and not built.
+- Chat and `dj_rotation` are designed above and not built.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
   no dashboard beyond Prometheus's own graph page.

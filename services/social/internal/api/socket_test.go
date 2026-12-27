@@ -30,6 +30,7 @@ type frame struct {
 	Type        string `json:"type"`
 	State       *state `json:"state"`
 	Members     []string
+	Host        string
 	You         string
 	T0          float64
 	T1          int64
@@ -546,5 +547,51 @@ func TestCommandsAreCountedByOutcome(t *testing.T) {
 	}
 	if got := metricstest.Counter(t, reg, "earshot_room_joins_total", "fresh"); got != 2 {
 		t.Errorf("fresh joins = %v, want 2", got)
+	}
+}
+
+// The failure: the host's laptop closes and the room is left with a
+// disabled play button for everybody, until somebody opens a new room. Over a
+// real socket, the guest is told it is now in charge and then actually is.
+func TestWhenTheHostLeavesTheLongestPresentTakesTheControls(t *testing.T) {
+	srv, room, join := socketRoom(t, "host_only")
+	id := room["id"].(string)
+	host := room["hostUser"].(string)
+	guest := uuid.NewString()
+
+	a := dial(t, srv, id, join(host))
+	if snap := a.await("snapshot"); snap.Host != host {
+		t.Fatalf("a fresh room is controlled by %q, want its owner", snap.Host)
+	}
+	b := dial(t, srv, id, join(guest))
+	if snap := b.await("snapshot"); snap.Host != host {
+		t.Fatalf("the guest was told %q holds the controls, want the host", snap.Host)
+	}
+
+	// Still the host's: the guest is refused, as it always was.
+	b.send(map[string]any{"type": "load", "trackId": "t1"})
+	if e := b.await("error"); e.Code != "forbidden" {
+		t.Fatalf("a guest steered while the host was present: %q", e.Code)
+	}
+
+	_ = a.ws.Close(websocket.StatusNormalClosure, "")
+	for {
+		f := b.await("members")
+		if f.Host == guest {
+			break
+		}
+		if len(f.Members) == 1 && f.Host == host {
+			t.Fatal("the host left and the list says the controls are still with them")
+		}
+	}
+	b.send(map[string]any{"type": "load", "trackId": "t1"})
+	if f := b.await("state"); f.State == nil || f.State.TrackID != "t1" {
+		t.Fatalf("the new controller's load did not take effect: %+v", f.State)
+	}
+
+	// The owner comes back and takes the room back.
+	a2 := dial(t, srv, id, join(host))
+	if snap := a2.await("snapshot"); snap.Host != host {
+		t.Fatalf("the owner returned and is told %q holds the controls", snap.Host)
 	}
 }

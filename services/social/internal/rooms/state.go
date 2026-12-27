@@ -66,7 +66,10 @@ type State struct {
 // Version and PUBLISH for fanout (docs/04). The seam is this type: nothing
 // outside it knows where the state lives.
 type Room struct {
-	ID         string
+	ID string
+	// The owner: whose room this is, from the stored row. Closing the room and
+	// rotating its code are theirs and do not move. Who may *steer playback*
+	// is a separate, live question -- see Controller.
 	HostUserID string
 	// "host_only" or "open". Checked here, on the server, every time --
 	// hiding a button is user interface, not authorisation.
@@ -74,12 +77,17 @@ type Room struct {
 
 	mu    sync.Mutex
 	state State
+	// Who may steer, in a host_only room. The owner to begin with; Hub.Reconcile
+	// moves it when the owner is gone and returns it when they are back. In
+	// memory only, like the rest of the live room: a restart starts it with the
+	// owner again, which is the same reset the playback state gets.
+	controller string
 }
 
 func NewRoom(id, hostUserID, permission string) *Room {
 	return &Room{
 		ID: id, HostUserID: hostUserID, QueuePermission: permission,
-		state: State{Version: 1, Status: Paused},
+		state: State{Version: 1, Status: Paused}, controller: hostUserID,
 	}
 }
 
@@ -92,7 +100,28 @@ func (r *Room) State() State {
 // MayControl is the authorisation rule, in one place so there is one place
 // to get it wrong and one place to test.
 func (r *Room) MayControl(userID string) bool {
-	return r.QueuePermission == "open" || userID == r.HostUserID
+	return r.QueuePermission == "open" || userID == r.Controller()
+}
+
+// Controller is whoever may steer playback in a host_only room right now.
+func (r *Room) Controller() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.controller
+}
+
+// setController reports whether it changed anything. Version is deliberately
+// not touched: who holds the controls is not part of what everybody is
+// playing, and bumping it would make every client re-apply a state that has
+// not changed.
+func (r *Room) setController(userID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.controller == userID {
+		return false
+	}
+	r.controller = userID
+	return true
 }
 
 type Command struct {

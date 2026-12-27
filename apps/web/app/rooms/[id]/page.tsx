@@ -47,6 +47,9 @@ export default function RoomPage() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [members, setMembers] = useState<string[]>([]);
+  // Who holds the controls now. Not `room.hostId`: that is the owner, and the
+  // controls move when the owner is gone.
+  const [host, setHost] = useState<string | null>(null);
   const [connection, setConnection] = useState<ConnectionStatus>('connecting');
   const [clock, setClock] = useState<{ offsetMs: number; rttMs: number } | null>(null);
   const [drift, setDrift] = useState<{ driftMs: number; action: Action } | null>(null);
@@ -119,6 +122,7 @@ export default function RoomPage() {
             case 'state':
               return setRoomState(event.state);
             case 'members':
+              setHost(event.host ?? null);
               return setMembers(event.members);
             case 'clock':
               return setClock({ offsetMs: event.offsetMs, rttMs: event.rttMs });
@@ -163,7 +167,7 @@ export default function RoomPage() {
   const mayControl =
     room !== null &&
     session.status === 'signed-in' &&
-    (room.queuePermission === 'open' || room.hostId === session.user.id);
+    (room.queuePermission === 'open' || (host ?? room.hostId) === session.user.id);
 
   const playing = roomState?.status === 'playing';
   const nowTrack = tracks.find((t) => t.id === roomState?.trackId);
@@ -292,6 +296,7 @@ export default function RoomPage() {
               {members.map((m) => (
                 <li key={m} className="truncate text-muted">
                   {m === (session.status === 'signed-in' ? session.user.id : '') ? 'you' : m.slice(0, 8)}
+                  {m === host && <span className="ml-2 text-accent">host</span>}
                 </li>
               ))}
             </ul>

@@ -211,3 +211,92 @@ func TestAReadyReportIsClampedAndAMissingOneIsNotZero(t *testing.T) {
 		t.Fatalf("ready sum = %v, want the huge value clamped to 60 s", got)
 	}
 }
+
+// joined puts a person in a room and waits a moment, so that "longest
+// present" is a real ordering and not a tie the test happens to win.
+func joined(hub *rooms.Hub, room, user string) *rooms.Conn {
+	c := rooms.NewConn(user)
+	hub.Join(room, c)
+	time.Sleep(3 * time.Millisecond)
+	return c
+}
+
+// The failure this exists for: the host closes their laptop and the room is
+// left with nobody who can press play. The listener who has been there the
+// longest is the one it should go to, not whoever the map iterates first.
+func TestControlPassesToTheLongestPresentWhenTheHostLeaves(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	room := hub.Room("r1", "host", "host_only")
+	host := joined(hub, "r1", "host")
+	joined(hub, "r1", "early")
+	joined(hub, "r1", "late")
+
+	hub.Leave("r1", host)
+	got, changed := hub.Reconcile("r1")
+	if !changed || got != "early" {
+		t.Fatalf("control went to %q (changed %v), want the longest-present, \"early\"", got, changed)
+	}
+	if _, err := room.Apply("early", rooms.Command{Type: "load", TrackID: "t1"}, 0); err != nil {
+		t.Fatalf("the new controller was refused: %v", err)
+	}
+	// And only them: migrating is not the same as opening the room up.
+	if _, err := room.Apply("late", rooms.Command{Type: "load", TrackID: "t2"}, 0); err == nil {
+		t.Fatal("somebody who is not the controller was allowed to steer")
+	}
+	if _, err := room.Apply("host", rooms.Command{Type: "load", TrackID: "t2"}, 0); err == nil {
+		t.Fatal("the host who left still steers a room they are not in")
+	}
+}
+
+// A blink must not hand the room away. This is the PresenceGrace's whole
+// point, applied to the one thing a blink could cost somebody besides a
+// flicker in a list.
+func TestABlinkingHostKeepsTheRoom(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = time.Minute
+	hub.Room("r1", "host", "host_only")
+	host := joined(hub, "r1", "host")
+	joined(hub, "r1", "guest")
+
+	hub.Drop("r1", host) // no goodbye: indistinguishable from a bad network
+	if got, changed := hub.Reconcile("r1"); changed || got != "host" {
+		t.Fatalf("a dropped connection moved control to %q", got)
+	}
+}
+
+// ...but a host who does not come back inside the grace is gone, and the
+// owner who returns later gets the room back.
+func TestAHostWhoNeverReturnsIsReplacedAndTheOwnerCanReclaim(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = 40 * time.Millisecond
+	hub.Room("r1", "host", "host_only")
+	host := joined(hub, "r1", "host")
+	joined(hub, "r1", "guest")
+
+	hub.Drop("r1", host)
+	time.Sleep(60 * time.Millisecond)
+	if got, changed := hub.Reconcile("r1"); !changed || got != "guest" {
+		t.Fatalf("after the grace control is with %q (changed %v), want guest", got, changed)
+	}
+
+	hub.Join("r1", rooms.NewConn("host"))
+	if got, changed := hub.Reconcile("r1"); !changed || got != "host" {
+		t.Fatalf("the owner came back and control is with %q", got)
+	}
+}
+
+// An empty room keeps its last controller, and that must not lock out the
+// next person through the door: somebody has to be able to steer.
+func TestARoomWhoseControllerIsLongGoneIsTakenByWhoeverIsThere(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = 10 * time.Millisecond
+	hub.Room("r1", "host", "host_only")
+	host := joined(hub, "r1", "host")
+	hub.Leave("r1", host)
+	hub.Reconcile("r1") // nobody to give it to: stays with the host
+
+	hub.Join("r1", rooms.NewConn("stranger"))
+	if got, _ := hub.Reconcile("r1"); got != "stranger" {
+		t.Fatalf("an owner-less room is controlled by %q, want the person in it", got)
+	}
+}

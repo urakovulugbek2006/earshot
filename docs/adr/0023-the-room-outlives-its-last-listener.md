@@ -62,10 +62,9 @@ short enough that an abandoned room is not held for an afternoon.
   state regardless, so a client that lies about its version is corrected by
   the same message everyone else gets. It buys a smoother reconnect, never a
   permission.
-- **Presence flaps on a reconnect.** The member list loses and regains the
-  person, so the room briefly shows them gone. Tolerable now; the fix is to
-  delay the "left" announcement by a few seconds, and it is worth doing when
-  somebody notices.
+- **Presence flapped on a reconnect.** The member list lost and regained the
+  person. Fixed since: a connection that drops without a close frame stays in
+  the list for 30 seconds (see *Presence* in docs/04's implementation notes).
 - **This is the seam where Redis goes** (option D). `Hub` is the only thing
   that knows where room state lives, and a TTL on a Redis key is this
   decision expressed in infrastructure. Nothing above it changes.

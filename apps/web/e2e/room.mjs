@@ -267,6 +267,25 @@ try {
     Math.abs(a3.positionMs - b3.positionMs) < BUDGET_MS,
     `they paused ${Math.abs(a3.positionMs - b3.positionMs).toFixed(0)} ms apart`
   );
+
+  console.log('10. the host leaves, and the room is not left with nobody at the controls');
+  // Until now the guest has had no controls at all: this is the panel that
+  // only somebody who may steer is shown.
+  const guestLoad = guest.page.getByRole('button', { name: /^Load / }).first();
+  check((await guestLoad.count()) === 0, 'while the host is here the guest has nothing to steer with');
+  const left = Date.now();
+  await host.page.close({ runBeforeUnload: true });
+  await guestLoad.waitFor({ timeout: 45_000 });
+  // A closed tab sends a close frame and is believed at once; a dead network
+  // would be held for the 30 s presence grace first. Either is correct, and
+  // which one this was is worth seeing.
+  console.log(`       the guest was given the controls after ${((Date.now() - left) / 1000).toFixed(1)}s`);
+  check(true, 'the guest is now offered the controls');
+  await guestLoad.click();
+  await guest.page.getByRole('button', { name: 'Play' }).click();
+  await guest.page.waitForTimeout(4000);
+  const g = await read(guest.page);
+  check(!g.paused, 'and what they press actually plays');
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await host.page.screenshot({ path: `${SHOTS}/29-failure-host.png`, scale: 'css' }).catch(() => {});

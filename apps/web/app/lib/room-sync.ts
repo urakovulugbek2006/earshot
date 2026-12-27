@@ -25,7 +25,7 @@ export type RoomState = {
 
 export type RoomEvent =
   | { type: 'state'; state: RoomState }
-  | { type: 'members'; members: string[] }
+  | { type: 'members'; members: string[]; host: string | undefined }
   | { type: 'clock'; offsetMs: number; rttMs: number }
   | { type: 'drift'; driftMs: number; action: Action }
   | { type: 'status'; status: ConnectionStatus }
@@ -80,6 +80,12 @@ export function backoffMs(attempt: number, random: () => number = Math.random): 
  *  the system clock or the user changes timezone, and a clock that jumps
  *  makes every client seek at once. */
 const mono = () => performance.now();
+
+/** Who the server says holds the controls. Absent, not empty-string, when it
+ *  did not say: the page then falls back to the room's owner instead of
+ *  treating "unknown" as "nobody". */
+const hostOf = (msg: Record<string, unknown>): string | undefined =>
+  typeof msg['host'] === 'string' && msg['host'] !== '' ? msg['host'] : undefined;
 
 type Sample = { offset: number; rtt: number; at: number };
 
@@ -383,7 +389,7 @@ export class RoomSync {
       case 'state': {
         const state = msg['state'] as RoomState | undefined;
         if (msg['members'] !== undefined) {
-          this.o.on({ type: 'members', members: msg['members'] as string[] });
+          this.o.on({ type: 'members', members: msg['members'] as string[], host: hostOf(msg) });
         }
         if (state === undefined) return;
         const resumed =
@@ -401,7 +407,7 @@ export class RoomSync {
         return;
       }
       case 'members':
-        this.o.on({ type: 'members', members: msg['members'] as string[] });
+        this.o.on({ type: 'members', members: msg['members'] as string[], host: hostOf(msg) });
         return;
       case 'error':
         this.o.on({

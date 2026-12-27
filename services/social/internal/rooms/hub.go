@@ -41,6 +41,10 @@ type liveRoom struct {
 	// People whose last connection dropped without saying goodbye, and when,
 	// on the hub's clock. Still listed by Members until PresenceGrace passes.
 	away map[string]int64
+	// When each present person first arrived, on the hub's clock. It survives
+	// a blink (the person is still "away", not gone), which is what makes
+	// "longest present" mean the same thing before and after a reconnect.
+	since map[string]int64
 }
 
 // EmptyRoomGrace is how long an empty room is kept before it is forgotten.
@@ -136,7 +140,7 @@ func (h *Hub) Room(id, hostUserID, permission string) *Room {
 	}
 	live := &liveRoom{
 		room: NewRoom(id, hostUserID, permission), members: map[*Conn]struct{}{},
-		away: map[string]int64{},
+		away: map[string]int64{}, since: map[string]int64{},
 	}
 	h.rooms[id] = live
 	h.metrics.Rooms.Set(float64(len(h.rooms)))
@@ -152,6 +156,9 @@ func (h *Hub) Join(roomID string, c *Conn) {
 		// Back, so no longer "away". Also what makes a reconnect invisible:
 		// the list the room saw before the blink is the list it sees after.
 		delete(live.away, c.UserID)
+		if _, known := live.since[c.UserID]; !known {
+			live.since[c.UserID] = h.clock.NowMs()
+		}
 		h.metrics.Connections.Inc()
 	}
 }
@@ -195,6 +202,9 @@ func (h *Hub) remove(roomID string, c *Conn, hold bool) {
 	if was && hold && !live.has(c.UserID) {
 		live.away[c.UserID] = h.clock.NowMs()
 	}
+	if was && !hold && !live.has(c.UserID) {
+		delete(live.since, c.UserID)
+	}
 	if len(live.members) == 0 {
 		live.empty = true
 		live.emptyAt = h.clock.NowMs()
@@ -209,6 +219,78 @@ func (l *liveRoom) has(userID string) bool {
 		}
 	}
 	return false
+}
+
+// Reconcile decides who may steer, from who is actually here, and reports it
+// and whether that changed. Called when somebody arrives or leaves and when a
+// presence grace runs out -- never on a timer of its own.
+//
+//   - The owner, if present, always holds the controls. A migrated host is a
+//     stand-in, and the person whose room it is gets it back by returning.
+//   - Otherwise the current controller keeps them while they count as present,
+//     which includes the presence grace. A network blink is not an abdication.
+//   - Otherwise the person who has been connected longest, ties broken by id so
+//     the answer does not depend on map order. Only somebody with a live
+//     connection can be chosen: handing the room to a person who is
+//     mid-blink would be handing it to nobody.
+//   - With nobody connected the controller stays where it was.
+func (h *Hub) Reconcile(roomID string) (controller string, changed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	live, ok := h.rooms[roomID]
+	if !ok {
+		return "", false
+	}
+	cutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
+	connected := map[string]bool{}
+	for c := range live.members {
+		connected[c.UserID] = true
+	}
+	present := func(u string) bool {
+		if connected[u] {
+			return true
+		}
+		at, ok := live.away[u]
+		return ok && at > cutoff
+	}
+	// Nothing else forgets the seniority of somebody who blinked out and
+	// never came back.
+	for u := range live.since {
+		if !present(u) {
+			delete(live.since, u)
+		}
+	}
+
+	cur := live.room.Controller()
+	want := cur
+	switch {
+	case present(live.room.HostUserID):
+		want = live.room.HostUserID
+	case present(cur):
+		// Keeps it.
+	default:
+		best, bestAt := "", int64(0)
+		for u := range connected {
+			at := live.since[u]
+			if best == "" || at < bestAt || (at == bestAt && u < best) {
+				best, bestAt = u, at
+			}
+		}
+		if best != "" {
+			want = best
+		}
+	}
+	return want, live.room.setController(want)
+}
+
+// Controller is who may steer the room right now, for announcing it.
+func (h *Hub) Controller(roomID string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if live, ok := h.rooms[roomID]; ok {
+		return live.room.Controller()
+	}
+	return ""
 }
 
 // Sweep forgets rooms that have been empty for longer than the grace period.

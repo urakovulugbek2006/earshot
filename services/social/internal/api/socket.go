@@ -20,7 +20,12 @@ type outbound struct {
 	Type    string       `json:"type"`
 	State   *rooms.State `json:"state,omitempty"`
 	Members []string     `json:"members,omitempty"`
-	You     string       `json:"you,omitempty"`
+	// Who may steer right now. It is the owner until they are gone, then the
+	// longest-present member (Hub.Reconcile). Sent with every member list so
+	// that a client which missed one change is put right by the next
+	// announcement, rather than needing a message type of its own to be lost.
+	Host string `json:"host,omitempty"`
+	You  string `json:"you,omitempty"`
 	// Clock handshake: the client's own t0 handed back, and the server's
 	// time at the moment of the reply.
 	T0 float64 `json:"t0,omitempty"`
@@ -108,7 +113,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if said {
 			s.hub.Leave(roomID, conn)
-			s.announceMembers(roomID)
+			s.announcePresence(roomID)
 			return
 		}
 		s.hub.Drop(roomID, conn)
@@ -116,7 +121,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 		// saying is the moment it does, if they have not come back by then.
 		// A reconnect in between makes this a no-op repeat of a list the room
 		// already has, which is cheaper than tracking and cancelling timers.
-		time.AfterFunc(s.hub.PresenceGrace+50*time.Millisecond, func() { s.announceMembers(roomID) })
+		time.AfterFunc(s.hub.PresenceGrace+50*time.Millisecond, func() { s.announcePresence(roomID) })
 	}()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -154,15 +159,19 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	// server trusts the number for nothing except this hint: it sends the
 	// full state regardless, so a client that lies about its version gets
 	// corrected by the same message everyone else gets.
+	// Before the snapshot, so the person arriving is told the truth about who
+	// holds the controls rather than whatever the last departure left behind.
+	s.hub.Reconcile(roomID)
 	state := room.State()
 	last, hadLast := lastVersion(r)
 	resumed := hadLast && last == state.Version
 	metrics.Joins.WithLabelValues(joinKind(hadLast, resumed)).Inc()
 	s.tell(conn, outbound{
 		Type: "snapshot", State: &state, Members: s.hub.Members(roomID),
-		You: userID, ServerNowMs: s.hub.NowMs(), Resumed: resumed,
+		Host: room.Controller(),
+		You:  userID, ServerNowMs: s.hub.NowMs(), Resumed: resumed,
 	})
-	s.announceMembers(roomID)
+	s.announcePresence(roomID)
 
 	for {
 		// A browser that is gone sends no close frame, so silence is the
@@ -289,9 +298,14 @@ func (s *Server) broadcastState(roomID string, state rooms.State) {
 	s.hub.Broadcast(roomID, data)
 }
 
-func (s *Server) announceMembers(roomID string) {
+// announcePresence says who is here and who holds the controls, in that
+// order of work: the controller is recomputed first, because whether
+// somebody arrived, left or blinked is exactly what decides it.
+func (s *Server) announcePresence(roomID string) {
+	s.hub.Reconcile(roomID)
 	data, err := json.Marshal(outbound{
-		Type: "members", Members: s.hub.Members(roomID), ServerNowMs: s.hub.NowMs(),
+		Type: "members", Members: s.hub.Members(roomID),
+		Host: s.hub.Controller(roomID), ServerNowMs: s.hub.NowMs(),
 	})
 	if err != nil {
 		return
