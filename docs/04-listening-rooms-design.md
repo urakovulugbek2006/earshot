@@ -476,8 +476,9 @@ coping to anyone who asked.
 | `earshot_room_sync_drift_seconds` | **The product's claim, as a number** |
 | `earshot_room_clock_rtt_seconds` | The round trip of the sample each client's clock is using |
 | `earshot_room_corrections_total{action}` | `none`, `nudge`, `seek`, `reload` |
+| `earshot_room_ready_seconds` | How long a client took to get a new track playable — what `LeadMs` should be chosen from |
 
-The last three are reported by the clients, not measured here, and that is
+The last four are reported by the clients, not measured here, and that is
 unavoidable: whether two people hear the same second is a fact about two
 browsers. Each client folds its numbers into the heartbeat it already sends,
 so this costs no extra messages. They are self-reported, so they are clamped
@@ -495,6 +496,22 @@ earshot_room_sync_drift_seconds_sum 0.568       # ~44 ms mean, including the bad
 earshot_room_corrections_total{action="none"} 13
 ```
 
+`earshot_room_ready_seconds` after the same run: two samples (host and guest),
+0.037 s in total. That is the loopback floor — local disk, no network between
+the client and the media origin — and **is not evidence that 1500 ms is too
+long**. The lead has to cover the worst client, and the worst client is not on
+this machine.
+
+What the number is, precisely: the clock starts when the room's state message
+arrives (so it includes asking for the playback ticket) and stops at the audio
+element's first `canplay` for the new source. The design called for READY
+messages and a PREPARE/READY barrier; what shipped has no such exchange — play
+simply starts at `now + LeadMs` — so this is the nearest honest measurement of
+the same quantity, and it is reported inside the heartbeat like the drift
+numbers are. It is an upper bound on what a `play` needs when the track was
+loaded earlier, and the right figure for someone who joins a room mid-track.
+A `reload` correction loads the source again and is counted too.
+
 Thirteen drift samples and not one correction needed: every reading was
 inside the 50 ms dead zone, the degraded phase included.
 
@@ -507,5 +524,6 @@ inside the 50 ms dead zone, the degraded phase included.
 - Host migration, chat and `dj_rotation` are designed above and not built.
 - Nothing scrapes the metrics yet. There is no Prometheus in the compose file,
   so today they are read with `curl`.
-- `coordinated_start_ready_latency_ms` is not exported, which means `LeadMs`
-  is still the 1500 ms guess it started as rather than a measured p95.
+- `LeadMs` is still the 1500 ms guess. The measurement now exists
+  (`earshot_room_ready_seconds`) but only holds loopback samples, which cannot
+  justify changing it; it needs clients on real networks.

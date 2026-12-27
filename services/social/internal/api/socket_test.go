@@ -472,6 +472,22 @@ func TestTheHeartbeatCarriesTheClientsOwnNumbers(t *testing.T) {
 	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 0 {
 		t.Fatalf("a bare heartbeat recorded %d drift samples", n)
 	}
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_ready_seconds"); n != 0 {
+		t.Fatalf("a bare heartbeat recorded %d ready samples", n)
+	}
+
+	// A track loaded while paused has a ready time and no drift to report, so
+	// the two must be independent: a ready time that rode on a drift report
+	// would never be recorded for exactly the case it exists to measure.
+	c.send(map[string]any{"type": "heartbeat", "readyMs": 900.0})
+	c.send(map[string]any{"type": "ping", "t0": 3})
+	c.await("pong")
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_ready_seconds"); n != 1 {
+		t.Fatalf("ready samples = %d, want 1", n)
+	}
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 0 {
+		t.Fatalf("a ready report recorded %d drift samples", n)
+	}
 
 	c.send(map[string]any{"type": "heartbeat", "driftMs": -180.0, "rttMs": 24.0, "action": "nudge"})
 	c.send(map[string]any{"type": "ping", "t0": 2})

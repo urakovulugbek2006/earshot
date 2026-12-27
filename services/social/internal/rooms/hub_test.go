@@ -189,3 +189,25 @@ func TestAClientReportIsClamped(t *testing.T) {
 		t.Fatalf("nudge = %v, want 1", got)
 	}
 }
+
+// LeadMs is going to be chosen from this histogram, so a number that should
+// never have been in it is a wrong lead for everybody. Zero and negative are
+// "no measurement", not a very fast client.
+func TestAReadyReportIsClampedAndAMissingOneIsNotZero(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := rooms.NewMetrics(reg)
+
+	m.ObserveReady(math.NaN())
+	m.ObserveReady(math.Inf(1))
+	m.ObserveReady(0)
+	m.ObserveReady(-40)
+	m.ObserveReady(1e18)
+	m.ObserveReady(800)
+
+	if got := metricstest.HistogramCount(t, reg, "earshot_room_ready_seconds"); got != 2 {
+		t.Fatalf("ready observations = %d, want 2 (the huge one, clamped, and 800 ms)", got)
+	}
+	if got := metricstest.HistogramSum(t, reg, "earshot_room_ready_seconds"); got > 60.9 {
+		t.Fatalf("ready sum = %v, want the huge value clamped to 60 s", got)
+	}
+}

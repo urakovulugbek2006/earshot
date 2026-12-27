@@ -49,6 +49,9 @@ type inbound struct {
 	DriftMs *float64 `json:"driftMs,omitempty"`
 	RTTMs   *float64 `json:"rttMs,omitempty"`
 	Action  string   `json:"action,omitempty"`
+	// How long this client took to get a new track playable. Its own pointer
+	// for the same reason as DriftMs: absent is not zero.
+	ReadyMs *float64 `json:"readyMs,omitempty"`
 }
 
 // socket is the live half of a room.
@@ -197,6 +200,9 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 					rtt = *msg.RTTMs
 				}
 				metrics.ObserveReport(*msg.DriftMs, rtt, msg.Action)
+			}
+			if msg.ReadyMs != nil {
+				metrics.ObserveReady(*msg.ReadyMs)
 			}
 
 		case "load", "play", "pause", "seek":

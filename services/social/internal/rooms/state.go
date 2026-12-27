@@ -33,9 +33,10 @@ const (
 // that matters. Starting "now" means the fast client plays while the slow
 // one is still fetching its first segment.
 //
-// 1500 ms is a starting value, not a measurement. The number to replace it
-// with is the p95 of (ready - prepare) across real clients, which is a
-// thing to measure once there are real clients.
+// 1500 ms is a starting value, not a measurement. Clients now report how long
+// a new track took to become playable, as earshot_room_ready_seconds. Replace
+// this with that histogram's p95 once it holds samples from real networks;
+// loopback samples (tens of milliseconds) say nothing about a phone on 4G.
 const LeadMs int64 = 1500
 
 var (

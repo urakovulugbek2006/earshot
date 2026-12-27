@@ -203,6 +203,11 @@ export class RoomSync {
    *  measure drift — it happens in two browsers — so this is how the
    *  product's central claim becomes a number on a graph. */
   private report: { driftMs: number; action: Action } | null = null;
+  /** How long the last new track took to become playable. Separate from
+   *  `report` on purpose: a track loaded while the room is paused has this and
+   *  no drift, and tying them together would drop exactly that measurement. */
+  private readyMs: number | null = null;
+  private cancelReady: (() => void) | null = null;
   private onVisible: (() => void) | null = null;
 
   private readonly o: RoomSyncOptions;
@@ -308,16 +313,17 @@ export class RoomSync {
    *  measurements if it has made any since the last one. */
   private heartbeat(): void {
     const report = this.report;
+    const readyMs = this.readyMs;
     this.report = null;
-    if (report === null) {
-      this.send({ type: 'heartbeat' });
-      return;
-    }
+    this.readyMs = null;
     this.send({
       type: 'heartbeat',
-      driftMs: report.driftMs,
-      rttMs: this.clock.rttMs,
-      action: report.action,
+      // Spread, not `undefined`: an absent field means "no measurement" to the
+      // server, and JSON.stringify drops undefined but a null would not be.
+      ...(report === null
+        ? {}
+        : { driftMs: report.driftMs, rttMs: this.clock.rttMs, action: report.action }),
+      ...(readyMs === null ? {} : { readyMs }),
     });
   }
 
@@ -413,7 +419,12 @@ export class RoomSync {
 
     if (state.trackId !== undefined && state.trackId !== this.loadedTrack) {
       this.loadedTrack = state.trackId;
+      // From the moment the room said "this track", which includes asking for
+      // the playback ticket: that is part of what the start lead has to cover.
+      const askedAt = mono();
+      this.cancelReady?.();
       audio.src = await this.o.resolveTrack(state.trackId);
+      this.watchReady(audio, askedAt);
     }
     if (state.trackId === undefined) {
       audio.pause();
@@ -447,6 +458,19 @@ export class RoomSync {
     // let the drift corrector finish the job.
     audio.currentTime = targetPositionMs(state, this.serverNowMs) / 1000;
     await audio.play().catch(() => {});
+  }
+
+  /** Time until the element can play what it was just given. Listened for
+   *  after `src` is set, so a `canplay` from the previous track cannot be
+   *  mistaken for this one; this is the number the server's start lead
+   *  (`LeadMs`) is meant to be chosen from. */
+  private watchReady(audio: HTMLAudioElement, askedAt: number): void {
+    const done = (): void => {
+      this.cancelReady = null;
+      this.readyMs = mono() - askedAt;
+    };
+    audio.addEventListener('canplay', done, { once: true });
+    this.cancelReady = () => audio.removeEventListener('canplay', done);
   }
 
   /** Once a second: where are we, where should we be, and what about it. */
