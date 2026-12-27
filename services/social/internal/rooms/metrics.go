@@ -25,6 +25,10 @@ type Metrics struct {
 	RTT         prometheus.Histogram
 	Corrections *prometheus.CounterVec
 	Ready       prometheus.Histogram
+	// What went wrong talking to the shared state, by what was being done.
+	// Nothing here is fatal -- the room degrades to this pod -- which is
+	// exactly why it needs counting: a quiet failure is one nobody fixes.
+	BackplaneErrors *prometheus.CounterVec
 }
 
 // NewMetrics registers the room collectors. reg may be nil, which returns a
@@ -70,6 +74,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		// around the 1.5 s guess it replaces, because the question this
 		// answers is "is p95 above or below that line", and a bucket edge
 		// at the line is what makes the answer readable off a graph.
+		BackplaneErrors: f.counterVec("earshot_room_backplane_errors_total",
+			"Failed calls to the shared room state, by operation.", "op"),
 		Ready: f.histogram("earshot_room_ready_seconds",
 			"Client-reported time from receiving a new track to being able to play it.",
 			[]float64{0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10}),

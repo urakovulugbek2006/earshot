@@ -6,16 +6,19 @@ import (
 	"time"
 )
 
-// Hub holds the live rooms and the connections in them.
+// Hub holds the connections this pod has, and is where the room service meets
+// the rest of the fleet.
 //
-// One process today, so a map and a mutex. The design (docs/04) puts state
-// in Redis with PUBLISH for fanout once there is a second pod, and this
-// type is the seam: Send and Broadcast are the only two things the socket
-// layer knows how to do, and both become a Redis call without the socket
-// layer noticing.
+// What is local is the sockets: a *Conn is a browser connected to this
+// process and nothing else can write to it. Everything that must be agreed
+// between pods -- the room's state, who is present, where a message goes --
+// lives behind the Backplane, which is memory with one pod and Redis with
+// several. The socket layer sees the same four verbs either way: arrive,
+// leave, who is here, say something to the room.
 type Hub struct {
 	clock   *Clock
 	metrics *Metrics
+	bp      Backplane
 	// How long an empty room is kept. EmptyRoomGrace, except in tests,
 	// which would otherwise have to wait a minute to watch a sweep happen.
 	// Set it before the hub is in use; nothing reads it under a lock.
@@ -28,23 +31,26 @@ type Hub struct {
 	rooms map[string]*liveRoom
 }
 
+// liveRoom is this pod's side of a room: the connections it holds. The room's
+// state is not here, because another pod may be the one that changes it.
 type liveRoom struct {
 	room    *Room
 	members map[*Conn]struct{}
-	// When the last member left, on the hub's clock, and whether it has.
-	// Two fields rather than a zero sentinel: the clock counts from this
-	// process starting, so zero is a real timestamp for the first
-	// millisecond of a run, and a room that emptied then would never be
-	// swept. A test caught exactly that.
+	// When the last local member left, on the shared clock, and whether it
+	// has. Two fields rather than a zero sentinel, because a sentinel is a
+	// value that something eventually legitimately holds.
 	empty   bool
 	emptyAt int64
-	// People whose last connection dropped without saying goodbye, and when,
-	// on the hub's clock. Still listed by Members until PresenceGrace passes.
-	away map[string]int64
-	// When each present person first arrived, on the hub's clock. It survives
-	// a blink (the person is still "away", not gone), which is what makes
-	// "longest present" mean the same thing before and after a reconnect.
-	since map[string]int64
+}
+
+// has reports whether somebody on this pod is connected as that person.
+func (l *liveRoom) has(userID string) bool {
+	for c := range l.members {
+		if c.UserID == userID {
+			return true
+		}
+	}
+	return false
 }
 
 // EmptyRoomGrace is how long an empty room is kept before it is forgotten.
@@ -109,16 +115,26 @@ func (c *Conn) send(msg []byte) bool {
 	}
 }
 
-// NewHub builds the hub. m may be nil, which means "do not export
-// anything" rather than "crash on the first connection".
+// NewHub builds a hub for one process: the whole backplane in memory. m may be
+// nil, which means "do not export anything" rather than "crash on the first
+// connection".
 func NewHub(clock *Clock, m *Metrics) *Hub {
+	return NewHubWith(clock, m, NewLocalBackplane())
+}
+
+// NewHubWith builds a hub on a backplane of the caller's choosing, which is
+// how a second pod is added: the same hub, a different backplane.
+func NewHubWith(clock *Clock, m *Metrics, bp Backplane) *Hub {
 	if m == nil {
 		m = NewMetrics(nil)
 	}
-	return &Hub{
-		clock: clock, metrics: m, Grace: EmptyRoomGrace, PresenceGrace: PresenceGrace,
+	h := &Hub{
+		clock: clock, metrics: m, bp: bp,
+		Grace: EmptyRoomGrace, PresenceGrace: PresenceGrace,
 		rooms: map[string]*liveRoom{},
 	}
+	bp.Attach(h.deliver)
+	return h
 }
 
 func (h *Hub) NowMs() int64 { return h.clock.NowMs() }
@@ -127,52 +143,89 @@ func (h *Hub) NowMs() int64 { return h.clock.NowMs() }
 // separately so there is one of them and no way to wire up a second.
 func (h *Hub) Metrics() *Metrics { return h.metrics }
 
+// roomTTL is how long the shared state of a room survives with nobody
+// keeping it alive: a grace period and a half, so that a pod refreshing it
+// every half a grace period always gets there in time. The floor is for tests
+// that shrink Grace to milliseconds: a TTL shorter than a Redis round trip is
+// a room that expires before it has been written.
+func (h *Hub) roomTTL() time.Duration {
+	return max(h.Grace+h.Grace/2, 2*time.Second)
+}
+
+// bpFailed records that the shared state misbehaved, by what was being done.
+// Counted rather than only logged: "Redis is slow" is a rate, and a rate is
+// what an alert is made of.
+func (h *Hub) bpFailed(op string, err error) {
+	if err != nil {
+		h.metrics.BackplaneErrors.WithLabelValues(op).Inc()
+	}
+}
+
 // Room returns the live room, creating it from the stored row if this is
-// the first person through the door. A room with nobody in it holds no
-// position worth keeping, so it is simply absent until someone arrives.
+// the first person through the door -- on this pod. The shared state is
+// created if no pod has made it yet, and found if one has.
 func (h *Hub) Room(id, hostUserID, permission string) *Room {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if live, ok := h.rooms[id]; ok {
 		// Re-occupied, so it is no longer a candidate for sweeping.
 		live.empty = false
+		room := live.room
+		h.mu.Unlock()
+		return room
+	}
+	h.mu.Unlock()
+
+	// Outside the lock: this talks to Redis, and nothing else in the hub
+	// should wait for it.
+	room := newRoom(id, hostUserID, permission, h.bp, h.roomTTL)
+	ctx, cancel := bpContext()
+	h.bpFailed("init", h.bp.InitRoom(ctx, id, hostUserID, h.roomTTL()))
+	h.bpFailed("subscribe", h.bp.Subscribe(ctx, id))
+	cancel()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if live, ok := h.rooms[id]; ok {
+		// Somebody else on this pod got there first; use theirs.
+		live.empty = false
 		return live.room
 	}
-	live := &liveRoom{
-		room: NewRoom(id, hostUserID, permission), members: map[*Conn]struct{}{},
-		away: map[string]int64{}, since: map[string]int64{},
-	}
-	h.rooms[id] = live
+	h.rooms[id] = &liveRoom{room: room, members: map[*Conn]struct{}{}}
 	h.metrics.Rooms.Set(float64(len(h.rooms)))
-	return live.room
+	return room
+}
+
+func (h *Hub) setPresence(roomID, user string, connected bool) {
+	ctx, cancel := bpContext()
+	defer cancel()
+	h.bpFailed("presence", h.bp.SetPresence(ctx, roomID, user, connected, h.NowMs(), h.roomTTL()))
 }
 
 func (h *Hub) Join(roomID string, c *Conn) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if live, ok := h.rooms[roomID]; ok {
+	live, ok := h.rooms[roomID]
+	if ok {
 		live.members[c] = struct{}{}
 		live.empty = false
+		h.metrics.Connections.Inc()
+	}
+	h.mu.Unlock()
+	if ok {
 		// Back, so no longer "away". Also what makes a reconnect invisible:
 		// the list the room saw before the blink is the list it sees after.
-		delete(live.away, c.UserID)
-		if _, known := live.since[c.UserID]; !known {
-			live.since[c.UserID] = h.clock.NowMs()
-		}
-		h.metrics.Connections.Inc()
+		h.setPresence(roomID, c.UserID, true)
 	}
 }
 
-// Leave forgets a connection. The room itself is kept for EmptyRoomGrace
-// after the last member goes, and Sweep is what actually forgets it.
+// Leave forgets a connection that said goodbye. The room itself is kept for
+// EmptyRoomGrace after the last member goes, and Sweep is what actually
+// forgets it.
 //
 // This used to delete the room immediately, which is tidy and wrong: a solo
 // listener who loses their connection for three seconds would come back to a
 // room reset to paused-at-zero. Holding it costs one small struct per room
 // per minute; dropping it costs the feature.
 func (h *Hub) Leave(roomID string, c *Conn) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.remove(roomID, c, false)
 }
 
@@ -182,15 +235,15 @@ func (h *Hub) Leave(roomID string, c *Conn) {
 // PresenceGrace unless another of their connections is still open. A
 // connection that did close properly goes through Leave and is believed.
 func (h *Hub) Drop(roomID string, c *Conn) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.remove(roomID, c, true)
 }
 
-// remove is the shared half of Leave and Drop; the caller holds the lock.
+// remove is the shared half of Leave and Drop.
 func (h *Hub) remove(roomID string, c *Conn, hold bool) {
+	h.mu.Lock()
 	live, ok := h.rooms[roomID]
 	if !ok {
+		h.mu.Unlock()
 		return
 	}
 	_, was := live.members[c]
@@ -199,26 +252,52 @@ func (h *Hub) remove(roomID string, c *Conn, hold bool) {
 	}
 	delete(live.members, c)
 	c.Close()
-	if was && hold && !live.has(c.UserID) {
-		live.away[c.UserID] = h.clock.NowMs()
-	}
-	if was && !hold && !live.has(c.UserID) {
-		delete(live.since, c.UserID)
-	}
 	if len(live.members) == 0 {
 		live.empty = true
 		live.emptyAt = h.clock.NowMs()
 	}
+	// Only the person's *last* connection on this pod changes what this pod
+	// says about them. Whether they are still present on another pod is not
+	// this pod's to decide: the room's view is the union.
+	last := was && !live.has(c.UserID)
+	h.mu.Unlock()
+
+	if !last {
+		return
+	}
+	if hold {
+		h.setPresence(roomID, c.UserID, false)
+		return
+	}
+	ctx, cancel := bpContext()
+	defer cancel()
+	h.bpFailed("presence", h.bp.ClearPresence(ctx, roomID, c.UserID))
 }
 
-// has reports whether the person still has a connection open.
-func (l *liveRoom) has(userID string) bool {
-	for c := range l.members {
-		if c.UserID == userID {
-			return true
-		}
+// presence is every pod's entries for the room. If the shared state cannot be
+// reached it is this pod's own connections, so a Redis outage shrinks the
+// member list to the people here rather than emptying it.
+func (h *Hub) presence(roomID string) (presenceView, bool) {
+	h.mu.RLock()
+	live, ok := h.rooms[roomID]
+	if !ok {
+		h.mu.RUnlock()
+		return presenceView{}, false
 	}
-	return false
+	local := make([]PresenceEntry, 0, len(live.members))
+	for c := range live.members {
+		local = append(local, PresenceEntry{User: c.UserID})
+	}
+	h.mu.RUnlock()
+
+	ctx, cancel := bpContext()
+	defer cancel()
+	entries, err := h.bp.Presence(ctx, roomID)
+	if err != nil {
+		h.bpFailed("presence", err)
+		entries = local
+	}
+	return viewOf(entries, h.NowMs(), h.PresenceGrace), true
 }
 
 // Reconcile decides who may steer, from who is actually here, and reports it
@@ -234,95 +313,108 @@ func (l *liveRoom) has(userID string) bool {
 //     connection can be chosen: handing the room to a person who is
 //     mid-blink would be handing it to nobody.
 //   - With nobody connected the controller stays where it was.
+//
+// "Present" means present on any pod. A pod that judged by its own sockets
+// alone would see an owner connected elsewhere as absent, and take their
+// room away.
 func (h *Hub) Reconcile(roomID string) (controller string, changed bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	live, ok := h.rooms[roomID]
+	view, ok := h.presence(roomID)
 	if !ok {
 		return "", false
 	}
-	cutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
-	connected := map[string]bool{}
-	for c := range live.members {
-		connected[c.UserID] = true
-	}
-	present := func(u string) bool {
-		if connected[u] {
-			return true
-		}
-		at, ok := live.away[u]
-		return ok && at > cutoff
-	}
-	// Nothing else forgets the seniority of somebody who blinked out and
-	// never came back.
-	for u := range live.since {
-		if !present(u) {
-			delete(live.since, u)
-		}
-	}
+	h.mu.RLock()
+	room := h.rooms[roomID].room
+	h.mu.RUnlock()
 
-	cur := live.room.Controller()
+	snap, err := room.snapshot()
+	if err != nil {
+		h.bpFailed("load", err)
+		return room.lastKnown().Controller, false
+	}
+	cur := snap.Controller
 	want := cur
 	switch {
-	case present(live.room.HostUserID):
-		want = live.room.HostUserID
-	case present(cur):
+	case view.present[room.HostUserID]:
+		want = room.HostUserID
+	case view.present[cur]:
 		// Keeps it.
 	default:
-		best, bestAt := "", int64(0)
-		for u := range connected {
-			at := live.since[u]
-			if best == "" || at < bestAt || (at == bestAt && u < best) {
-				best, bestAt = u, at
-			}
-		}
-		if best != "" {
+		if best := view.oldestConnected(); best != "" {
 			want = best
 		}
 	}
-	return want, live.room.setController(want)
+	if want == cur {
+		return cur, false
+	}
+	ctx, cancel := bpContext()
+	defer cancel()
+	changed, err = h.bp.SetController(ctx, roomID, want)
+	h.bpFailed("controller", err)
+	return want, changed
 }
 
 // Controller is who may steer the room right now, for announcing it.
 func (h *Hub) Controller(roomID string) string {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if live, ok := h.rooms[roomID]; ok {
-		return live.room.Controller()
+	live, ok := h.rooms[roomID]
+	h.mu.RUnlock()
+	if !ok {
+		return ""
 	}
-	return ""
+	return live.room.Controller()
 }
 
-// Sweep forgets rooms that have been empty for longer than the grace period.
-// Returns how many it dropped, which is what the test asserts on.
+// Sweep forgets this pod's rooms that have been empty for longer than the
+// grace period. Returns how many it dropped, which is what the test asserts
+// on. The shared state is not touched: it expires on its own once no pod is
+// keeping it alive, and a pod that forgets a room another pod still has
+// people in has forgotten nothing that matters.
 func (h *Hub) Sweep() int {
 	cutoff := h.clock.NowMs() - h.Grace.Milliseconds()
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	dropped := 0
-	presenceCutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
+	var gone []string
 	for id, live := range h.rooms {
-		// Nothing else removes an expired entry, so without this a room that
-		// people keep dropping out of grows a map entry per person for ever.
-		for u, at := range live.away {
-			if at <= presenceCutoff {
-				delete(live.away, u)
-			}
-		}
 		if len(live.members) == 0 && live.empty && live.emptyAt <= cutoff {
 			delete(h.rooms, id)
-			dropped++
+			gone = append(gone, id)
 		}
 	}
-	if dropped > 0 {
+	if len(gone) > 0 {
 		h.metrics.Rooms.Set(float64(len(h.rooms)))
 	}
-	return dropped
+	h.mu.Unlock()
+
+	for _, id := range gone {
+		ctx, cancel := bpContext()
+		h.bpFailed("unsubscribe", h.bp.Unsubscribe(ctx, id))
+		cancel()
+	}
+	return len(gone)
 }
 
-// Janitor runs Sweep until ctx is cancelled. Twice per grace period, so a
-// room is forgotten between one and one and a half minutes after emptying --
-// close enough for something whose only job is to stop a map growing.
+// keepAlive tells the shared state which rooms still have somebody in them
+// on this pod. A room expires when *no* pod does that, which is the empty
+// room's grace period expressed as a TTL (ADR-0023).
+func (h *Hub) keepAlive() {
+	h.mu.RLock()
+	var occupied []string
+	for id, live := range h.rooms {
+		if len(live.members) > 0 {
+			occupied = append(occupied, id)
+		}
+	}
+	h.mu.RUnlock()
+	for _, id := range occupied {
+		ctx, cancel := bpContext()
+		h.bpFailed("keepalive", h.bp.KeepRoom(ctx, id, h.roomTTL()))
+		cancel()
+	}
+}
+
+// Janitor sweeps and keeps rooms alive until ctx is cancelled. Twice per
+// grace period, so a room is forgotten between one and one and a half
+// minutes after emptying -- close enough for something whose only job is to
+// stop a map growing.
 func (h *Hub) Janitor(ctx context.Context) {
 	every := h.Grace / 2
 	if every <= 0 {
@@ -335,12 +427,28 @@ func (h *Hub) Janitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			h.keepAlive()
 			h.Sweep()
 		}
 	}
 }
 
+// Broadcast says something to everybody in the room, on every pod. If the
+// shared fan-out is down it still reaches the people on this pod: a room
+// that goes silent for everyone because Redis blinked is worse than one that
+// is briefly split by pod.
 func (h *Hub) Broadcast(roomID string, msg []byte) {
+	ctx, cancel := bpContext()
+	defer cancel()
+	if err := h.bp.Publish(ctx, roomID, msg); err != nil {
+		h.bpFailed("publish", err)
+		h.deliver(roomID, msg)
+	}
+}
+
+// deliver puts a message on this pod's connections for the room. It is what
+// the backplane calls, for messages published by any pod including this one.
+func (h *Hub) deliver(roomID string, msg []byte) {
 	h.mu.RLock()
 	live, ok := h.rooms[roomID]
 	if !ok {
@@ -365,37 +473,16 @@ func (h *Hub) Broadcast(roomID string, msg []byte) {
 	}
 }
 
-// Members is presence: who is in the room now. Distinct people, because one
-// person with a phone and a laptop is one listener. People whose connection
-// dropped inside PresenceGrace are still listed -- see Drop.
+// Members is presence: who is in the room now, on any pod. Distinct people,
+// because one person with a phone and a laptop is one listener, and in the
+// order they arrived, so the list is the same on every pod. People whose
+// connection dropped inside PresenceGrace are still listed -- see Drop.
 func (h *Hub) Members(roomID string) []string {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	live, ok := h.rooms[roomID]
+	view, ok := h.presence(roomID)
 	if !ok {
 		return nil
 	}
-	seen := map[string]struct{}{}
-	out := make([]string, 0, len(live.members)+len(live.away))
-	for c := range live.members {
-		if _, dup := seen[c.UserID]; dup {
-			continue
-		}
-		seen[c.UserID] = struct{}{}
-		out = append(out, c.UserID)
-	}
-	cutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
-	for u, at := range live.away {
-		if at <= cutoff {
-			continue
-		}
-		if _, dup := seen[u]; dup {
-			continue
-		}
-		seen[u] = struct{}{}
-		out = append(out, u)
-	}
-	return out
+	return view.ordered()
 }
 
 func (h *Hub) RoomCount() int {
@@ -403,6 +490,9 @@ func (h *Hub) RoomCount() int {
 	defer h.mu.RUnlock()
 	return len(h.rooms)
 }
+
+// Close lets go of the backplane.
+func (h *Hub) Close() error { return h.bp.Close() }
 
 // HeartbeatEvery is how often a client is expected to say something. The
 // socket layer closes a connection that has been silent for twice this --

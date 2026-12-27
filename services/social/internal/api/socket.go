@@ -215,20 +215,22 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "load", "play", "pause", "seek":
-			next, err := room.Apply(userID, rooms.Command{
+			// To everyone, including the sender: the server's version of
+			// events is the only one, and a client that applied its own
+			// command optimistically has to be corrected by the same
+			// message as everybody else. The announcement is made by the
+			// same step that makes the state true, not afterwards -- two
+			// commands won on two pods in the same millisecond would
+			// otherwise be announced in whichever order the scheduler liked.
+			_, err := room.ApplyPublishing(userID, rooms.Command{
 				Type: msg.Type, TrackID: msg.TrackID, PositionMs: msg.PositionMs,
-			}, s.hub.NowMs())
+			}, s.hub.NowMs(), s.stateMessage)
 			if err != nil {
 				metrics.Commands.WithLabelValues(msg.Type, "rejected").Inc()
 				s.tell(conn, outbound{Type: "error", Code: codeFor(err), Detail: err.Error()})
 				continue
 			}
 			metrics.Commands.WithLabelValues(msg.Type, "accepted").Inc()
-			// To everyone, including the sender: the server's version of
-			// events is the only one, and a client that applied its own
-			// command optimistically has to be corrected by the same
-			// message as everybody else.
-			s.broadcastState(roomID, next)
 
 		default:
 			metrics.Commands.WithLabelValues("unknown", "rejected").Inc()
@@ -270,6 +272,10 @@ func codeFor(err error) string {
 		return "forbidden"
 	case errors.Is(err, rooms.ErrNoTrack):
 		return "nothing_loaded"
+	case errors.Is(err, rooms.ErrUnavailable):
+		// Not the user's doing, and worth retrying: say so, rather than
+		// letting it read as a refusal.
+		return "unavailable"
 	default:
 		return "bad_command"
 	}
@@ -290,12 +296,14 @@ func (s *Server) tell(c *rooms.Conn, msg outbound) {
 	}
 }
 
-func (s *Server) broadcastState(roomID string, state rooms.State) {
+// stateMessage is the announcement of a new state. nil on a marshalling
+// failure, which publishes nothing rather than something malformed.
+func (s *Server) stateMessage(state rooms.State) []byte {
 	data, err := json.Marshal(outbound{Type: "state", State: &state, ServerNowMs: s.hub.NowMs()})
 	if err != nil {
-		return
+		return nil
 	}
-	s.hub.Broadcast(roomID, data)
+	return data
 }
 
 // announcePresence says who is here and who holds the controls, in that

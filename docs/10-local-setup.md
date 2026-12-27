@@ -193,6 +193,27 @@ would double the round trip the whole feature is measured on
 ([ADR-0022](adr/0022-the-sync-socket-skips-the-bff.md)). The REST half of the
 same service — opening a room, joining by code — still goes through the BFF.
 
+By default sociald keeps its rooms in its own memory. Set `REDIS_URL` (the
+data layer's Redis is `redis://127.0.0.1:6379/0`) and they are kept in Redis
+instead, so a second sociald can serve the same rooms
+([ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md)).
+To see two pods share one room, give each its own ports and put a balancer in
+front of the public one — the browser suite then cannot tell it from a single
+pod, which is the test:
+
+```bash
+export REDIS_URL=redis://127.0.0.1:6379/0
+PORT=4014 METRICS_ADDR=127.0.0.1:9414 POD_NAME=pod-a go run ./services/social/cmd/sociald &
+PORT=4015 METRICS_ADDR=127.0.0.1:9415 POD_NAME=pod-b go run ./services/social/cmd/sociald &
+node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &   # :4004 -> alternately 4014, 4015
+```
+
+Point the BFF's `SOCIAL_URL` at one pod directly (`:4014`) and leave the browser
+on `:4004`; that way the host and the guest land one on each. `POD_NAME` is
+optional (a random one is chosen), but a name makes the logs and keys readable.
+The Go tests that need Redis skip without `REDIS_URL` — and fail, not skip, when
+`CI` is set.
+
 sociald also serves Prometheus metrics, on `127.0.0.1:9404` by default
 (`METRICS_ADDR`). On a second port precisely *because* `:4004` is public:
 

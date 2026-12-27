@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 24 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 25 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -115,15 +115,19 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 - **Go tests truncate the catalogue at the start of each test, not the end.**
   After a run the dev database holds whatever the last test left, so `/listen`
   can show tracks with no audio behind them. Clear and re-upload.
-- **Room state is in memory and dies with the process.** What survives a
-  restart is the Postgres row: the room exists, members rejoin, it starts
-  paused at zero (ADR-0023).
+- **Room state is in memory unless `REDIS_URL` is set.** Without it the state
+  dies with the process, and what survives a restart is the Postgres row: the
+  room exists, members rejoin, it starts paused at zero (ADR-0023). With it the
+  state is in Redis and outlives a pod (ADR-0025) — and the pods' wall clocks
+  are now part of the sync budget.
+- **Two pods need two ports.** `PORT` and `METRICS_ADDR` for each; the second
+  one to start otherwise dies on a bind error. `e2e/lib/round-robin.mjs` is the
+  balancer the browser suite uses.
 
 ## Where it stands
 
 Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection and
-metrics. Not built: search, playlists and likes, chat,
-multi-replica fan-out (the seam is `Hub.Broadcast`), and the production
-deployment. The current edge of the work is at the end of
+metrics, and rooms that span replicas through Redis. Not built: search,
+playlists and likes, chat, and the production deployment. The current edge of the work is at the end of
 `docs/04-listening-rooms-design.md`.

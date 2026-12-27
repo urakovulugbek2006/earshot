@@ -68,3 +68,8 @@ short enough that an abandoned room is not held for an afternoon.
 - **This is the seam where Redis goes** (option D). `Hub` is the only thing
   that knows where room state lives, and a TTL on a Redis key is this
   decision expressed in infrastructure. Nothing above it changes.
+
+> **Since [ADR-0025](0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md):**
+> with `REDIS_URL` set the room's state is in Redis and outlives the process too;
+> the "starts paused at zero after a restart" above describes the in-memory
+> default. The grace is the same either way — it becomes the room's TTL.

@@ -31,3 +31,4 @@ Format: Context → Options → Decision → Consequences.
 | [0022](0022-the-sync-socket-skips-the-bff.md) | The room socket goes straight to social-svc, carrying a short-lived ticket | Accepted |
 | [0023](0023-the-room-outlives-its-last-listener.md) | An empty room is kept for a minute, so a dropped socket is not a lost room | Accepted |
 | [0024](0024-the-owner-and-the-controls-are-different-people.md) | The owner of a room and whoever holds its controls are different things, so the controls can migrate | Proposed |
+| [0025](0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md) | A room lives in Redis, so that a second pod can serve it | Proposed |

@@ -595,3 +595,11 @@ func TestWhenTheHostLeavesTheLongestPresentTakesTheControls(t *testing.T) {
 		t.Fatalf("the owner returned and is told %q holds the controls", snap.Host)
 	}
 }
+
+// jsonField reads one string field out of a JSON object.
+func jsonField(data []byte, name string) string {
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	v, _ := m[name].(string)
+	return v
+}

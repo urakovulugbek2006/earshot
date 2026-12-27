@@ -145,7 +145,9 @@ everyone.
 
 With more than one `social-svc` pod, members of one room land on different pods.
 
-**Chosen approach: Redis Pub/Sub fanout.**
+**Chosen approach: Redis Pub/Sub fanout.** (Built — what the design left
+open, and what was decided, is [ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md);
+see *Across more than one pod* under Implementation notes.)
 
 ```
 pod A receives command → validates → writes authoritative state to Redis
@@ -573,10 +575,56 @@ The scrape needs `METRICS_ADDR=0.0.0.0:9404`, because a container cannot reach
 the loopback address the port binds to by default. That default stays, since
 the port publishes room and listener counts.
 
+### Across more than one pod
+
+What shipped is [ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md):
+the hub keeps only this pod's sockets, and everything two pods must agree on
+goes through a `Backplane` with an in-memory implementation (the default, one
+pod) and a Redis one (`REDIS_URL`). The design above held up; four things in it
+did not survive contact:
+
+- **Publishing after the compare-and-set is not the same as publishing in it.**
+  The sketch above says "writes state → PUBLISH" as if that were one step. Two
+  pods winning one after the other can publish in the opposite order, and
+  `TestConcurrentSwapsOnTwoPodsAreAnnouncedInVersionOrder` fails on almost every
+  run when the publish is moved out of the Lua script.
+- **`ZADD room:{id}:members` cannot be the presence.** A single sorted set
+  scored by last-seen has no way to forget a pod that died: its members look
+  alive until each one's own score ages out, and a reader on another pod cannot
+  tell "silent" from "gone". Presence is per pod, behind a per-pod alive key.
+  Also dropped: the leader-pod reaper, which was only there to stop N pods
+  broadcasting N leave events; here each pod announces only what it saw.
+- **The clock was the process's.** See ADR-0025 decision 4.
+- **A lock per room per pod.** Without it, forty concurrent commands on one pod
+  exhausted their compare-and-set retries against each other (the test that
+  found it: 40 commands from two pods, `lost the race 8 times`).
+
+Measured, once, on loopback with two sociald processes sharing a local Redis and
+a round-robin TCP balancer in front: `e2e:room` passes all ten phases unchanged,
+with the host and the guest on different pods (both pods' counters moved);
+drift 0–1 ms, 38 ms on the 400 ms link, the guest took the controls 0.0 s after
+the host closed the tab. That is a correctness result, not a latency one:
+loopback hides the Redis round trip that a real deployment will pay.
+
+Not run: a real deployment with Redis on another machine, a Redis failover, or a
+`kill -9` of a sociald under the browser suite (the unit-level equivalent,
+`TestARoomSurvivesTheDeathOfThePodItWasOn`, kills the pod's heartbeat and every
+connection through a real server).
+
 ### Still open
 
-- One hub per process, so rooms do not yet span replicas. The fan-out seam is
-  `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
+- **Nothing announces a pod's death.** Its listeners reconnect and its presence
+  entries expire (15 s), but the other pods only notice at the next arrival or
+  departure, so for up to that long the member list can still show someone who
+  is gone. The fix is a pod-level event on the alive key's expiry, or a sweep.
+- **A message published while a pod's Redis subscription is down is lost, not
+  replayed.** Every state message is the whole state, so the next one corrects
+  it, but a room that goes quiet stays wrong until somebody does something.
+- **The member gauge is per pod.** `earshot_room_connections_active` counts this
+  pod's sockets; the fleet's number is the sum, which the Prometheus rules do
+  not yet take (they were written for one pod).
+- **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
+  measures the skew between them; a startup check against Redis `TIME` would.
 - Presence has no "reconnecting" state of its own: a dropped listener is simply
   still in the list for 30 seconds, so the client cannot yet show them dimmed.
 - Chat and `dj_rotation` are designed above and not built.

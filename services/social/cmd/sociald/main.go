@@ -44,7 +44,23 @@ func main() {
 	// /metrics there would publish the room count and listener count to
 	// anyone who asked.
 	reg := metrics.NewRegistry()
-	hub := rooms.NewHub(rooms.NewClock(), rooms.NewMetrics(reg))
+
+	// One pod keeps its rooms in memory; with REDIS_URL they are shared, and a
+	// second pod can serve the same room. A Redis that is configured and does
+	// not answer at start is a mistake to be told about now. One that goes
+	// away later is survived: the room degrades to this pod and the failures
+	// are counted (earshot_room_backplane_errors_total).
+	var bp rooms.Backplane = rooms.NewLocalBackplane()
+	backplane := "memory (one pod)"
+	if url := os.Getenv("REDIS_URL"); url != "" {
+		shared, err := rooms.NewRedisBackplane(rooms.RedisConfig{URL: url, Pod: os.Getenv("POD_NAME")})
+		if err != nil {
+			die(err)
+		}
+		bp, backplane = shared, "redis, pod "+shared.Pod()
+	}
+	hub := rooms.NewHubWith(rooms.NewClock(), rooms.NewMetrics(reg), bp)
+	defer hub.Close() //nolint:errcheck
 	go hub.Janitor(ctx)
 	metricsAddr := env("METRICS_ADDR", "127.0.0.1:9404")
 	go func() {
@@ -80,7 +96,7 @@ func main() {
 		_ = srv.Shutdown(shutdown)
 	}()
 
-	fmt.Printf("sociald listening on %s, metrics on %s\n", addr, metricsAddr)
+	fmt.Printf("sociald listening on %s, metrics on %s, rooms in %s\n", addr, metricsAddr, backplane)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		die(err)
 	}

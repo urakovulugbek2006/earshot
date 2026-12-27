@@ -126,6 +126,15 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Rooms live here, so that two social services can serve one.
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
@@ -133,8 +142,14 @@ jobs:
       MEDIA_ROOT: /tmp/earshot-media
       IDENTITY_URL: http://127.0.0.1:4001
       CATALOG_URL: http://127.0.0.1:4003
-      SOCIAL_URL: http://127.0.0.1:4004
+      # The BFF talks to one pod directly; only the browser's socket goes
+      # through the balancer (below). That makes it deterministic which pod the
+      # host and the guest land on -- one each -- where sending the BFF's
+      # connections through the balancer as well would shift the rotation by
+      # however many of them it happened to open.
+      SOCIAL_URL: http://127.0.0.1:4014
       ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
+      REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -179,9 +194,18 @@ jobs:
           go run ./services/catalog/cmd/catalogd &
           go run ./services/media-worker/cmd/mediad &
           go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
-          go run ./services/social/cmd/sociald &
+          # Two social services over one Redis, behind a balancer that hands
+          # each new connection to the next. The browser suite cannot tell it
+          # from one pod, which is the point: it is the same suite, and the
+          # host and the guest end up on different pods.
+          PORT=4014 METRICS_ADDR=127.0.0.1:9414 POD_NAME=pod-a go run ./services/social/cmd/sociald &
+          PORT=4015 METRICS_ADDR=127.0.0.1:9415 POD_NAME=pod-b go run ./services/social/cmd/sociald &
+          for url in localhost:4014/health localhost:4015/health; do
+            for i in $(seq 1 60); do curl -sf "$url" >/dev/null && break; sleep 1; done
+          done
+          node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4004/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4014/health localhost:4015/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -246,20 +270,32 @@ jobs:
       # heartbeat to exported counter -- rather than that the file compiles.
       - name: the metrics saw it happen
         run: |
-          m=$(curl -sf 127.0.0.1:9404/metrics)
-          echo "$m" | grep -E '^earshot_' | grep -vE '_bucket|_created'
-          resumed=$(echo "$m" | awk -F' ' '/^earshot_room_joins_total\{kind="current"\}/ {print $2}')
-          [ -n "$resumed" ] && [ "${resumed%.*}" -ge 1 ] || {
-            echo "::error::no reconnect was counted as resumed"; exit 1; }
-          drift=$(echo "$m" | awk -F' ' '/^earshot_room_sync_drift_seconds_count/ {print $2}')
-          [ -n "$drift" ] && [ "${drift%.*}" -ge 1 ] || {
-            echo "::error::no client ever reported its drift"; exit 1; }
+          a=$(curl -sf 127.0.0.1:9414/metrics)
+          b=$(curl -sf 127.0.0.1:9415/metrics)
+          echo "== pod-a"; echo "$a" | grep -E '^earshot_' | grep -vE '_bucket|_created'
+          echo "== pod-b"; echo "$b" | grep -E '^earshot_' | grep -vE '_bucket|_created'
+          # Added across the pods: which of them took which client is the
+          # balancer's business, and the claims below are about the fleet.
+          sum() { printf '%s\n%s\n' "$a" "$b" | awk -v re="$1" '$0 ~ re {s += $2} END {print s + 0}'; }
+          resumed=$(sum '^earshot_room_joins_total\{kind="current"\}')
+          [ "$resumed" -ge 1 ] || { echo "::error::no reconnect was counted as resumed"; exit 1; }
+          drift=$(sum '^earshot_room_sync_drift_seconds_count')
+          [ "$drift" -ge 1 ] || { echo "::error::no client ever reported its drift"; exit 1; }
           # The number LeadMs is meant to be chosen from. Reported separately
           # from drift, so it can break separately: a client that stops timing
           # `canplay` would leave every other metric green.
-          ready=$(echo "$m" | awk -F' ' '/^earshot_room_ready_seconds_count/ {print $2}')
-          [ -n "$ready" ] && [ "${ready%.*}" -ge 1 ] || {
-            echo "::error::no client ever reported how long it took to be ready"; exit 1; }
+          ready=$(sum '^earshot_room_ready_seconds_count')
+          [ "$ready" -ge 1 ] || { echo "::error::no client ever reported how long it took to be ready"; exit 1; }
+          # The claim this job now exists to make: the suite ran across two
+          # pods, not on one with a second one idling beside it.
+          for pod in a b; do
+            m=$([ "$pod" = a ] && echo "$a" || echo "$b")
+            fresh=$(echo "$m" | awk '/^earshot_room_joins_total\{kind="fresh"\}/ {s += $2} END {print s + 0}')
+            [ "$fresh" -ge 1 ] || { echo "::error::pod-$pod never took a client, so this did not test two pods"; exit 1; }
+          done
+          # And Redis misbehaving shows up as a rate, so a green run says it did not.
+          errors=$(sum '^earshot_room_backplane_errors_total')
+          [ "$errors" -eq 0 ] || { echo "::error::$errors calls to the shared state failed"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -268,8 +304,9 @@ jobs:
           path: apps/web/e2e-shots/
           if-no-files-found: ignore
 
-  # Every Go package, with the two things its tests genuinely need: a real
-  # ffmpeg and a real Postgres. Without the database the catalog tests skip
+  # Every Go package, with what its tests genuinely need: a real ffmpeg, a real
+  # Postgres and a real Redis (the second pod is only a second pod if they
+  # share one). Without the database the catalog tests skip
   # themselves, and a suite that silently skips is a suite that passes while
   # testing nothing.
   go:
@@ -288,8 +325,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
+      # Without it the multi-pod tests would skip -- and in CI they fail
+      # instead, which is the point of putting it here.
+      REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
