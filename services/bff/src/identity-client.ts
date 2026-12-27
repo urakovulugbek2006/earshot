@@ -9,9 +9,13 @@
 export type IdentityUser = {
   id: string;
   email: string;
+  displayName: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
+
+/** What one listener may learn about another. */
+export type Person = { id: string; displayName: string | null };
 
 export type IssuedSession = {
   user: IdentityUser;
@@ -27,11 +31,18 @@ export type Answer<T> =
   | { ok: false; status: number; problem: unknown };
 
 export interface IdentityClient {
-  register(input: { email: string; password: string; userAgent: string | null }): Promise<Answer<IssuedSession>>;
+  register(input: {
+    email: string;
+    password: string;
+    displayName?: string;
+    userAgent: string | null;
+  }): Promise<Answer<IssuedSession>>;
   login(input: { email: string; password: string; userAgent: string | null }): Promise<Answer<IssuedSession>>;
   refresh(refreshToken: string): Promise<Answer<IssuedSession>>;
   logout(refreshToken: string): Promise<Answer<null>>;
   user(userId: string): Promise<Answer<IdentityUser>>;
+  rename(userId: string, displayName: string): Promise<Answer<IdentityUser>>;
+  people(ids: string): Promise<Answer<{ items: Person[] }>>;
 }
 
 /** The real one: plain HTTP to an address only reachable inside the cluster. */
@@ -60,5 +71,11 @@ export function httpIdentityClient(baseUrl: string, timeoutMs = 2000): IdentityC
     logout: (refreshToken) =>
       call('/sessions/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) }),
     user: (userId) => call(`/users/${encodeURIComponent(userId)}`),
+    rename: (userId, displayName) =>
+      call(`/users/${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ displayName }),
+      }),
+    people: (ids) => call(`/users?ids=${encodeURIComponent(ids)}`),
   };
 }

@@ -11,11 +11,12 @@ const clock = (ms: number) =>
 
 export function Chat({
   lines,
-  you,
+  called,
   say,
 }: {
   lines: ChatLine[];
-  you: string;
+  /** What to call each author, by id. */
+  called: ReadonlyMap<string, string>;
   say: (body: string, again?: string) => void;
 }) {
   const [draft, setDraft] = useState('');
@@ -55,9 +56,10 @@ export function Chat({
         {lines.length === 0 && <li className="text-muted">Nobody has said anything yet.</li>}
         {lines.map((line) => (
           <li key={line.id} data-testid="chat-line" data-status={line.status} className="mb-2">
-            <span className="mr-2 font-mono text-[11px] text-muted">
-              {line.status !== 'sent' || line.author === you ? 'you' : line.author.slice(0, 8)}
-            </span>
+            {/* bdi: a right-to-left name must not reorder what follows it. */}
+            <bdi data-testid="chat-author" className="mr-2 font-mono text-[11px] text-muted">
+              {line.status === 'sent' ? called.get(line.author) : 'you'}
+            </bdi>
             <span data-testid="chat-body" className="break-words whitespace-pre-wrap">
               {line.body}
             </span>

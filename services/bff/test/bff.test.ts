@@ -42,14 +42,18 @@ const anEmail = () => `bff-${Date.now()}-${++unique}@example.com`;
 
 /** The port, wired to the real service instead of the network. */
 function injectingClient(svc: FastifyInstance): IdentityClient {
-  const call = async <T>(url: string, payload?: object): Promise<Answer<T>> => {
+  const call = async <T>(
+    url: string,
+    payload?: object,
+    method: 'POST' | 'PATCH' = 'POST'
+  ): Promise<Answer<T>> => {
     // Branching at the call site rather than building a union: `inject` is
     // overloaded, and a union of option objects makes it pick the chainable
     // overload, which has no statusCode on it.
     const res =
       payload === undefined
         ? await svc.inject({ method: 'GET', url })
-        : await svc.inject({ method: 'POST', url, payload });
+        : await svc.inject({ method, url, payload });
     if (res.statusCode === 204) return { ok: true, status: 204, body: null as T };
     const body = res.body ? res.json() : null;
     return res.statusCode < 400
@@ -62,6 +66,8 @@ function injectingClient(svc: FastifyInstance): IdentityClient {
     refresh: (t) => call('/sessions/refresh', { refreshToken: t }),
     logout: (t) => call('/sessions/logout', { refreshToken: t }),
     user: (id) => call(`/users/${id}`),
+    rename: (id, displayName) => call(`/users/${id}`, { displayName }, 'PATCH'),
+    people: (ids) => call(`/users?ids=${encodeURIComponent(ids)}`),
   };
 }
 
@@ -340,6 +346,59 @@ describe('the BFF', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/nope' });
     assert.equal(res.statusCode, 404);
     assert.match(res.headers['content-type'] as string, /application\/problem\+json/);
+  });
+});
+
+describe('names', () => {
+  const as = (token: string) => ({ authorization: `Bearer ${token}` });
+  const people = (token: string, ids: string) =>
+    app.inject({ method: 'GET', url: `/api/v1/users?ids=${ids}`, headers: as(token) });
+
+  it('shows one listener another\u2019s name and nothing else about them', async () => {
+    const reader = (await register()).json();
+    const email = anEmail();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: { email, password: PASSWORD, displayName: 'Nazira' },
+    });
+    assert.equal(res.statusCode, 201, res.body);
+    const other = res.json().user;
+
+    const answer = await people(reader.accessToken, `${other.id},${reader.user.id}`);
+    assert.equal(answer.statusCode, 200);
+    const byId = new Map(answer.json().items.map((p: { id: string }) => [p.id, p]));
+    assert.deepEqual(byId.get(other.id), { id: other.id, displayName: 'Nazira' });
+    assert.deepEqual(byId.get(reader.user.id), { id: reader.user.id, displayName: null });
+  });
+
+  it('renames whoever is signed in, and only them', async () => {
+    const [a, b] = [(await register()).json(), (await register()).json()];
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/me',
+      headers: as(a.accessToken),
+      payload: { displayName: 'Nazira' },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().displayName, 'Nazira');
+    const items = (await people(b.accessToken, b.user.id)).json().items;
+    assert.equal(items[0].displayName, null);
+  });
+
+  it('tells a stranger nothing, and says so before judging what they sent', async () => {
+    for (const req of [
+      { method: 'GET', url: '/api/v1/users' },
+      { method: 'PATCH', url: '/api/v1/me', payload: {} },
+    ] as const) {
+      assert.equal((await app.inject(req)).statusCode, 401, req.url);
+    }
+  });
+
+  it('answers 422 for something that is not a list of ids', async () => {
+    const { accessToken } = (await register()).json();
+    const res = await people(accessToken, 'x'.repeat(36));
+    assert.equal(res.statusCode, 422);
   });
 });
 

@@ -48,7 +48,7 @@ const browser = await chromium.launch({
 const proxy = await startLaggyProxy();
 
 /** A fresh account in its own context: separate cookies, separate session. */
-async function listener(label, through) {
+async function listener(label, { name, through } = {}) {
   const context = await browser.newContext({
     viewport: { width: 900, height: 900 },
     ...(through === undefined ? {} : { proxy: { server: through } }),
@@ -59,6 +59,7 @@ async function listener(label, through) {
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Email').fill(`room-${label}-${Date.now()}@example.com`);
   await page.getByLabel('Password').fill(password);
+  if (name !== undefined) await page.getByLabel('Your name').fill(name);
   await page.getByRole('button', { name: 'Create account' }).click();
   await page.getByText('session open').waitFor({ timeout: 20000 });
   return { label, context, page };
@@ -82,10 +83,11 @@ async function allowSound(page) {
   if (await button.isVisible().catch(() => false)) await button.click();
 }
 
-const host = await listener('host');
+const host = await listener('host', { name: 'Nazira' });
 // The guest goes through the proxy from the start, at full speed. Latency
 // is turned on later, under a room that is already in sync.
-const guest = await listener('guest', proxy.url);
+// No name yet: they give one later, the way an account from before names would.
+const guest = await listener('guest', { through: proxy.url });
 
 try {
   console.log('1. the host opens a room');
@@ -98,7 +100,19 @@ try {
   check((code ?? '').length >= 16, `the host has a code (${(code ?? '').length} chars)`);
   await host.page.screenshot({ path: `${SHOTS}/20-room-open.png`, scale: 'css' });
 
-  console.log('2. the guest comes in with the code');
+  console.log('2. the guest gives a name, and comes in with the code');
+  await guest.page.getByLabel('Your name').fill('Жасур');
+  await guest.page.getByRole('button', { name: 'Save' }).click();
+  await guest.page.getByText('What people in a room see.').waitFor({ timeout: 5000 });
+
+  // The guest's access token runs out just as they arrive. The page renews it,
+  // and that must not cost them the connection they have just made.
+  let expired = 0;
+  await guest.page.route('**/api/v1/users?*', (route) =>
+    expired++ === 0 ? route.fulfill({ status: 401, json: {} }) : route.continue()
+  );
+  let sockets = 0;
+  guest.page.on('websocket', () => sockets++);
   const roomId = roomUrl.split('/rooms/')[1].split('?')[0];
   await guest.page.goto(`${BASE}/rooms/${roomId}?code=${encodeURIComponent(code.trim())}`, {
     waitUntil: 'networkidle',
@@ -111,6 +125,17 @@ try {
       .waitFor({ timeout: 20000 });
   }
   check(true, 'both clients estimated the server clock');
+
+  const called = (page, name) =>
+    page
+      .locator('[data-testid="member-name"]')
+      .getByText(name, { exact: true })
+      .waitFor({ timeout: 10000 })
+      .then(() => true)
+      .catch(() => false);
+  check(await called(guest.page, 'Nazira'), 'the guest sees the host by name');
+  check(await called(host.page, 'Жасур'), 'the host sees the guest by name');
+  check(expired > 1 && sockets === 1, `renewing a token kept the one connection (${sockets} opened)`);
 
   console.log('3. the guest cannot touch the controls');
   // host_only, and the server is the one enforcing it: the page hides the
@@ -288,6 +313,10 @@ try {
   await type(host.page, markup);
   await heard(guest.page).nth(0).waitFor({ timeout: 5000 });
   check((await bodies(guest.page))[0] === markup, 'the guest reads what the host typed, as text');
+  check(
+    (await heard(guest.page).nth(0).locator('[data-testid="chat-author"]').textContent()) === 'Nazira',
+    'with the host\u2019s name beside it'
+  );
   // Cut and typed in the same breath, so this one has no connection to go
   // down. Nobody presses anything again.
   proxy.cut();

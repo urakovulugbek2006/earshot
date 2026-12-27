@@ -16,11 +16,13 @@ import pg from 'pg';
 
 import { migrate } from '@earshot/migrate';
 
+import { DisplayName } from '../src/domain/display-name.ts';
 import { Email } from '../src/domain/email.ts';
 import { Password } from '../src/domain/password.ts';
 import {
   EmailAlreadyRegistered,
   InvalidCredentials,
+  InvalidDisplayName,
   InvalidEmail,
   RefreshTokenExpired,
   RefreshTokenInvalid,
@@ -60,6 +62,34 @@ describe('Email', () => {
   it('tryParse returns null instead of throwing', () => {
     assert.equal(Email.tryParse('nope'), null);
     assert.ok(Email.tryParse('a@b.co'));
+  });
+});
+
+describe('DisplayName', () => {
+  const parse = (raw: string) => DisplayName.parse(raw).toString();
+
+  it('takes any script, and tidies the spacing', () => {
+    for (const ok of ['Nazira', 'Нигора', 'بهار', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '👨\u200d👩\u200d👧']) {
+      assert.equal(parse(ok), ok);
+    }
+    assert.equal(parse('  Nazira   K. \n'), 'Nazira K.');
+  });
+
+  it('refuses a name nobody could see', () => {
+    for (const blank of ['', '   ', '\u200d', '\u3164', '\u2800', '\u0301']) {
+      assert.throws(() => parse(blank), InvalidDisplayName, JSON.stringify(blank));
+    }
+  });
+
+  it('refuses a name that would disturb the line it is printed in', () => {
+    for (const bad of ['a\nb', 'a\u2028b', '\u202eevil', 'a\u0000b', 'a\u200bb']) {
+      assert.throws(() => parse(bad), InvalidDisplayName, JSON.stringify(bad));
+    }
+  });
+
+  it('counts characters the way the column does', () => {
+    assert.equal(parse('🎧'.repeat(40)), '🎧'.repeat(40));
+    assert.throws(() => parse('a'.repeat(41)), InvalidDisplayName);
   });
 });
 

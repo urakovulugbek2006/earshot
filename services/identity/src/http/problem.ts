@@ -12,6 +12,7 @@
 import {
   EmailAlreadyRegistered,
   InvalidCredentials,
+  InvalidDisplayName,
   InvalidEmail,
   RefreshTokenExpired,
   RefreshTokenInvalid,
@@ -58,7 +59,11 @@ export function problemFor(err: unknown): Problem | null {
     // account here, which is exactly what sign-in must not reveal.
     return problem(401, 'invalid_credentials', 'Wrong email or password');
   }
-  if (err instanceof InvalidEmail || err instanceof WeakPassword) {
+  if (
+    err instanceof InvalidEmail ||
+    err instanceof WeakPassword ||
+    err instanceof InvalidDisplayName
+  ) {
     return problem(422, 'validation_failed', 'That will not do', err.message);
   }
   if (err instanceof RefreshTokenReused) {

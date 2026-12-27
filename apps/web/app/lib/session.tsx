@@ -34,6 +34,8 @@ import {
 export type User = {
   id: string;
   email: string;
+  /** What other listeners see. Null until one is given. */
+  displayName: string | null;
   emailVerified: boolean;
   createdAt: string;
 };
@@ -56,7 +58,9 @@ export class RequestFailed extends Error {
 type Ctx = {
   state: SessionState;
   signIn(email: string, password: string): Promise<void>;
-  register(email: string, password: string): Promise<void>;
+  register(email: string, password: string, displayName: string): Promise<void>;
+  /** Changes what other listeners see. */
+  rename(displayName: string): Promise<void>;
   signOut(): Promise<void>;
   /** Calls the API with the access token, refreshing once if it has expired. */
   authedFetch(path: string, init?: RequestInit): Promise<Response>;
@@ -110,11 +114,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [refresh, forget]);
 
   const open = useCallback(
-    async (path: string, email: string, password: string) => {
+    async (path: string, body: Record<string, string>) => {
       const res = await fetch(`${API}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(body),
       });
       if (!res.ok) throw new RequestFailed(await readProblem(res), res.status);
       adopt(await res.json());
@@ -122,11 +126,54 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [adopt]
   );
 
+  // Its own callback, so that it keeps its identity when the state changes. A
+  // room's connection is an effect that depends on this function: made afresh
+  // on every refresh, it would hang up on the room each time a token expired.
+  const authedFetch = useCallback(
+    async (path: string, init?: RequestInit) => {
+      const send = () =>
+        fetch(`${API}${path}`, {
+          ...init,
+          headers: {
+            ...(init?.headers ?? {}),
+            ...(token.current === null ? {} : { authorization: `Bearer ${token.current}` }),
+          },
+        });
+
+      const first = await send();
+      if (first.status !== 401) return first;
+
+      // Expired, most likely. One refresh, one retry, then give up.
+      if (!(await refresh())) {
+        forget();
+        return first;
+      }
+      return send();
+    },
+    [refresh, forget]
+  );
+
   const value = useMemo<Ctx>(
     () => ({
       state,
-      signIn: (email, password) => open('/auth/login', email, password),
-      register: (email, password) => open('/auth/register', email, password),
+      signIn: (email, password) => open('/auth/login', { email, password }),
+      register: (email, password, displayName) =>
+        open('/auth/register', {
+          email,
+          password,
+          // Absent, not empty: an empty name is a mistake and no name is not.
+          ...(displayName.trim() === '' ? {} : { displayName }),
+        }),
+
+      async rename(displayName) {
+        const res = await authedFetch('/me', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ displayName }),
+        });
+        if (!res.ok) throw new RequestFailed(await readProblem(res), res.status);
+        setState({ status: 'signed-in', user: (await res.json()) as User });
+      },
 
       async signOut() {
         // Clear locally whatever the server says. A logout that appears to
@@ -138,28 +185,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       },
 
-      async authedFetch(path, init) {
-        const send = () =>
-          fetch(`${API}${path}`, {
-            ...init,
-            headers: {
-              ...(init?.headers ?? {}),
-              ...(token.current === null ? {} : { authorization: `Bearer ${token.current}` }),
-            },
-          });
-
-        const first = await send();
-        if (first.status !== 401) return first;
-
-        // Expired, most likely. One refresh, one retry, then give up.
-        if (!(await refresh())) {
-          forget();
-          return first;
-        }
-        return send();
-      },
+      authedFetch,
     }),
-    [state, open, refresh, forget]
+    [state, open, forget, authedFetch]
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

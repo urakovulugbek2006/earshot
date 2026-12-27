@@ -45,7 +45,8 @@ relay's "what is unsent" query never scans the history.
 `users`, `sessions`, `refresh_tokens` exist in
 `services/identity/migrations/0001_identity.sql`, with a functional unique
 index on `lower(email)`, revocation on the session rather than the token, and
-a partial index on live sessions. Two tables are still missing from scope:
+a partial index on live sessions. `0003_display_name.sql` adds
+`users.display_name`: nullable, 1 to 40 characters, not unique. Two tables are still missing from scope:
 
 **`oauth_identities`**
 

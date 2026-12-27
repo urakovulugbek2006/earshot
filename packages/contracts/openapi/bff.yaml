@@ -62,7 +62,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/Credentials' }
+            schema: { $ref: '#/components/schemas/Registration' }
       responses:
         '201':
           description: |
@@ -155,6 +155,58 @@ paths:
               schema: { $ref: '#/components/schemas/User' }
         '401':
           $ref: '#/components/responses/Problem'
+
+    patch:
+      tags: [auth]
+      summary: Change what other listeners see you called
+      operationId: updateMe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName]
+              properties:
+                displayName: { $ref: '#/components/schemas/DisplayName' }
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /users:
+    get:
+      tags: [rooms]
+      summary: What these people are called
+      operationId: listPeople
+      description: |
+        A room and its chat speak in user ids; this turns them into names.
+        Ids nobody has are left out. Never an email address: `Person` is what
+        one listener may learn about another.
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: One to a hundred user ids, separated by commas.
+          schema: { type: string, minLength: 36, maxLength: 3699 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Person' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   # ── catalog ────────────────────────────────────────────────────────────
   /search:
@@ -772,12 +824,36 @@ components:
           maxLength: 256
           description: Length only, no composition rules — that is the NIST guidance and it is what the domain enforces.
 
+    DisplayName:
+      type: string
+      maxLength: 40
+      description: |
+        Any script; not unique. Whitespace is tidied, and a name with control
+        characters or nothing visible in it is refused.
+
+    Registration:
+      allOf:
+        - $ref: '#/components/schemas/Credentials'
+        - type: object
+          properties:
+            displayName: { $ref: '#/components/schemas/DisplayName' }
+
+    Person:
+      type: object
+      required: [id, displayName]
+      properties:
+        id: { type: string, format: uuid }
+        displayName:
+          type: ['string', 'null']
+          description: Null for somebody who never gave one.
+
     User:
       type: object
-      required: [id, email, emailVerified, createdAt]
+      required: [id, email, displayName, emailVerified, createdAt]
       properties:
         id: { type: string, format: uuid }
         email: { type: string, format: email }
+        displayName: { type: ['string', 'null'] }
         emailVerified: { type: boolean }
         createdAt: { type: string, format: date-time }
 

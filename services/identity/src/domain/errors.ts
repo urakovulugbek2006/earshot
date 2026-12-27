@@ -10,6 +10,7 @@ export class DomainError extends Error {
 
 export class InvalidEmail extends DomainError {}
 export class WeakPassword extends DomainError {}
+export class InvalidDisplayName extends DomainError {}
 export class EmailAlreadyRegistered extends DomainError {}
 
 /** Deliberately says nothing about WHICH half was wrong. Telling an attacker

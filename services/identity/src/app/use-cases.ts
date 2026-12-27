@@ -5,6 +5,7 @@
  * rotated" is a rule and lives in `domain/session.ts`. "Look it up, ask the
  * domain, revoke on reuse, otherwise rotate" is workflow and lives here.
  */
+import { DisplayName } from '../domain/display-name.ts';
 import { Email } from '../domain/email.ts';
 import { Password } from '../domain/password.ts';
 import {
@@ -47,17 +48,24 @@ export type IssuedSession = {
 
 export async function registerUser(
   deps: Deps,
-  input: { email: string; password: string; userAgent?: string | null }
+  input: {
+    email: string;
+    password: string;
+    displayName?: string | undefined;
+    userAgent?: string | null;
+  }
 ): Promise<IssuedSession> {
   const email = Email.parse(input.email);
   const password = Password.parse(input.password);
+  const displayName =
+    input.displayName === undefined ? null : DisplayName.parse(input.displayName);
 
   const passwordHash = await deps.hasher.hash(password.expose());
 
   // No "does this email exist?" check first. That would be a race: two
   // concurrent registrations could both pass it. The unique index is the
   // authority, and the repository turns its violation into this error.
-  const user = await deps.users.insert({ email, passwordHash });
+  const user = await deps.users.insert({ email, passwordHash, displayName });
 
   return openSession(deps, user, input.userAgent ?? null);
 }
@@ -151,6 +159,15 @@ export async function signOut(deps: Deps, input: { refreshToken: string }): Prom
   const stored = await deps.sessions.findTokenByHash(deps.tokens.hashOf(input.refreshToken));
   if (stored === null) return; // already gone; signing out twice is not an error
   await deps.sessions.revokeSession(stored.sessionId, deps.clock.now());
+}
+
+/* ── names ────────────────────────────────────────────────────────────── */
+
+export async function renameUser(
+  deps: Deps,
+  input: { userId: string; displayName: string }
+): Promise<User | null> {
+  return deps.users.rename(input.userId, DisplayName.parse(input.displayName), deps.clock.now());
 }
 
 /* ── shared ───────────────────────────────────────────────────────────── */

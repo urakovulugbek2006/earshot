@@ -181,6 +181,32 @@ describe('identity over HTTP', () => {
     assert.equal(res.statusCode, 422);
   });
 
+  it('renames, and 404s for somebody who does not exist', async () => {
+    const { user } = (await register()).json();
+    assert.equal(user.displayName, null, 'an account without a name must say so, not invent one');
+    const rename = (id: string, displayName: string) =>
+      app.inject({ method: 'PATCH', url: `/users/${id}`, payload: { displayName } });
+    assert.equal((await rename(user.id, '  Nazira   K. ')).json().displayName, 'Nazira K.');
+    assert.equal((await rename(crypto.randomUUID(), 'Nazira')).statusCode, 404);
+
+    const refused = await rename(user.id, '\u202eevil');
+    assert.equal(refused.statusCode, 422);
+    assert.equal(refused.json().code, 'validation_failed');
+  });
+
+  it('names people by id without their email, and skips ids nobody has', async () => {
+    const { user } = (await register()).json();
+    const res = await app.inject({ url: `/users?ids=${user.id},${crypto.randomUUID()}` });
+    assert.deepEqual(res.json(), { items: [{ id: user.id, displayName: null }] });
+  });
+
+  it('refuses more than a hundred ids, or something that is not one', async () => {
+    const ids = Array.from({ length: 101 }, () => crypto.randomUUID()).join(',');
+    for (const bad of [ids, 'nope', '']) {
+      assert.equal((await app.inject({ url: `/users?ids=${bad}` })).statusCode, 422);
+    }
+  });
+
   it('answers problem+json for an unknown route too', async () => {
     const res = await app.inject({ method: 'GET', url: '/nope' });
     assert.equal(res.statusCode, 404);

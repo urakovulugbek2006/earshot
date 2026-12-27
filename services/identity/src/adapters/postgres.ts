@@ -23,10 +23,13 @@ const UNIQUE_VIOLATION = '23505';
 /* ── users ────────────────────────────────────────────────────────────── */
 
 export function makeUserRepository(sql: Sql): UserRepository {
+  const toName = (r: Record<string, unknown>) =>
+    r['display_name'] === null ? null : String(r['display_name']);
   const toUser = (r: Record<string, unknown>): User => ({
     id: String(r['id']),
     email: String(r['email']),
     passwordHash: String(r['password_hash']),
+    displayName: toName(r),
     createdAt: new Date(String(r['created_at'])),
   });
 
@@ -35,7 +38,7 @@ export function makeUserRepository(sql: Sql): UserRepository {
       // lower() on both sides so the functional unique index is actually used
       // rather than the planner falling back to a sequential scan.
       const { rows } = await sql.query(
-        `select id, email, password_hash, created_at
+        `select id, email, password_hash, display_name, created_at
            from identity.users
           where lower(email) = lower($1)
           limit 1`,
@@ -46,7 +49,7 @@ export function makeUserRepository(sql: Sql): UserRepository {
 
     async findById(id: UserId) {
       const { rows } = await sql.query(
-        `select id, email, password_hash, created_at
+        `select id, email, password_hash, display_name, created_at
            from identity.users
           where id = $1`,
         [id]
@@ -54,13 +57,13 @@ export function makeUserRepository(sql: Sql): UserRepository {
       return rows[0] ? toUser(rows[0]) : null;
     },
 
-    async insert({ email, passwordHash }) {
+    async insert({ email, passwordHash, displayName }) {
       try {
         const { rows } = await sql.query(
-          `insert into identity.users (email, password_hash)
-                values ($1, $2)
-             returning id, email, password_hash, created_at`,
-          [email.toString(), passwordHash]
+          `insert into identity.users (email, password_hash, display_name)
+                values ($1, $2, $3)
+             returning id, email, password_hash, display_name, created_at`,
+          [email.toString(), passwordHash, displayName?.toString() ?? null]
         );
         return toUser(rows[0]!);
       } catch (err) {
@@ -71,6 +74,25 @@ export function makeUserRepository(sql: Sql): UserRepository {
         }
         throw err;
       }
+    },
+
+    async rename(id, displayName, at) {
+      const { rows } = await sql.query(
+        `update identity.users
+            set display_name = $2, updated_at = $3
+          where id = $1
+      returning id, email, password_hash, display_name, created_at`,
+        [id, displayName.toString(), at]
+      );
+      return rows[0] ? toUser(rows[0]) : null;
+    },
+
+    async people(ids) {
+      const { rows } = await sql.query(
+        `select id, display_name from identity.users where id = any($1::uuid[])`,
+        [ids]
+      );
+      return rows.map((r) => ({ id: String(r['id']), displayName: toName(r) }));
     },
   };
 }

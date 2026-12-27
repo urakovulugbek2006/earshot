@@ -659,6 +659,30 @@ version 3; the one that did not was shown as reconnecting at 15.2 s and gone at
 Not run: a real deployment with Redis on another machine, a Redis failover, or a
 pod killed under the browser suite.
 
+### Names
+
+The socket carries user ids and nothing else about a person. Names belong to
+identity, so the page asks the BFF for them (`GET /users?ids=`), a hundred at a
+time, and asks again about anybody who walks back in.
+
+- **Not in the join ticket or the members message.** That would be a second
+  copy with nobody to keep it fresh, and it would still not name the author of
+  a chat line who left before this page arrived.
+- **An email is never a fallback.** Somebody without a name is the first eight
+  characters of their id, and the answer about other people has no email in it.
+- **Names are not unique, so labels are.** Two people whose names look the same,
+  or somebody called "you", get a piece of their id beside the name. Otherwise
+  chat would let anybody speak as somebody else.
+- A name may be in any script. Control characters and text-direction overrides
+  are refused, because they change how the rest of the line reads.
+
+Looking names up exposed an older fault. Renewing an expired access token gave
+the page a new `authedFetch`, and the room's connection is an effect that
+depends on it, so the room hung up and dialled again. It needed a request made
+after the token's fifteen minutes, such as the ticket for the next track.
+`e2e:room` now expires a token on arrival and counts the sockets opened: two
+before the fix, one after.
+
 ### Still open
 
 - **A message published while a pod's Redis subscription is down is lost, not
@@ -674,9 +698,8 @@ pod killed under the browser suite.
 - `dj_rotation` is designed above and not built; neither is the limit of 10
   playback commands in 10 s. The chat limit exists, the playback one does not,
   so somebody who may steer can still flood the room with commands.
-- **People are shown as the first eight characters of an id**, in the member
-  list and now beside everything they say. There is no display name anywhere in
-  the system yet; identity has only an email, which is not one.
+- **A name changed in another tab is not seen until its owner comes back into
+  the room.** Nothing announces a rename; see *Names* above.
 - Chat has no moderation: the host cannot remove a message or a person.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and

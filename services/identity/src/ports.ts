@@ -5,6 +5,7 @@
  * dependency arrow points INWARD: the Postgres adapter depends on these types,
  * not the other way round (docs/07-layers-and-ddd.md).
  */
+import type { DisplayName } from './domain/display-name.ts';
 import type { Email } from './domain/email.ts';
 import type { SessionId, StoredRefreshToken, TokenId } from './domain/session.ts';
 
@@ -14,8 +15,13 @@ export type User = {
   id: UserId;
   email: string;
   passwordHash: string;
+  /** Null for somebody who never gave one. */
+  displayName: string | null;
   createdAt: Date;
 };
+
+/** As much of a user as another user may see. Not the email. */
+export type Person = Pick<User, 'id' | 'displayName'>;
 
 /** Injected rather than read from `Date.now()`, so expiry and rotation can be
  *  tested at an exact instant instead of with sleeps. */
@@ -56,7 +62,15 @@ export interface UserRepository {
   findById(id: UserId): Promise<User | null>;
   /** @throws EmailAlreadyRegistered on a unique-index violation. Letting the
    *  database decide avoids the check-then-insert race entirely. */
-  insert(input: { email: Email; passwordHash: string }): Promise<User>;
+  insert(input: {
+    email: Email;
+    passwordHash: string;
+    displayName: DisplayName | null;
+  }): Promise<User>;
+  /** Null when there is no such user. */
+  rename(id: UserId, displayName: DisplayName, at: Date): Promise<User | null>;
+  /** Ids nobody has are left out rather than reported. */
+  people(ids: UserId[]): Promise<Person[]>;
 }
 
 export interface SessionRepository {

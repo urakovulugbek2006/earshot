@@ -17,7 +17,6 @@ import { RequestFailed, useSession } from './lib/session';
 const SAYS: Record<string, string> = {
   invalid_credentials: 'Wrong email or password.',
   email_taken: 'That email already has an account. Try signing in.',
-  validation_failed: 'Check the email and password.',
   rate_limited: 'Too many attempts. Wait a moment.',
   session_expired: 'That session has ended. Sign in again.',
   refresh_reused: 'This session was ended for safety. Sign in again.',
@@ -28,6 +27,7 @@ export default function Home() {
 
   const [mode, setMode] = useState<'sign-in' | 'register'>('sign-in');
   const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,12 +37,15 @@ export default function Home() {
     setBusy(true);
     setError(null);
     try {
-      await (mode === 'sign-in' ? signIn(email, password) : register(email, password));
+      await (mode === 'sign-in' ? signIn(email, password) : register(email, password, name));
       setPassword('');
     } catch (err) {
       setError(
         err instanceof RequestFailed
-          ? (SAYS[err.problem.code ?? ''] ?? err.problem.title ?? 'That did not work.')
+          ? (SAYS[err.problem.code ?? ''] ??
+              // The domain says which field and why; the title only that one was wrong.
+              err.problem.detail ??
+              'Check what you typed.')
           : 'Could not reach the server.'
       );
     } finally {
@@ -73,6 +76,7 @@ export default function Home() {
               <p className="mt-1 text-[11.5px] text-muted">
                 Joined {new Date(state.user.createdAt).toLocaleDateString()}
               </p>
+              <NameForm key={state.user.id} name={state.user.displayName} />
               <div className="mt-5 flex gap-2">
                 <Button variant="ghost" onClick={() => void signOut()}>
                   Sign out
@@ -102,6 +106,17 @@ export default function Home() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                 />
+                {mode === 'register' && (
+                  <Field
+                    id="display-name"
+                    label="Your name"
+                    autoComplete="nickname"
+                    maxLength={40}
+                    hint="What people in a room see. You can leave it for later."
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                )}
                 <Field
                   id="password"
                   label="Password"
@@ -155,5 +170,58 @@ export default function Home() {
         </p>
       </div>
     </main>
+  );
+}
+
+function NameForm({ name }: { name: string | null }) {
+  const { rename } = useSession();
+  const [draft, setDraft] = useState(name ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await rename(draft);
+    } catch (err) {
+      setError(
+        err instanceof RequestFailed
+          ? (err.problem.detail ?? 'That name will not do.')
+          : 'Could not reach the server.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="mt-4">
+      <div className="flex items-end gap-2">
+        <Field
+          id="display-name"
+          label="Your name"
+          className="min-w-0 flex-1"
+          autoComplete="nickname"
+          maxLength={40}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <Button type="submit" disabled={busy || draft.trim() === '' || draft === name}>
+          Save
+        </Button>
+      </div>
+      <p className="mt-1 text-[11px] text-muted">
+        {name === null
+          ? 'Until you give one, people in a room see a piece of your id.'
+          : 'What people in a room see.'}
+      </p>
+      {error !== null && (
+        <p role="alert" className="mt-1 text-[11.5px] text-error">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }

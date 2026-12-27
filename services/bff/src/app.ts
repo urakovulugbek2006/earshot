@@ -52,6 +52,14 @@ const credentials = {
   },
 } as const;
 
+// Bounded here, judged by identity: the rule for a name is its rule.
+const displayName = { type: 'string', maxLength: 200 } as const;
+
+const registration = {
+  ...credentials,
+  properties: { ...credentials.properties, displayName },
+} as const;
+
 const problem = (status: number, code: string, title: string) => ({
   type: `https://earshot.app/problems/${code.replace(/_/g, '-')}`,
   title,
@@ -81,6 +89,32 @@ export function makeApp(deps: BffDeps): FastifyInstance {
 
   app.get('/api/v1/health', async () => ({ ok: true }));
 
+  /**
+   * `preValidation`, not the handler: the session is checked *before* the
+   * body schema, so an anonymous caller gets 401 and learns nothing about
+   * our schemas. Fastify validates before the handler runs, so doing this
+   * inside the handler would answer 422 to a stranger with a bad body.
+   */
+  const requireSession = async (req: FastifyRequest, reply: FastifyReply) => {
+    const claim = await identify(req, deps);
+    if (claim === null) {
+      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
+    }
+    req.earshotUser = claim.userId;
+  };
+
+  const forward = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    then: (userId: string) => Promise<Answer<unknown>>
+  ) => {
+    // preValidation has already run and refused anyone without a session.
+    const answer = await then(req.earshotUser as string);
+    if (!answer.ok) return passThrough(reply, answer);
+    if (answer.status === 204) return reply.code(204).send();
+    return reply.code(answer.status === 201 ? 201 : 200).send(answer.body);
+  };
+
   /* ── auth ──────────────────────────────────────────────────────────── */
 
   const open = async (
@@ -103,9 +137,9 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return reply.code(status).send({ user, accessToken, expiresAt: accessExpiresAt });
   };
 
-  app.post('/api/v1/auth/register', { schema: { body: credentials } }, async (req, reply) => {
-    const { email, password } = req.body as { email: string; password: string };
-    return open(reply, await deps.identity.register({ email, password, userAgent: ua(req) }), 201);
+  app.post('/api/v1/auth/register', { schema: { body: registration } }, async (req, reply) => {
+    const body = req.body as { email: string; password: string; displayName?: string };
+    return open(reply, await deps.identity.register({ ...body, userAgent: ua(req) }), 201);
   });
 
   app.post('/api/v1/auth/login', { schema: { body: credentials } }, async (req, reply) => {
@@ -147,6 +181,47 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     if (!answer.ok) return passThrough(reply, answer);
     return answer.body;
   });
+
+  app.patch(
+    '/api/v1/me',
+    {
+      preValidation: requireSession,
+      schema: {
+        body: {
+          type: 'object',
+          required: ['displayName'],
+          additionalProperties: false,
+          properties: { displayName },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { displayName: name } = req.body as { displayName: string };
+      return forward(req, reply, (userId) => deps.identity.rename(userId, name));
+    }
+  );
+
+  // Any signed-in listener may ask about any id. The ids are random, so the
+  // only ones anybody holds are of people they have shared a room with, and
+  // the answer is a name those people chose to be seen under.
+  app.get(
+    '/api/v1/users',
+    {
+      preValidation: requireSession,
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['ids'],
+          additionalProperties: false,
+          properties: { ids: { type: 'string', minLength: 36, maxLength: 3699 } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { ids } = req.query as { ids: string };
+      return forward(req, reply, () => deps.identity.people(ids));
+    }
+  );
 
   /* ── catalogue ─────────────────────────────────────────────────────── */
 
@@ -212,32 +287,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
    * open, close or enter a room — including whether to hand back a socket
    * ticket, which is the one credential the browser gets for the
    * connection the BFF is not on (ADR-0022).
-   *
-   * `preValidation`, not the handler: the session is checked *before* the
-   * body schema, so an anonymous caller gets 401 and learns nothing about
-   * our schemas. Fastify validates before the handler runs, so doing this
-   * inside the handler would answer 422 to a stranger with a bad body.
    */
-  const requireSession = async (req: FastifyRequest, reply: FastifyReply) => {
-    const claim = await identify(req, deps);
-    if (claim === null) {
-      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
-    }
-    req.earshotUser = claim.userId;
-  };
-
-  const forward = async (
-    req: FastifyRequest,
-    reply: FastifyReply,
-    then: (userId: string) => Promise<Answer<unknown>>
-  ) => {
-    // preValidation has already run and refused anyone without a session.
-    const answer = await then(req.earshotUser as string);
-    if (!answer.ok) return passThrough(reply, answer);
-    if (answer.status === 204) return reply.code(204).send();
-    return reply.code(answer.status === 201 ? 201 : 200).send(answer.body);
-  };
-
   app.post(
     '/api/v1/rooms',
     {

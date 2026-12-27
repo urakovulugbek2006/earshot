@@ -10,11 +10,12 @@
  */
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button, Label, Panel, StatusChip } from '@earshot/ui';
 
 import type { ChatLine } from '../../lib/chat';
+import { labels, Names, type Person } from '../../lib/names';
 import {
   RoomSync,
   targetPositionMs,
@@ -51,6 +52,7 @@ export default function RoomPage() {
   const [members, setMembers] = useState<string[]>([]);
   const [away, setAway] = useState<string[]>([]);
   const [chat, setChat] = useState<ChatLine[]>([]);
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   // Who holds the controls now. Not `room.hostId`: that is the owner, and the
   // controls move when the owner is gone.
   const [host, setHost] = useState<string | null>(null);
@@ -116,6 +118,11 @@ export default function RoomPage() {
     // like any other. One code path for the first connection and the
     // hundredth is one code path to get wrong.
     const element = audio.current;
+    const directory = new Names(async (ids) => {
+      const res = await authedFetch(`/users?ids=${ids.join(',')}`);
+      if (!res.ok) throw new Error(`names: ${res.status}`);
+      return ((await res.json()) as { items: Person[] }).items;
+    }, setNames);
     if (element !== null) {
       const engine = new RoomSync({
         ticket,
@@ -128,8 +135,12 @@ export default function RoomPage() {
             case 'members':
               setHost(event.host ?? null);
               setAway(event.away);
+              directory.members(event.members);
               return setMembers(event.members);
             case 'chat':
+              directory.mentioned(
+                event.lines.flatMap((l) => (l.status === 'sent' ? [l.author] : []))
+              );
               return setChat(event.lines);
             case 'clock':
               // The engine's offset is from this page's own stopwatch, which
@@ -158,6 +169,7 @@ export default function RoomPage() {
 
     return () => {
       cancelled = true;
+      directory.close();
       sync.current?.close();
       sync.current = null;
     };
@@ -176,6 +188,19 @@ export default function RoomPage() {
     const id = setInterval(check, 1000);
     return () => clearInterval(id);
   }, [roomState]);
+
+  const you = session.status === 'signed-in' ? session.user.id : '';
+  // The member list and the chat together, so that a name shared between
+  // somebody here and somebody who only wrote is told apart in both.
+  const called = useMemo(
+    () =>
+      labels(
+        [...members, ...chat.flatMap((l) => (l.status === 'sent' ? [l.author] : []))],
+        names,
+        you
+      ),
+    [members, chat, names, you]
+  );
 
   const mayControl =
     room !== null &&
@@ -313,7 +338,7 @@ export default function RoomPage() {
                   data-away={away.includes(m)}
                   className="truncate text-muted"
                 >
-                  {m === (session.status === 'signed-in' ? session.user.id : '') ? 'you' : m.slice(0, 8)}
+                  <bdi data-testid="member-name">{called.get(m)}</bdi>
                   {m === host && <span className="ml-2 text-accent">host</span>}
                   {away.includes(m) && <span className="ml-2 text-warn">reconnecting</span>}
                 </li>
@@ -325,7 +350,7 @@ export default function RoomPage() {
         <div className="mt-6">
           <Chat
             lines={chat}
-            you={session.status === 'signed-in' ? session.user.id : ''}
+            called={called}
             say={(body, again) => sync.current?.say(body, again)}
           />
         </div>
