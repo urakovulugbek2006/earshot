@@ -56,6 +56,9 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /rooms/{id}", s.getRoom)
 	mux.HandleFunc("DELETE /rooms/{id}", s.closeRoom)
 	mux.HandleFunc("POST /rooms/{id}/invite-code", s.rotateInviteCode)
+	mux.HandleFunc("GET /rooms/{id}/removed", s.removedPeople)
+	mux.HandleFunc("PUT /rooms/{id}/removed/{user}", s.removePerson)
+	mux.HandleFunc("DELETE /rooms/{id}/removed/{user}", s.readmitPerson)
 	mux.HandleFunc("POST /rooms/join", s.join)
 
 	// The only public door that is not the BFF's.
@@ -269,6 +272,17 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "internal", "Could not join")
+		return
+	}
+	removed, err := s.store.Removed(r.Context(), room.ID, user)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not join")
+		return
+	}
+	if removed {
+		// Unlike a wrong code this is said plainly: they hold a real one, so
+		// there is nothing to give away, and "no such room" would read as a bug.
+		fail(w, http.StatusForbidden, "forbidden", removedFromRoom)
 		return
 	}
 	if len(s.Ticket) == 0 {

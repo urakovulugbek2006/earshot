@@ -30,13 +30,15 @@ type chatLine struct {
 	Author string `json:"author"`
 	Body   string `json:"body"`
 	AtMs   int64  `json:"atMs"`
+	// The words are gone and this is what is left of the line.
+	Removed bool `json:"removed,omitempty"`
 }
 
 func chatFrame(messages ...store.Message) outbound {
 	out := outbound{Type: "chat"}
 	for _, m := range messages {
 		out.Messages = append(out.Messages, chatLine{
-			ID: m.ID, Author: m.Author, Body: m.Body, AtMs: m.At.UnixMilli(),
+			ID: m.ID, Author: m.Author, Body: m.Body, AtMs: m.At.UnixMilli(), Removed: m.Removed,
 		})
 	}
 	return out
@@ -62,7 +64,41 @@ func (s *Server) chat(roomID, userID string, conn *rooms.Conn, in <-chan inbound
 		s.tell(conn, chatFrame(recent...))
 	}
 	for msg := range in {
+		if msg.Type == "unsay" {
+			s.unsay(roomID, userID, conn, msg)
+			continue
+		}
 		s.say(roomID, userID, conn, msg)
+	}
+}
+
+// unsay takes a line back, for everybody. It goes through the same queue as
+// saying one, so a line and its removal cannot overtake each other.
+func (s *Server) unsay(roomID, userID string, conn *rooms.Conn, msg inbound) {
+	id, err := uuid.Parse(msg.ID)
+	if err != nil {
+		s.refuseChat(conn, msg.ID, "bad_command", "which message?")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	gone, err := s.store.RemoveMessage(ctx, roomID, id.String(), userID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		s.refuseChat(conn, msg.ID, "forbidden", "That message is not yours to remove.")
+	case err != nil:
+		s.refuseChat(conn, msg.ID, "unavailable", "That could not be removed.")
+	default:
+		s.hub.Metrics().Chat.WithLabelValues("removed").Inc()
+		s.sayToRoom(roomID, gone)
+	}
+}
+
+func (s *Server) sayToRoom(roomID string, m store.Message) {
+	frame := chatFrame(m)
+	frame.ServerNowMs = s.hub.NowMs()
+	if data, err := json.Marshal(frame); err == nil {
+		s.hub.Broadcast(roomID, data)
 	}
 }
 
@@ -99,6 +135,8 @@ func (s *Server) say(roomID, userID string, conn *rooms.Conn, msg inbound) {
 		refuse("refused", "bad_command", "that message id is taken")
 	case errors.Is(err, store.ErrNotFound):
 		refuse("refused", "room_closed", "That room is no longer open.")
+	case errors.Is(err, store.ErrRemoved):
+		refuse("refused", "forbidden", removedFromRoom)
 	case err != nil:
 		refuse("failed", "unavailable", "That could not be saved.")
 	case !fresh:
@@ -110,11 +148,7 @@ func (s *Server) say(roomID, userID string, conn *rooms.Conn, msg inbound) {
 		count.WithLabelValues("sent").Inc()
 		// Stored first, then said. The other way round, a message everybody
 		// read could be missing for the next person to arrive.
-		frame := chatFrame(stored)
-		frame.ServerNowMs = s.hub.NowMs()
-		if data, err := json.Marshal(frame); err == nil {
-			s.hub.Broadcast(roomID, data)
-		}
+		s.sayToRoom(roomID, stored)
 	}
 }
 

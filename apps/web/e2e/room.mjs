@@ -305,8 +305,8 @@ try {
   const heard = (page) => page.locator('[data-testid="chat-line"][data-status="sent"]');
   const bodies = (page) => heard(page).locator('[data-testid="chat-body"]').allTextContents();
   const type = async (page, text) => {
-    await page.getByLabel('Message').fill(text);
-    await page.getByLabel('Message').press('Enter');
+    await page.getByLabel('Message', { exact: true }).fill(text);
+    await page.getByLabel('Message', { exact: true }).press('Enter');
   };
   // Markup on purpose: it has to arrive as the characters somebody typed.
   const markup = '<img src=x onerror="document.title=1"> hi';
@@ -336,7 +336,42 @@ try {
   );
   await guest.page.screenshot({ path: `${SHOTS}/26-room-chat.png`, scale: 'css', fullPage: true });
 
-  console.log('11. the host leaves, and the room is not left with nobody at the controls');
+  console.log('11. the host takes back a message, and then a person');
+  await host.page.getByRole('button', { name: 'Remove message: said into the void' }).click();
+  await guest.page.locator('[data-testid="chat-removed"]').waitFor({ timeout: 5000 });
+  check(
+    !(await guest.page.locator('body').innerText()).includes('said into the void'),
+    'a removed message is gone from its author\u2019s page too'
+  );
+  check(
+    (await guest.page.getByRole('button', { name: /from the room$/ }).count()) === 0,
+    'the guest is not offered anybody to remove'
+  );
+  // Playing, because the music has to stop with everything else.
+  await host.page.getByRole('button', { name: 'Play' }).click();
+  await guest.page.waitForTimeout(3500);
+  const beforeRemoval = await read(guest.page);
+  await host.page.getByRole('button', { name: 'Remove Жасур from the room' }).click();
+  const told = guest.page.locator('[data-testid="room-error"]');
+  await told.getByText('The host removed you').waitFor({ timeout: 10000 });
+  check(!beforeRemoval.paused && (await read(guest.page)).paused, 'the guest is told, and the music stops');
+  await host.page
+    .locator('[data-testid="member"]')
+    .nth(1)
+    .waitFor({ state: 'detached', timeout: 5000 });
+  check(true, 'the host is alone, without waiting for them to come back');
+  await guest.page.reload({ waitUntil: 'networkidle' });
+  await told.getByText('The host removed you').waitFor({ timeout: 10000 });
+  check(true, 'reloading with the same code does not get them in');
+  await host.page.screenshot({ path: `${SHOTS}/27-room-removed.png`, scale: 'css', fullPage: true });
+  await host.page.getByRole('button', { name: 'Let Жасур back in' }).click();
+  await host.page.locator('[data-testid="removed"]').waitFor({ state: 'detached', timeout: 5000 });
+  await guest.page.reload({ waitUntil: 'networkidle' });
+  await host.page.locator('[data-testid="member"]').nth(1).waitFor({ timeout: 10000 });
+  check(true, 'let back in, they are');
+  await host.page.getByRole('button', { name: 'Pause' }).click();
+
+  console.log('12. the host leaves, and the room is not left with nobody at the controls');
   // Until now the guest has had no controls at all: this is the panel that
   // only somebody who may steer is shown.
   const guestLoad = guest.page.getByRole('button', { name: /^Load / }).first();

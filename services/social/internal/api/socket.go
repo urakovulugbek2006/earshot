@@ -67,7 +67,8 @@ type inbound struct {
 	// How long this client took to get a new track playable. Its own pointer
 	// for the same reason as DriftMs: absent is not zero.
 	ReadyMs *float64 `json:"readyMs,omitempty"`
-	// A chat message: the client's own id for it, and what it says.
+	// A chat message: the client's own id for it, and what it says. With
+	// "unsay", the id of the one to take back.
 	ID   string `json:"id,omitempty"`
 	Body string `json:"body,omitempty"`
 }
@@ -124,7 +125,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	// connection was still in it -- so the room was never told anybody
 	// had gone.
 	defer func() {
-		if said {
+		if said || conn.Expelled() {
 			s.hub.Leave(roomID, conn)
 			s.announcePresence(roomID)
 			return
@@ -138,12 +139,24 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 		time.AfterFunc(s.hub.PresenceGrace+50*time.Millisecond, func() { s.announcePresence(roomID) })
 	}()
 
+	// Asked after joining and not before. A ticket outlives its minting by a
+	// minute, so somebody just removed may still hold one; and asked earlier,
+	// a removal between the question and the join would be seen by neither.
+	if removed, err := s.store.Removed(r.Context(), roomID, userID); err != nil || removed {
+		said = removed
+		return
+	}
+
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
 	// The writer is a goroutine of its own so that a slow client blocks
 	// nothing: the hub drops into a buffer, this drains it.
+	//
+	// When it stops, so does the connection. Left open, a client the hub has
+	// given up on would go on sending heartbeats and never hear another word.
 	go func() {
+		defer cancel()
 		for {
 			select {
 			case <-ctx.Done():
@@ -156,7 +169,6 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 				err := ws.Write(wctx, websocket.MessageText, msg)
 				done()
 				if err != nil {
-					cancel()
 					return
 				}
 			}
@@ -234,7 +246,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 				metrics.ObserveReady(*msg.ReadyMs)
 			}
 
-		case "chat":
+		case "chat", "unsay":
 			select {
 			case chatter <- msg:
 			default:

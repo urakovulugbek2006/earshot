@@ -53,6 +53,7 @@ export default function RoomPage() {
   const [away, setAway] = useState<string[]>([]);
   const [chat, setChat] = useState<ChatLine[]>([]);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [removed, setRemoved] = useState<string[]>([]);
   // Who holds the controls now. Not `room.hostId`: that is the owner, and the
   // controls move when the owner is gone.
   const [host, setHost] = useState<string | null>(null);
@@ -64,6 +65,7 @@ export default function RoomPage() {
 
   const audio = useRef<HTMLAudioElement | null>(null);
   const sync = useRef<RoomSync | null>(null);
+  const directory = useRef<Names | null>(null);
 
   const roomId = params.id;
   const signedIn = session.status === 'signed-in';
@@ -98,15 +100,20 @@ export default function RoomPage() {
     // Joining is also how a ticket is minted, so this is the function the
     // sync engine calls for every connection attempt and not just the first:
     // a ticket is good for 60 seconds, and a reconnect after a tunnel needs
-    // a fresh one. A flat refusal — the room closed, the invite was rotated
-    // — comes back as null, which tells the engine to stop trying.
+    // a fresh one. A flat refusal — the room closed, the invite was rotated,
+    // the host put this person out — tells the engine to stop trying.
     const ticket = async () => {
       const res = await authedFetch('/rooms/join', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(code === null ? { roomId } : { inviteCode: code }),
       });
-      if (res.status === 401 || res.status === 403 || res.status === 404) return null;
+      if (res.status === 403) {
+        return { refused: ((await res.json()) as { title: string }).title };
+      }
+      if (res.status === 401 || res.status === 404) {
+        return { refused: 'That room is no longer open.' };
+      }
       if (!res.ok) throw new Error(`join: ${res.status}`);
       const body = (await res.json()) as { room: Room; socketUrl: string; socketToken: string };
       if (!cancelled) setRoom(body.room);
@@ -118,11 +125,12 @@ export default function RoomPage() {
     // like any other. One code path for the first connection and the
     // hundredth is one code path to get wrong.
     const element = audio.current;
-    const directory = new Names(async (ids) => {
+    const names = new Names(async (ids) => {
       const res = await authedFetch(`/users?ids=${ids.join(',')}`);
       if (!res.ok) throw new Error(`names: ${res.status}`);
       return ((await res.json()) as { items: Person[] }).items;
     }, setNames);
+    directory.current = names;
     if (element !== null) {
       const engine = new RoomSync({
         ticket,
@@ -135,10 +143,10 @@ export default function RoomPage() {
             case 'members':
               setHost(event.host ?? null);
               setAway(event.away);
-              directory.members(event.members);
+              names.members(event.members);
               return setMembers(event.members);
             case 'chat':
-              directory.mentioned(
+              names.mentioned(
                 event.lines.flatMap((l) => (l.status === 'sent' ? [l.author] : []))
               );
               return setChat(event.lines);
@@ -169,7 +177,7 @@ export default function RoomPage() {
 
     return () => {
       cancelled = true;
-      directory.close();
+      names.close();
       sync.current?.close();
       sync.current = null;
     };
@@ -189,17 +197,39 @@ export default function RoomPage() {
     return () => clearInterval(id);
   }, [roomState]);
 
+  // The owner, which is not always who holds the controls: see `host` above.
+  const owner = room !== null && signedIn && room.hostId === session.user.id;
+  const door = `/rooms/${roomId}/removed`;
+
+  const readRemoved = useCallback(async () => {
+    const res = await authedFetch(door);
+    if (!res.ok) return;
+    const { userIds } = (await res.json()) as { userIds: string[] };
+    directory.current?.mentioned(userIds);
+    setRemoved(userIds);
+  }, [authedFetch, door]);
+
+  useEffect(() => {
+    if (owner) void readRemoved();
+  }, [owner, readRemoved]);
+
+  const showTheDoor = async (method: 'PUT' | 'DELETE', person: string) => {
+    const res = await authedFetch(`${door}/${person}`, { method }).catch(() => null);
+    if (res === null || !res.ok) setError('That did not work. Try again.');
+    await readRemoved().catch(() => {});
+  };
+
   const you = session.status === 'signed-in' ? session.user.id : '';
   // The member list and the chat together, so that a name shared between
   // somebody here and somebody who only wrote is told apart in both.
   const called = useMemo(
     () =>
       labels(
-        [...members, ...chat.flatMap((l) => (l.status === 'sent' ? [l.author] : []))],
+        [...members, ...removed, ...chat.flatMap((l) => (l.status === 'sent' ? [l.author] : []))],
         names,
         you
       ),
-    [members, chat, names, you]
+    [members, removed, chat, names, you]
   );
 
   const mayControl =
@@ -336,14 +366,46 @@ export default function RoomPage() {
                   key={m}
                   data-testid="member"
                   data-away={away.includes(m)}
-                  className="truncate text-muted"
+                  className="flex items-baseline text-muted"
                 >
-                  <bdi data-testid="member-name">{called.get(m)}</bdi>
+                  <bdi data-testid="member-name" className="truncate">
+                    {called.get(m)}
+                  </bdi>
                   {m === host && <span className="ml-2 text-accent">host</span>}
                   {away.includes(m) && <span className="ml-2 text-warn">reconnecting</span>}
+                  {owner && m !== you && (
+                    <button
+                      type="button"
+                      className="ml-auto pl-3 underline"
+                      aria-label={`Remove ${called.get(m)} from the room`}
+                      onClick={() => void showTheDoor('PUT', m)}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
+            {removed.length > 0 && (
+              <div className="border-t border-hair p-4">
+                <Label>Removed</Label>
+                <ul className="mt-2 font-mono text-[11px]">
+                  {removed.map((m) => (
+                    <li key={m} data-testid="removed" className="flex items-baseline text-muted">
+                      <bdi className="truncate">{called.get(m)}</bdi>
+                      <button
+                        type="button"
+                        className="ml-auto pl-3 underline"
+                        aria-label={`Let ${called.get(m)} back in`}
+                        onClick={() => void showTheDoor('DELETE', m)}
+                      >
+                        Let back in
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </Panel>
         </div>
 
@@ -352,6 +414,8 @@ export default function RoomPage() {
             lines={chat}
             called={called}
             say={(body, again) => sync.current?.say(body, again)}
+            mayRemove={(author) => connection === 'open' && (owner || author === you)}
+            unsay={(id) => sync.current?.unsay(id)}
           />
         </div>
 

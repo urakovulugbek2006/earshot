@@ -8,7 +8,14 @@
  * the same id, and the server answers a repeat with the original instead of
  * saying it twice.
  */
-export type ChatMessage = { id: string; author: string; body: string; atMs: number };
+export type ChatMessage = {
+  id: string;
+  author: string;
+  body: string;
+  atMs: number;
+  /** Taken back by its author or the host. The words are gone. */
+  removed?: boolean | undefined;
+};
 
 export type ChatLine =
   | (ChatMessage & { status: 'sent' })
@@ -40,13 +47,18 @@ export class ChatLog {
   }
 
   /** One line as it is said, or the last fifty on arrival. After a reconnect
-   *  most of those are already here, and what was missed belongs between them. */
+   *  most of those are already here, and what was missed belongs between them.
+   *  A line already here is touched only to take its words away: history read
+   *  just before a removal can arrive just after it, and must not undo it. */
   heard(messages: ChatMessage[]): void {
     const known = new Set(this.said.map((m) => m.id));
     const fresh = messages.filter((m) => !known.has(m.id));
     const confirmed = new Set(messages.map((m) => m.id));
     this.mine = this.mine.filter((m) => !confirmed.has(m.id));
-    this.said = [...this.said, ...fresh].sort((a, b) => a.atMs - b.atMs).slice(-KEEP);
+    const removed = new Map(messages.filter((m) => m.removed).map((m) => [m.id, m]));
+    this.said = [...this.said.map((m) => removed.get(m.id) ?? m), ...fresh]
+      .sort((a, b) => a.atMs - b.atMs)
+      .slice(-KEEP);
   }
 
   refused(id: string, reason: string): boolean {

@@ -47,6 +47,7 @@ type frame struct {
 type chatLine struct {
 	ID, Author, Body string
 	AtMs             int64
+	Removed          bool
 }
 
 type state struct {

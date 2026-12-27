@@ -163,6 +163,18 @@ const fakeSocial: SocialClient = {
     social.calls.push({ what: 'rotate', userId, arg: roomId });
     return { ok: true, status: 200, body: { ...aRoom, inviteCode: 'b'.repeat(32) } };
   },
+  removedPeople: async ({ userId, roomId }) => {
+    social.calls.push({ what: 'removedPeople', userId, arg: roomId });
+    return { ok: true, status: 200, body: { userIds: [] } };
+  },
+  removePerson: async ({ userId, personId }) => {
+    social.calls.push({ what: 'removePerson', userId, arg: personId });
+    return { ok: true, status: 204, body: null };
+  },
+  readmitPerson: async ({ userId, personId }) => {
+    social.calls.push({ what: 'readmitPerson', userId, arg: personId });
+    return { ok: true, status: 204, body: null };
+  },
   join: async ({ userId, inviteCode, roomId }) => {
     social.calls.push({ what: 'join', userId, arg: inviteCode ?? roomId });
     if (inviteCode === 'c'.repeat(32)) {
@@ -478,6 +490,9 @@ describe('rooms', () => {
       ['GET', `/api/v1/rooms/${aRoom.id}`],
       ['DELETE', `/api/v1/rooms/${aRoom.id}`],
       ['POST', `/api/v1/rooms/${aRoom.id}/invite-code`],
+      ['GET', `/api/v1/rooms/${aRoom.id}/removed`],
+      ['PUT', `/api/v1/rooms/${aRoom.id}/removed/${aRoom.hostId}`],
+      ['DELETE', `/api/v1/rooms/${aRoom.id}/removed/${aRoom.hostId}`],
       ['POST', '/api/v1/rooms/join'],
     ] as const) {
       const res = await app.inject({ method, url, payload: { name: 'x', inviteCode: 'a'.repeat(32) } });
@@ -499,6 +514,18 @@ describe('rooms', () => {
     assert.deepEqual(social.calls, [{ what: 'createRoom', userId, arg: 'Friday night' }]);
     // The host gets the code back, because social decided to send it.
     assert.equal(res.json().inviteCode.length, 32);
+  });
+
+  it('says who is removing and who is removed, the right way round', async () => {
+    const { userId, headers } = await signedIn();
+    social.calls.length = 0;
+    const url = `/api/v1/rooms/${aRoom.id}/removed/${aRoom.hostId}`;
+    assert.equal((await app.inject({ method: 'PUT', url, headers })).statusCode, 204);
+    assert.equal((await app.inject({ method: 'DELETE', url, headers })).statusCode, 204);
+    assert.deepEqual(social.calls, [
+      { what: 'removePerson', userId, arg: aRoom.hostId },
+      { what: 'readmitPerson', userId, arg: aRoom.hostId },
+    ]);
   });
 
   it('refuses a room with no name or an invented permission', async () => {

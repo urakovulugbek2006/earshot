@@ -42,6 +42,25 @@ describe('chat', () => {
     assert.deepEqual(shown(log), ['z:sent', 'b:sent']);
   });
 
+  it('drops the words of a removed message, and does not take them back from older news', () => {
+    const log = new ChatLog();
+    const line = from('a', 'one', 10);
+    const gone = { ...line, body: '', removed: true };
+    log.heard([line, from('a', 'two', 20)]);
+    log.heard([gone]);
+    log.heard([line]);
+    assert.deepEqual(log.lines[0], { ...gone, status: 'sent' });
+    assert.deepEqual(shown(log), ['one:sent', 'two:sent']);
+  });
+
+  it('stops sending a message that was removed before its author knew it had arrived', () => {
+    const log = new ChatLog();
+    log.add('m1', 'hello');
+    log.heard([{ id: 'm1', author: 'me', body: '', atMs: 10, removed: true }]);
+    assert.deepEqual(log.unconfirmed, []);
+    assert.equal(log.lines.length, 1);
+  });
+
   it('keeps a refused message, says why, and does not send it by itself', () => {
     const log = new ChatLog();
     log.add('m1', 'hello');

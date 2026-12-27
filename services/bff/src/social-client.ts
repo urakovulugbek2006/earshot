@@ -35,6 +35,9 @@ export interface SocialClient {
   room(input: { userId: string; roomId: string }): Promise<Answer<Room>>;
   closeRoom(input: { userId: string; roomId: string }): Promise<Answer<null>>;
   rotateInviteCode(input: { userId: string; roomId: string }): Promise<Answer<Room>>;
+  removedPeople(input: { userId: string; roomId: string }): Promise<Answer<{ userIds: string[] }>>;
+  removePerson(input: { userId: string; roomId: string; personId: string }): Promise<Answer<null>>;
+  readmitPerson(input: { userId: string; roomId: string; personId: string }): Promise<Answer<null>>;
   join(input: { userId: string; inviteCode?: string; roomId?: string }): Promise<Answer<RoomTicket>>;
 }
 
@@ -62,6 +65,10 @@ export function httpSocialClient(baseUrl: string, timeoutMs = 2000): SocialClien
       : { ok: false, status: res.status, problem: body };
   };
 
+  const removed = (roomId: string, personId?: string) =>
+    `/rooms/${encodeURIComponent(roomId)}/removed` +
+    (personId === undefined ? '' : `/${encodeURIComponent(personId)}`);
+
   return {
     createRoom: ({ userId, name, queuePermission }) =>
       call<Room>('/rooms', userId, {
@@ -73,6 +80,11 @@ export function httpSocialClient(baseUrl: string, timeoutMs = 2000): SocialClien
       call<null>(`/rooms/${encodeURIComponent(roomId)}`, userId, { method: 'DELETE' }),
     rotateInviteCode: ({ userId, roomId }) =>
       call<Room>(`/rooms/${encodeURIComponent(roomId)}/invite-code`, userId, { method: 'POST' }),
+    removedPeople: ({ userId, roomId }) => call(removed(roomId), userId),
+    removePerson: ({ userId, roomId, personId }) =>
+      call(removed(roomId, personId), userId, { method: 'PUT' }),
+    readmitPerson: ({ userId, roomId, personId }) =>
+      call(removed(roomId, personId), userId, { method: 'DELETE' }),
     join: ({ userId, inviteCode, roomId }) =>
       call<RoomTicket>('/rooms/join', userId, {
         method: 'POST',

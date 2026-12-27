@@ -193,13 +193,15 @@ export function actionFor(driftMs: number, canSeek: boolean): Action {
   return 'reload';
 }
 
+type Admission = { socketUrl: string; socketToken: string } | { refused: string };
+
 export type RoomSyncOptions = {
   /** Fetches a socket address and a fresh ticket. Called for every attempt,
    *  not once: tickets live 60 seconds (pkg/ticket), so a reconnect after a
-   *  two-minute tunnel needs a new one. Returning null means the room is no
-   *  longer open to this user — a closed room, a revoked invite — and the
-   *  client stops trying rather than hammering a door that will not open. */
-  ticket(): Promise<{ socketUrl: string; socketToken: string } | null>;
+   *  two-minute tunnel needs a new one. `refused` means the room is no longer
+   *  open to this user — closed, a revoked invite, put out by the host — and
+   *  the client stops trying rather than hammering a door that will not open. */
+  ticket(): Promise<Admission>;
   audio: HTMLAudioElement;
   /** Turns a track id into a playable URL. The room never carries one:
    *  playlist URLs expire (ADR-0017) and the room may outlive them. */
@@ -269,7 +271,7 @@ export class RoomSync {
     if (this.stopped) return;
     this.o.on({ type: 'status', status });
 
-    let credentials: { socketUrl: string; socketToken: string } | null;
+    let credentials: Admission;
     try {
       credentials = await this.o.ticket();
     } catch {
@@ -278,11 +280,13 @@ export class RoomSync {
       this.retry();
       return;
     }
-    if (credentials === null) {
+    if ('refused' in credentials) {
       // An answer, and the answer is no. Retrying would be a loop.
       this.stopped = true;
+      // The audio outlives a lost connection on purpose. This is not one.
+      this.o.audio.pause();
       this.o.on({ type: 'status', status: 'closed' });
-      this.o.on({ type: 'error', code: 'room_closed', detail: 'That room is no longer open.' });
+      this.o.on({ type: 'error', code: 'refused', detail: credentials.refused });
       return;
     }
     if (this.stopped) return;
@@ -370,6 +374,11 @@ export class RoomSync {
     this.chat.add(id, body);
     this.o.on({ type: 'chat', lines: this.chat.lines });
     this.send({ type: 'chat', id, body });
+  }
+
+  /** Takes a message back, for everybody. */
+  unsay(id: string): void {
+    this.send({ type: 'unsay', id });
   }
 
   get serverNowMs(): number {

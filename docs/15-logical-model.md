@@ -248,10 +248,22 @@ in use, a regeneration is a deliberate act.
 | `id` | uuid | no | |
 | `room_id` | uuid | no | → `rooms` |
 | `author_user_id` | uuid | no | no FK. This is why Q6 needs no membership table — the one thing that must outlive the session already does |
-| `body` | text | no | check length 1–2000 |
+| `body` | text | no | check length 1–2000, and empty once removed |
 | `created_at` | timestamptz | no | |
+| `removed_at` | timestamptz | yes | taken back; the row stays so that a resend cannot revive it |
 
 Index `(room_id, created_at desc)`.
+
+**`room_removals`** — who the owner has put out of a room
+
+| Column | Type | Null | Note |
+|---|---|---|---|
+| `room_id` | uuid | no | → `rooms` |
+| `user_id` | uuid | no | no FK |
+| `removed_at` | timestamptz | no | |
+
+Primary key `(room_id, user_id)`. Still not a membership table: the invite code
+decides who may come in, and this lists the exceptions.
 
 **`playlists`**, **`playlist_items`**, **`track_likes`**, **`artist_follows`**
 — the library, per [ADR-0018](adr/0018-social-owns-the-library.md).
@@ -291,12 +303,13 @@ surprise:
 | `playback.recently_played` | `user_id`, `track_id` | `identity.users`, `catalog.tracks` |
 | `social.rooms` | `host_user_id` | `identity.users` |
 | `social.chat_messages` | `author_user_id` | `identity.users` |
+| `social.room_removals` | `user_id` | `identity.users` |
 | `social.playlists` | `owner_user_id` | `identity.users` |
 | `social.playlist_items` | `track_id` | `catalog.tracks` |
 | `social.track_likes` | `user_id`, `track_id` | both |
 | `social.artist_follows` | `user_id`, `artist_id` | both |
 
-Thirteen columns. **This is the bill for schema-per-service**, and it is paid
+Fourteen columns. **This is the bill for schema-per-service**, and it is paid
 in two ways: content is withdrawn rather than deleted, and a user deletion
 becomes an event every service handles rather than a cascade the database
 performs.

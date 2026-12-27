@@ -96,6 +96,8 @@ type Backplane interface {
 	// Since already recorded is kept. ClearPresence is a clean goodbye.
 	SetPresence(ctx context.Context, roomID, user string, connected bool, atMs int64, ttl time.Duration) error
 	ClearPresence(ctx context.Context, roomID, user string) error
+	// ForgetPerson is ClearPresence on behalf of every pod.
+	ForgetPerson(ctx context.Context, roomID, user string) error
 	// Presence is every pod's entries, not just this one's. The connections of
 	// a pod that has stopped answering are reported as dropped at the moment
 	// it was last heard from, which is what happened to them: its people are

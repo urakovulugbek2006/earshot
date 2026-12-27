@@ -338,6 +338,29 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     }
   );
 
+  app.get('/api/v1/rooms/:roomId/removed', { preValidation: requireSession }, async (req, reply) => {
+    const { roomId } = req.params as { roomId: string };
+    return forward(req, reply, (userId) => deps.social.removedPeople({ userId, roomId }));
+  });
+
+  app.put(
+    '/api/v1/rooms/:roomId/removed/:personId',
+    { preValidation: requireSession },
+    async (req, reply) => {
+      const target = req.params as { roomId: string; personId: string };
+      return forward(req, reply, (userId) => deps.social.removePerson({ userId, ...target }));
+    }
+  );
+
+  app.delete(
+    '/api/v1/rooms/:roomId/removed/:personId',
+    { preValidation: requireSession },
+    async (req, reply) => {
+      const target = req.params as { roomId: string; personId: string };
+      return forward(req, reply, (userId) => deps.social.readmitPerson({ userId, ...target }));
+    }
+  );
+
   app.post(
     '/api/v1/rooms/join',
     {

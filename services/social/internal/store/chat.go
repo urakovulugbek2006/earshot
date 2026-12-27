@@ -29,6 +29,9 @@ type Message struct {
 	// The database's clock, not the pod's: two pods inserting into one room
 	// have to agree on what came first.
 	At time.Time
+	// Taken back: Body is empty, and it is still listed so that a client which
+	// has the words already is told to drop them.
+	Removed bool
 }
 
 // AddMessage stores one line of chat, and reports whether it is new.
@@ -49,6 +52,8 @@ func (s *Store) AddMessage(ctx context.Context, roomID, id, author, body string)
 		 select $1::uuid, r.id, $3::uuid, $4::text
 		   from social.rooms r
 		  where r.id = $2::uuid and r.closed_at is null
+		    and not exists (select 1 from social.room_removals
+		                     where room_id = $2::uuid and user_id = $3::uuid)
 		    and (select count(*) from social.chat_messages
 		          where room_id = $2::uuid and author_user_id = $3::uuid
 		            and created_at > now() - $6::interval) < $5::int
@@ -62,12 +67,13 @@ func (s *Store) AddMessage(ctx context.Context, roomID, id, author, body string)
 		return Message{}, false, err
 	}
 
-	// Nothing was inserted. Which of the three reasons it was only matters
+	// Nothing was inserted. Which of the reasons it was only matters
 	// now, so the ordinary message pays for none of this.
 	var room string
 	err = s.pool.QueryRow(ctx,
-		`select room_id, author_user_id, body, created_at from social.chat_messages where id = $1`, id).
-		Scan(&room, &m.Author, &m.Body, &m.At)
+		`select room_id, author_user_id, body, created_at, removed_at is not null
+		   from social.chat_messages where id = $1`, id).
+		Scan(&room, &m.Author, &m.Body, &m.At, &m.Removed)
 	switch {
 	case err == nil && room == roomID && m.Author == author:
 		return m, false, nil
@@ -84,13 +90,18 @@ func (s *Store) AddMessage(ctx context.Context, roomID, id, author, body string)
 	if r.Closed() {
 		return Message{}, false, ErrNotFound
 	}
+	if removed, err := s.Removed(ctx, roomID, author); err != nil {
+		return Message{}, false, err
+	} else if removed {
+		return Message{}, false, ErrRemoved
+	}
 	return Message{}, false, ErrTooFast
 }
 
 // RecentMessages is the end of the room's chat, oldest first.
 func (s *Store) RecentMessages(ctx context.Context, roomID string, n int) ([]Message, error) {
 	rows, err := s.pool.Query(ctx,
-		`select id, author_user_id, body, created_at from social.chat_messages
+		`select id, author_user_id, body, created_at, removed_at is not null from social.chat_messages
 		  where room_id = $1 order by created_at desc limit $2`, roomID, n)
 	if err != nil {
 		return nil, err

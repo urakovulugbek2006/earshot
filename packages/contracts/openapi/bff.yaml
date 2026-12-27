@@ -687,6 +687,55 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
 
+  /rooms/{roomId}/removed:
+    get:
+      tags: [rooms]
+      summary: Who has been put out of this room
+      operationId: listRemovedPeople
+      parameters: [{ $ref: '#/components/parameters/RoomId' }]
+      responses:
+        '200':
+          description: Latest first. Only the room's owner may ask.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userIds]
+                properties:
+                  userIds: { type: array, items: { type: string, format: uuid } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /rooms/{roomId}/removed/{userId}:
+    put:
+      tags: [rooms]
+      summary: Put somebody out, and keep them out
+      operationId: removePerson
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserId'
+      description: |
+        Closes their connections at once and refuses the invite code from then
+        on. It is the account that is refused: somebody willing to make another
+        still has the code, and rotating it is the answer to that.
+      responses:
+        '204': { description: Out. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [rooms]
+      summary: Let somebody back in
+      operationId: readmitPerson
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserId'
+      description: The invite code works for them again. They are not fetched.
+      responses:
+        '204': { description: They may join. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
   /rooms/join:
     post:
       tags: [rooms]
@@ -718,6 +767,11 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/RoomTicket' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403':
+          description: The host removed this person from the room.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '429': { $ref: '#/components/responses/Problem' }
 
@@ -740,6 +794,11 @@ components:
       schema: { type: string }
 
   parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     ArtistId:
       name: artistId
       in: path

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,6 +392,21 @@ func (r *RedisBackplane) SetPresence(ctx context.Context, roomID, user string, c
 
 func (r *RedisBackplane) ClearPresence(ctx context.Context, roomID, user string) error {
 	return r.rdb.HDel(ctx, r.presenceKey(roomID), r.pod+"|"+user).Err()
+}
+
+func (r *RedisBackplane) ForgetPerson(ctx context.Context, roomID, user string) error {
+	fields, err := r.rdb.HKeys(ctx, r.presenceKey(roomID)).Result()
+	if err != nil {
+		return err
+	}
+	theirs := slices.DeleteFunc(fields, func(f string) bool {
+		_, who, _ := strings.Cut(f, "|")
+		return who != user
+	})
+	if len(theirs) == 0 {
+		return nil
+	}
+	return r.rdb.HDel(ctx, r.presenceKey(roomID), theirs...).Err()
 }
 
 func (r *RedisBackplane) Presence(ctx context.Context, roomID string) ([]PresenceEntry, error) {

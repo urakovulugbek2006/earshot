@@ -1,9 +1,11 @@
 package rooms
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,6 +95,7 @@ type Conn struct {
 
 	closeOnce sync.Once
 	closed    chan struct{}
+	expelled  atomic.Bool
 }
 
 func NewConn(userID string) *Conn {
@@ -102,6 +105,10 @@ func NewConn(userID string) *Conn {
 func (c *Conn) Close() {
 	c.closeOnce.Do(func() { close(c.closed) })
 }
+
+// Expelled reports whether this was closed because the person was put out of
+// the room. They are not coming back, so they get no presence grace.
+func (c *Conn) Expelled() bool { return c.expelled.Load() }
 
 func (c *Conn) Closed() <-chan struct{} { return c.closed }
 
@@ -142,7 +149,7 @@ func NewHubWith(clock *Clock, m *Metrics, bp Backplane) *Hub {
 
 // OnPeerPresence says what to do about a room whose member list has changed
 // with nobody on this pod having done anything: another pod died, or its
-// people have not come back since. Every pod notices for itself, so what it says
+// people have not come back since, or somebody was put out. Every pod notices for itself, so what it says
 // should go to its own connections (Tell) and not to the fleet.
 func (h *Hub) OnPeerPresence(announce func(roomID string)) {
 	h.mu.Lock()
@@ -519,6 +526,40 @@ func (h *Hub) Broadcast(roomID string, msg []byte) {
 	}
 }
 
+// expelPrefix marks a message to the pods rather than to the people. A NUL,
+// which no JSON starts with, so nothing a client is sent can be taken for one.
+const expelPrefix = "\x00expel:"
+
+// Expel closes every connection somebody has to the room, on every pod, and
+// takes them off the member list. Keeping them out is the caller's business:
+// this knows about connections, not about who is allowed one.
+func (h *Hub) Expel(roomID, userID string) {
+	ctx, cancel := bpContext()
+	defer cancel()
+	// Every pod's account of them, first: the pod they were on may be dead, or
+	// be holding their place because they dropped a moment ago.
+	h.bpFailed("presence", h.bp.ForgetPerson(ctx, roomID, userID))
+	h.Broadcast(roomID, []byte(expelPrefix+userID))
+}
+
+// expel is this pod's part of Expel.
+func (h *Hub) expel(roomID, userID string, members []*Conn) {
+	for _, c := range members {
+		if c.UserID == userID {
+			c.expelled.Store(true)
+			c.Close()
+		}
+	}
+	h.mu.RLock()
+	announce := h.peerPresence
+	h.mu.RUnlock()
+	if announce != nil {
+		// Not from here: this runs inside the backplane's delivery, and the
+		// announcement asks the backplane who is present.
+		go announce(roomID)
+	}
+}
+
 // Tell says something to the people in the room on this pod only, for news
 // that every pod works out for itself.
 func (h *Hub) Tell(roomID string, msg []byte) { h.deliver(roomID, msg) }
@@ -540,6 +581,10 @@ func (h *Hub) deliver(roomID string, msg []byte) {
 	}
 	h.mu.RUnlock()
 
+	if userID, ok := bytes.CutPrefix(msg, []byte(expelPrefix)); ok {
+		h.expel(roomID, string(userID), members)
+		return
+	}
 	for _, c := range members {
 		if !c.send(msg) {
 			// Dropped for not reading. Counted, because "a few clients are

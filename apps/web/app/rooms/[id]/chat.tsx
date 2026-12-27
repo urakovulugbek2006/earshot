@@ -13,11 +13,15 @@ export function Chat({
   lines,
   called,
   say,
+  mayRemove,
+  unsay,
 }: {
   lines: ChatLine[];
   /** What to call each author, by id. */
   called: ReadonlyMap<string, string>;
   say: (body: string, again?: string) => void;
+  mayRemove: (author: string) => boolean;
+  unsay: (id: string) => void;
 }) {
   const [draft, setDraft] = useState('');
   const list = useRef<HTMLOListElement | null>(null);
@@ -60,9 +64,15 @@ export function Chat({
             <bdi data-testid="chat-author" className="mr-2 font-mono text-[11px] text-muted">
               {line.status === 'sent' ? called.get(line.author) : 'you'}
             </bdi>
-            <span data-testid="chat-body" className="break-words whitespace-pre-wrap">
-              {line.body}
-            </span>
+            {line.status === 'sent' && line.removed ? (
+              <span data-testid="chat-removed" className="text-muted italic">
+                Message removed
+              </span>
+            ) : (
+              <span data-testid="chat-body" className="break-words whitespace-pre-wrap">
+                {line.body}
+              </span>
+            )}
             {line.status === 'sent' && (
               <time
                 dateTime={new Date(line.atMs).toISOString()}
@@ -70,6 +80,16 @@ export function Chat({
               >
                 {clock(line.atMs)}
               </time>
+            )}
+            {line.status === 'sent' && !line.removed && mayRemove(line.author) && (
+              <button
+                type="button"
+                className="ml-2 text-[11px] text-muted underline"
+                aria-label={`Remove message: ${line.body.slice(0, 60)}`}
+                onClick={() => unsay(line.id)}
+              >
+                Remove
+              </button>
             )}
             {line.status === 'sending' && <span className="ml-2 text-[11px] text-muted">sending…</span>}
             {line.status === 'failed' && (

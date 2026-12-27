@@ -163,6 +163,10 @@ func (l *LocalBackplane) ClearPresence(_ context.Context, roomID, user string) e
 	return nil
 }
 
+func (l *LocalBackplane) ForgetPerson(ctx context.Context, roomID, user string) error {
+	return l.ClearPresence(ctx, roomID, user)
+}
+
 func (l *LocalBackplane) Presence(_ context.Context, roomID string) ([]PresenceEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

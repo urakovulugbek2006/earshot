@@ -683,6 +683,37 @@ after the token's fifteen minutes, such as the ticket for the next track.
 `e2e:room` now expires a token on arrival and counts the sockets opened: two
 before the fix, one after.
 
+### Moderation
+
+The owner can take back a message or put out a person, and anybody can take
+back a message of their own.
+
+- **The owner, not whoever holds the controls.** A stand-in (ADR-0024) is chosen
+  for having been there longest. That is a reason to let them pick the music and
+  not to let them put people out, so both checks read the stored row.
+- **A removed message keeps its row and loses its words**, and a constraint holds
+  the table to that. The id has to survive: with the row gone, a client that
+  never heard its message had arrived would send it again and bring it back.
+- **Removing a person is a row in Postgres and then a hang-up.** The row is what
+  keeps them out: `join` refuses the code they still hold, and the socket asks
+  again after joining, because a ticket is good for a minute after it was
+  minted. The hang-up is a published message to the pods, so the request can
+  land on any of them. If it is lost they stay connected and hear the music
+  until their next reconnect, but the insert refuses what they say.
+- **Their place is not held.** The 30 s presence grace is for people who may be
+  coming back.
+- **The music stops for them.** Audio outlives a lost connection on purpose; a
+  refusal is not one, and the client now pauses on any refused join.
+- **It can be undone.** The owner sees who was removed and can let them back in.
+- **It is weak against somebody determined**, who still has the code and can
+  open another account. Rotating the code answers that, at the price that
+  people inside with the old one cannot reconnect either.
+
+This also turned up a fault in what "a slow client is dropped" meant. The hub
+closed the connection's outgoing half and the socket stayed open: heartbeats
+kept it alive, it stayed on the member list, and it never heard another word.
+The writer stopping now ends the connection, and the client reconnects.
+
 ### Still open
 
 - **A message published while a pod's Redis subscription is down is lost, not
@@ -700,7 +731,11 @@ before the fix, one after.
   so somebody who may steer can still flood the room with commands.
 - **A name changed in another tab is not seen until its owner comes back into
   the room.** Nothing announces a rename; see *Names* above.
-- Chat has no moderation: the host cannot remove a message or a person.
+- **A message removed while somebody is away, and older than the last 50, stays
+  on their page** until they reload: history is how they would hear of it.
+- Removing a person removes the account, not the human, and leaves what they
+  said; see *Moderation* above. There is no button for rotating the invite code
+  yet, only the endpoint.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
   no dashboard beyond Prometheus's own graph page.
