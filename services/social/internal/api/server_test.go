@@ -3,9 +3,11 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,12 +40,21 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	pool = p
-	schema, err := os.ReadFile("../../migrations/0001_social.sql")
-	if err != nil {
-		panic(err)
+	// Every migration, in order -- the same files `pnpm migrate social`
+	// applies. Found rather than listed: a list is one migration short from the
+	// day somebody forgets it, and only a database nobody has migrated notices.
+	files, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		panic(fmt.Sprintf("no migrations found (%v)", err))
 	}
-	if _, err := pool.Exec(ctx, string(schema)); err != nil {
-		panic(err)
+	for _, f := range files {
+		schema, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := pool.Exec(ctx, string(schema)); err != nil {
+			panic(fmt.Sprintf("%s: %v", f, err))
+		}
 	}
 	code := m.Run()
 	pool.Close()

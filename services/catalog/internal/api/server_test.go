@@ -3,9 +3,11 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,15 +37,19 @@ func TestMain(m *testing.M) {
 	pool = p
 
 	// Every migration, in order -- the same files `pnpm migrate catalog`
-	// applies. A test that runs against 0001 alone passes until the day a
-	// column it needs moves into 0002.
-	for _, f := range []string{"0001_catalog.sql", "0002_upload_metadata.sql"} {
-		schema, err := os.ReadFile("../../migrations/" + f)
+	// applies. Found rather than listed: a list is one migration short from the
+	// day somebody forgets it, and only a database nobody has migrated notices.
+	files, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		panic(fmt.Sprintf("no migrations found (%v)", err))
+	}
+	for _, f := range files {
+		schema, err := os.ReadFile(f)
 		if err != nil {
 			panic(err)
 		}
 		if _, err := pool.Exec(ctx, string(schema)); err != nil {
-			panic(err)
+			panic(fmt.Sprintf("%s: %v", f, err))
 		}
 	}
 	code := m.Run()
