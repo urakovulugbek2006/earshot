@@ -39,6 +39,16 @@ type PresenceEntry struct {
 	Away int64
 }
 
+// Peer is another pod, at the moment it stopped answering or came back.
+type Peer struct {
+	Pod   string
+	Alive bool
+	// When it was last heard from, on the shared clock. For a pod that has
+	// gone, that is when its people lost their connections, as near as
+	// anybody can know.
+	LastSeenMs int64
+}
+
 // Backplane is everything that has to be shared for two pods to host one
 // room: the state, the fan-out, and who is present.
 //
@@ -53,8 +63,10 @@ type PresenceEntry struct {
 // round.
 type Backplane interface {
 	// Attach says where messages published for a room are to be delivered:
-	// the connections this pod holds. Called once, before use.
-	Attach(deliver func(roomID string, msg []byte))
+	// the connections this pod holds. Called once, before use. peer is told
+	// when another pod dies or returns, because a pod that has died is the
+	// one thing nobody is left to announce; it must not block.
+	Attach(deliver func(roomID string, msg []byte), peer func(Peer))
 
 	// InitRoom creates the live room if there is none, and refreshes it if
 	// there is. The owner becomes the first controller.
@@ -77,12 +89,17 @@ type Backplane interface {
 	Subscribe(ctx context.Context, roomID string) error
 	Unsubscribe(ctx context.Context, roomID string) error
 
-	// SetPresence records this pod's view of one person, keeping the Since it
-	// already had for them. ClearPresence is a clean goodbye.
-	SetPresence(ctx context.Context, roomID, user string, connected bool, nowMs int64, ttl time.Duration) error
+	// SetPresence records this pod's view of one person. Connected, atMs is
+	// since when they have been in the room, which the caller works out from
+	// every pod's entries: the pod they were on before knows it and this one
+	// does not. Not connected, atMs is when the connection dropped, and the
+	// Since already recorded is kept. ClearPresence is a clean goodbye.
+	SetPresence(ctx context.Context, roomID, user string, connected bool, atMs int64, ttl time.Duration) error
 	ClearPresence(ctx context.Context, roomID, user string) error
-	// Presence is every pod's entries that are still believable: not just this
-	// pod's, and not those of a pod that has stopped answering.
+	// Presence is every pod's entries, not just this one's. The connections of
+	// a pod that has stopped answering are reported as dropped at the moment
+	// it was last heard from, which is what happened to them: its people are
+	// reconnecting elsewhere, and get the same grace as anybody else who is.
 	Presence(ctx context.Context, roomID string) ([]PresenceEntry, error)
 
 	Close() error

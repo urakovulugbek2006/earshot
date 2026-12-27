@@ -210,7 +210,7 @@ node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &   # :4004 -> alternately 
 
 Point the BFF's `SOCIAL_URL` at one pod directly (`:4014`) and leave the browser
 on `:4004`; that way the host and the guest land one on each. `POD_NAME` is
-optional (a random one is chosen), but a name makes the logs and keys readable.
+optional and only a label for the logs and keys: a random suffix is added.
 The Go tests that need Redis skip without `REDIS_URL` — and fail, not skip, when
 `CI` is set.
 

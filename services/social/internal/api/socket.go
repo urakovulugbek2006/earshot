@@ -306,17 +306,23 @@ func (s *Server) stateMessage(state rooms.State) []byte {
 	return data
 }
 
-// announcePresence says who is here and who holds the controls, in that
-// order of work: the controller is recomputed first, because whether
-// somebody arrived, left or blinked is exactly what decides it.
 func (s *Server) announcePresence(roomID string) {
+	if msg := s.membersMessage(roomID); msg != nil {
+		s.hub.Broadcast(roomID, msg)
+	}
+}
+
+// membersMessage says who is here and who holds the controls, in that order
+// of work: the controller is recomputed first, because whether somebody
+// arrived, left or blinked is exactly what decides it.
+func (s *Server) membersMessage(roomID string) []byte {
 	s.hub.Reconcile(roomID)
 	data, err := json.Marshal(outbound{
 		Type: "members", Members: s.hub.Members(roomID),
 		Host: s.hub.Controller(roomID), ServerNowMs: s.hub.NowMs(),
 	})
 	if err != nil {
-		return
+		return nil
 	}
-	s.hub.Broadcast(roomID, data)
+	return data
 }

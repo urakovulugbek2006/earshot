@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 )
@@ -63,7 +64,7 @@ func attach(bp rooms.Backplane) *recorder {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.msgs = append(r.msgs, string(msg))
-	})
+	}, nil)
 	return r
 }
 
@@ -163,7 +164,7 @@ func TestBackplaneRoomsExpireUnlessKept(t *testing.T) {
 	})
 }
 
-func TestBackplanePresenceKeepsSeniorityThroughABlink(t *testing.T) {
+func TestBackplanePresenceRecordsArrivalDropAndReturn(t *testing.T) {
 	eachBackplane(t, func(t *testing.T, bp rooms.Backplane) {
 		room := uuid.NewString()
 		_ = bp.InitRoom(ctx, room, "o", time.Minute)
@@ -174,10 +175,12 @@ func TestBackplanePresenceKeepsSeniorityThroughABlink(t *testing.T) {
 		if len(es) != 1 || es[0].Since != 1000 || es[0].Away != 5000 {
 			t.Fatalf("after a drop: %+v", es)
 		}
-		_ = bp.SetPresence(ctx, room, "u", true, 9000, time.Minute) // back
+		// Back, as of whenever the caller says: a return inside the grace is
+		// given the old Since, one long after it a new one.
+		_ = bp.SetPresence(ctx, room, "u", true, 9000, time.Minute)
 		es, _ = bp.Presence(ctx, room)
-		if len(es) != 1 || es[0].Since != 1000 || es[0].Away != 0 {
-			t.Fatalf("after coming back the person lost their place in the queue: %+v", es)
+		if len(es) != 1 || es[0].Since != 9000 || es[0].Away != 0 {
+			t.Fatalf("after coming back: %+v", es)
 		}
 		_ = bp.ClearPresence(ctx, room, "u")
 		if es, _ = bp.Presence(ctx, room); len(es) != 0 {
@@ -289,7 +292,7 @@ func TestConcurrentSwapsOnTwoPodsAreAnnouncedInVersionOrder(t *testing.T) {
 	}
 }
 
-func TestPresenceIsTheUnionOfThePodsAndForgetsADeadOne(t *testing.T) {
+func TestPresenceIsTheUnionOfThePodsAndADeadPodsPeopleAreDropped(t *testing.T) {
 	f := newFleet(t)
 	a, b := f.pod(300*time.Millisecond), f.pod(300*time.Millisecond)
 	room := uuid.NewString()
@@ -297,38 +300,84 @@ func TestPresenceIsTheUnionOfThePodsAndForgetsADeadOne(t *testing.T) {
 	_ = a.SetPresence(ctx, room, "on-a", true, 1000, time.Minute)
 	_ = b.SetPresence(ctx, room, "on-b", true, 2000, time.Minute)
 
-	users := func(bp rooms.Backplane) map[string]bool {
-		es, _ := bp.Presence(ctx, room)
-		out := map[string]bool{}
+	seen := func() map[string]rooms.PresenceEntry {
+		es, _ := b.Presence(ctx, room)
+		out := map[string]rooms.PresenceEntry{}
 		for _, e := range es {
-			out[e.User] = true
+			out[e.User] = e
 		}
 		return out
 	}
-	if u := users(b); !u["on-a"] || !u["on-b"] {
-		t.Fatalf("pod b sees %v, want both", u)
+	if u := seen(); len(u) != 2 || u["on-a"].Away != 0 || u["on-b"].Away != 0 {
+		t.Fatalf("pod b sees %+v, want both connected", u)
 	}
 
-	// A pod that stops answering takes its entries with it, with nobody
-	// having to clean up after a process that cannot.
+	// Nobody can clean up after a process that has died, so its entries have
+	// to change meaning by themselves: dropped, when it was last heard from.
+	abandoned := time.Now().UnixMilli()
 	a.Abandon()
-	waitFor(t, "the dead pod's entries to stop counting", func() bool { return !users(b)["on-a"] })
-	if !users(b)["on-b"] {
+	waitFor(t, "the dead pod's people to count as dropped", func() bool { return seen()["on-a"].Away != 0 })
+	u := seen()
+	if got := u["on-a"]; got.Away > abandoned || got.Away < abandoned-1000 || got.Since != 1000 {
+		t.Fatalf("dropped at %d since %d; the pod was last heard from just before %d", got.Away, got.Since, abandoned)
+	}
+	if u["on-b"].Away != 0 {
 		t.Fatal("the living pod's own entry went with the dead one")
 	}
 }
 
-func TestAPodThatSaysGoodbyeIsForgottenAtOnce(t *testing.T) {
+// A death is news exactly once, being alive is not news, and coming back is:
+// a pod that was only cut off from Redis still has its people.
+func TestAPodIsToldWhenAnotherDies(t *testing.T) {
+	f := newFleet(t)
+	b := f.pod(300 * time.Millisecond)
+	var mu sync.Mutex
+	var heard []rooms.Peer
+	b.Attach(func(string, []byte) {}, func(p rooms.Peer) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, p)
+	})
+	news := func() []rooms.Peer {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]rooms.Peer(nil), heard...)
+	}
+
+	a := f.pod(300 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
+	if n := news(); len(n) != 0 {
+		t.Fatalf("with everybody alive pod b was told %+v", n)
+	}
+	a.Abandon()
+	waitFor(t, "the death to be noticed", func() bool { return len(news()) > 0 })
+	time.Sleep(400 * time.Millisecond)
+	if n := news(); len(n) != 1 || n[0].Pod != a.Pod() || n[0].Alive {
+		t.Fatalf("told %+v, want one death, of %s", n, a.Pod())
+	}
+
+	// What the other pod's heartbeat does when it can reach Redis again.
+	opts, _ := redis.ParseURL(f.url)
+	rdb := redis.NewClient(opts)
+	defer rdb.Close() //nolint:errcheck
+	rdb.Set(ctx, f.prefix+"pod:"+a.Pod(), "1", time.Minute)
+	waitFor(t, "the return to be noticed", func() bool { return len(news()) == 2 })
+	if n := news(); !n[1].Alive {
+		t.Fatalf("a returning pod was reported as %+v", n[1])
+	}
+}
+
+func TestAPodThatSaysGoodbyeIsNoticedAtOnce(t *testing.T) {
 	f := newFleet(t)
 	a, b := f.pod(time.Minute), f.pod(time.Minute)
 	room := uuid.NewString()
 	_ = a.InitRoom(ctx, room, "o", time.Minute)
 	_ = a.SetPresence(ctx, room, "on-a", true, 1000, time.Minute)
-	if es, _ := b.Presence(ctx, room); len(es) != 1 {
+	if es, _ := b.Presence(ctx, room); len(es) != 1 || es[0].Away != 0 {
 		t.Fatalf("before: %+v", es)
 	}
 	_ = a.Close()
-	if es, _ := b.Presence(ctx, room); len(es) != 0 {
-		t.Fatalf("a pod that shut down cleanly is still counted: %+v", es)
+	if es, _ := b.Presence(ctx, room); len(es) != 1 || es[0].Away == 0 {
+		t.Fatalf("a pod that shut down cleanly still vouches for its people: %+v", es)
 	}
 }

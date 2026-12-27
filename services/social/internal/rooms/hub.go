@@ -2,6 +2,7 @@ package rooms
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -29,6 +30,8 @@ type Hub struct {
 
 	mu    sync.RWMutex
 	rooms map[string]*liveRoom
+	// See OnPresenceLapse.
+	lapsed func(roomID string)
 }
 
 // liveRoom is this pod's side of a room: the connections it holds. The room's
@@ -133,8 +136,72 @@ func NewHubWith(clock *Clock, m *Metrics, bp Backplane) *Hub {
 		Grace: EmptyRoomGrace, PresenceGrace: PresenceGrace,
 		rooms: map[string]*liveRoom{},
 	}
-	bp.Attach(h.deliver)
+	bp.Attach(h.deliver, h.peerChanged)
 	return h
+}
+
+// OnPresenceLapse says what to do about a room whose member list has changed
+// with nobody on this pod having done anything: another pod died, and its
+// people have not come back. Every pod notices for itself, so what it says
+// should go to its own connections (Tell) and not to the fleet.
+func (h *Hub) OnPresenceLapse(announce func(roomID string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lapsed = announce
+}
+
+// peerChanged schedules the announcement a dead pod cannot make. Its people
+// were dropped when it was last heard from, so the list changes when their
+// grace runs out, and it is the same announcement Drop's own timer would have
+// made on that pod. One that comes back (it was only cut off from Redis)
+// changes the list at once.
+func (h *Hub) peerChanged(p Peer) {
+	h.mu.RLock()
+	grace := h.PresenceGrace
+	h.mu.RUnlock()
+	wait := time.Duration(0)
+	if !p.Alive {
+		left := p.LastSeenMs + grace.Milliseconds() - h.NowMs()
+		wait = max(0, time.Duration(left)*time.Millisecond) + 50*time.Millisecond
+	}
+	time.AfterFunc(wait, func() { h.reannounce(p.Pod) })
+}
+
+// reannounce goes over this pod's occupied rooms and announces the ones that
+// pod had anybody in. The rest have not changed, and a pod's death should not
+// cost every room in the building a message.
+func (h *Hub) reannounce(pod string) {
+	h.mu.RLock()
+	announce := h.lapsed
+	h.mu.RUnlock()
+	if announce == nil {
+		return
+	}
+	for _, id := range h.occupied() {
+		ctx, cancel := bpContext()
+		entries, err := h.bp.Presence(ctx, id)
+		cancel()
+		if err != nil {
+			h.bpFailed("presence", err)
+			continue
+		}
+		if slices.ContainsFunc(entries, func(e PresenceEntry) bool { return e.Pod == pod }) {
+			announce(id)
+		}
+	}
+}
+
+// occupied is the rooms somebody on this pod is in.
+func (h *Hub) occupied() []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var ids []string
+	for id, live := range h.rooms {
+		if len(live.members) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (h *Hub) NowMs() int64 { return h.clock.NowMs() }
@@ -195,10 +262,26 @@ func (h *Hub) Room(id, hostUserID, permission string) *Room {
 	return room
 }
 
-func (h *Hub) setPresence(roomID, user string, connected bool) {
+func (h *Hub) setPresence(roomID, user string, connected bool, atMs int64) {
 	ctx, cancel := bpContext()
 	defer cancel()
-	h.bpFailed("presence", h.bp.SetPresence(ctx, roomID, user, connected, h.NowMs(), h.roomTTL()))
+	h.bpFailed("presence", h.bp.SetPresence(ctx, roomID, user, connected, atMs, h.roomTTL()))
+}
+
+// sinceWhen is how long somebody arriving has already been here: since now,
+// unless the room still counts them as present, from another tab or from
+// before a blink. Asked of every pod, because a reconnect lands on whichever
+// one the balancer picks, and that one has never heard of them.
+func (h *Hub) sinceWhen(roomID, user string) int64 {
+	ctx, cancel := bpContext()
+	defer cancel()
+	now := h.NowMs()
+	entries, err := h.bp.Presence(ctx, roomID)
+	h.bpFailed("presence", err)
+	if at, ok := viewOf(entries, now, h.PresenceGrace).since[user]; ok {
+		return at
+	}
+	return now
 }
 
 func (h *Hub) Join(roomID string, c *Conn) {
@@ -213,7 +296,7 @@ func (h *Hub) Join(roomID string, c *Conn) {
 	if ok {
 		// Back, so no longer "away". Also what makes a reconnect invisible:
 		// the list the room saw before the blink is the list it sees after.
-		h.setPresence(roomID, c.UserID, true)
+		h.setPresence(roomID, c.UserID, true, h.sinceWhen(roomID, c.UserID))
 	}
 }
 
@@ -266,7 +349,7 @@ func (h *Hub) remove(roomID string, c *Conn, hold bool) {
 		return
 	}
 	if hold {
-		h.setPresence(roomID, c.UserID, false)
+		h.setPresence(roomID, c.UserID, false, h.NowMs())
 		return
 	}
 	ctx, cancel := bpContext()
@@ -396,15 +479,7 @@ func (h *Hub) Sweep() int {
 // on this pod. A room expires when *no* pod does that, which is the empty
 // room's grace period expressed as a TTL (ADR-0023).
 func (h *Hub) keepAlive() {
-	h.mu.RLock()
-	var occupied []string
-	for id, live := range h.rooms {
-		if len(live.members) > 0 {
-			occupied = append(occupied, id)
-		}
-	}
-	h.mu.RUnlock()
-	for _, id := range occupied {
+	for _, id := range h.occupied() {
 		ctx, cancel := bpContext()
 		h.bpFailed("keepalive", h.bp.KeepRoom(ctx, id, h.roomTTL()))
 		cancel()
@@ -445,6 +520,10 @@ func (h *Hub) Broadcast(roomID string, msg []byte) {
 		h.deliver(roomID, msg)
 	}
 }
+
+// Tell says something to the people in the room on this pod only, for news
+// that every pod works out for itself.
+func (h *Hub) Tell(roomID string, msg []byte) { h.deliver(roomID, msg) }
 
 // deliver puts a message on this pod's connections for the room. It is what
 // the backplane calls, for messages published by any pod including this one.

@@ -47,10 +47,17 @@ make.**
    `Hub` falls back to delivering locally, and counts it.
 3. **Presence is per pod, and the readers take the union.** Each pod writes
    `{pod}|{user}` fields and a short-lived "alive" key of its own, refreshed
-   every third of a TTL. A reader ignores the fields of a pod whose key has
-   expired, so a pod killed without a goodbye stops counting within one TTL
-   (15 s by default) with nobody having to clean up after it — which a crashed
-   process cannot do. Seniority (`since`) survives a blink, as in ADR-0024.
+   every third of a TTL (15 s). When that key is gone, every connection the pod
+   claimed is read as *dropped at the moment the pod was last heard from*, with
+   nobody having to clean up after a process that cannot. Dropped, not gone:
+   its people are reconnecting to another pod, and get the 30-second presence
+   grace everybody else gets. A pod that shuts down properly says so and is
+   treated the same way, only without the wait — otherwise every deploy would
+   take each room away from an owner who was about to be back. The name a pod
+   is configured with is only a label; a random suffix makes it unique, because
+   a restarted process must not vouch for its predecessor's connections.
+   Seniority (`since`) is read from all pods' entries on arrival, so it follows
+   a person from one pod to the next.
 4. **One wall clock for every pod.** `Clock` was the process's start time plus
    a monotonic reading, which is right for one process and meaningless
    between two: a room's `startedAtMs` chosen by pod A would be read against
@@ -62,7 +69,7 @@ make.**
    server's, as before) — only the pods' agreement with each other matters.
 
 Also: the controller is stored with the state, so it migrates for the whole
-fleet at once; the room's TTL is 1.5 × the presence grace and is refreshed by
+fleet at once; the room's TTL is 1.5 × the empty-room grace and is refreshed by
 the pods that have people in it, so an abandoned room expires by itself;
 commands to one room take a lock on the pod *and* the compare-and-set across
 pods (the lock is not an optimisation — forty commands from one pod otherwise
@@ -77,9 +84,11 @@ in-memory implementation, one pod.
   (ADR-0023's "it starts paused at zero" is now only true without Redis, or
   after the TTL).
 - **Killing a pod mid-playback is survivable**, and tested: the room is found
-  on the other pod as it was left, the clients reconnect, and the dead pod's
-  presence stops counting. What is *not* done is telling the others at the
-  moment it dies; they hear at the next arrival or departure (docs/04, open).
+  on the other pod as it was left and the clients reconnect. Whoever does not
+  come back leaves the list when their grace runs out, although the pod that
+  would have announced it is the one that died: every surviving pod watches the
+  others' keys on its own heartbeat, works out the new list for itself, and
+  tells its own connections only. No leader, and no duplicate broadcasts.
 - **Messages published while a pod's subscription is down are not replayed.**
   A client that missed one is corrected by the next state (every state message
   is the whole state, not a delta) or by reconnecting, which sends it a

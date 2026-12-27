@@ -30,7 +30,8 @@ func NewLocalBackplane() *LocalBackplane {
 	return &LocalBackplane{now: time.Now, rooms: map[string]*localRoom{}}
 }
 
-func (l *LocalBackplane) Attach(deliver func(roomID string, msg []byte)) {
+// Attach ignores peer: there are no others to lose.
+func (l *LocalBackplane) Attach(deliver func(roomID string, msg []byte), _ func(Peer)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.deliver = deliver
@@ -135,7 +136,7 @@ func (l *LocalBackplane) Publish(_ context.Context, roomID string, msg []byte) e
 func (l *LocalBackplane) Subscribe(context.Context, string) error   { return nil }
 func (l *LocalBackplane) Unsubscribe(context.Context, string) error { return nil }
 
-func (l *LocalBackplane) SetPresence(_ context.Context, roomID, user string, connected bool, nowMs int64, _ time.Duration) error {
+func (l *LocalBackplane) SetPresence(_ context.Context, roomID, user string, connected bool, atMs int64, _ time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	r := l.live(roomID)
@@ -143,13 +144,11 @@ func (l *LocalBackplane) SetPresence(_ context.Context, roomID, user string, con
 		return ErrRoomGone
 	}
 	e, ok := r.presence[user]
-	if !ok {
-		e = PresenceEntry{Pod: localPod, User: user, Since: nowMs}
+	if !ok || connected {
+		e = PresenceEntry{Pod: localPod, User: user, Since: atMs}
 	}
-	if connected {
-		e.Away = 0
-	} else {
-		e.Away = nowMs
+	if !connected {
+		e.Away = atMs
 	}
 	r.presence[user] = e
 	return nil

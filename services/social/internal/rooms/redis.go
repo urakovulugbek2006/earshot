@@ -16,9 +16,10 @@ import (
 // RedisConfig is what a pod needs to join the others.
 type RedisConfig struct {
 	URL string
-	// This pod's name, for the presence entries it writes. Random by default,
-	// which is right: a pod that restarts is a different pod, and its old
-	// entries should stop counting rather than be inherited.
+	// What to call this pod in logs and keys. Only a label: a random suffix
+	// makes the real name, because a pod that restarts under the same name is
+	// a different pod. Its heartbeat would otherwise vouch for connections
+	// that died with the last process, and those people could never leave.
 	Pod string
 	// Prepended to every key and channel, so two fleets (or two test runs)
 	// can share one Redis without seeing each other.
@@ -32,6 +33,7 @@ type RedisConfig struct {
 //	earshot:room:{id}:state     HASH  version trackId status positionMs startedAtMs controller
 //	earshot:room:{id}:presence  HASH  "{pod}|{user}" -> "{since}|{away}"
 //	earshot:pod:{pod}           STRING, with a TTL: "this pod is alive"
+//	earshot:pods                ZSET  {pod} scored by when it last said so
 //	earshot:room:{id}           the pub/sub channel for the room
 //
 // Every pod writes only its own presence fields, so there is nothing to
@@ -45,18 +47,24 @@ type RedisBackplane struct {
 
 	mu      sync.Mutex
 	deliver func(roomID string, msg []byte)
+	peer    func(Peer)
 
 	ps     *redis.PubSub
 	cancel context.CancelFunc
 	done   sync.WaitGroup
-	// Closed by Abandon: stops saying "alive" without saying goodbye.
+	// Closed by Abandon.
 	abandon     chan struct{}
 	abandonOnce sync.Once
 }
 
 const (
-	defaultPrefix   = "earshot:"
+	defaultPrefix = "earshot:"
+	// Comfortably inside PresenceGrace, so that a dead pod is noticed (after
+	// at most this and a third) before its people's grace runs out.
 	defaultAliveTTL = 15 * time.Second
+	// How long a pod that has gone is remembered. It only has to exceed the
+	// presence grace; past that, nothing it said can count.
+	forgetPodAfter = time.Hour
 )
 
 // NewRedisBackplane connects, and starts telling the others this pod is alive.
@@ -66,8 +74,9 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 		return nil, fmt.Errorf("REDIS_URL: %w", err)
 	}
 	if cfg.Pod == "" {
-		cfg.Pod = uuid.NewString()
+		cfg.Pod = "pod"
 	}
+	cfg.Pod += "-" + uuid.NewString()[:8]
 	if cfg.Prefix == "" {
 		cfg.Prefix = defaultPrefix
 	}
@@ -94,6 +103,10 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 	// to name something; rooms are added and removed as people arrive.
 	r.ps = rdb.Subscribe(runCtx, r.podKey())
 	msgs := r.ps.Channel(redis.WithChannelSize(4096))
+	// The first heartbeat before anybody can be let in: a pod nobody has heard
+	// from is one whose people do not count.
+	peers := map[string]bool{}
+	r.beat(peers)
 	r.done.Add(2)
 	go func() {
 		defer r.done.Done()
@@ -109,7 +122,7 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 	}()
 	go func() {
 		defer r.done.Done()
-		r.alive(runCtx)
+		r.alive(runCtx, peers)
 	}()
 	return r, nil
 }
@@ -117,7 +130,8 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 // Pod is this pod's name, as the other pods see it.
 func (r *RedisBackplane) Pod() string { return r.pod }
 
-func (r *RedisBackplane) podKey() string { return r.prefix + "pod:" + r.pod }
+func (r *RedisBackplane) podKey() string  { return r.prefix + "pod:" + r.pod }
+func (r *RedisBackplane) podsKey() string { return r.prefix + "pods" }
 func (r *RedisBackplane) stateKey(room string) string {
 	return r.prefix + "room:" + room + ":state"
 }
@@ -126,17 +140,15 @@ func (r *RedisBackplane) presenceKey(room string) string {
 }
 func (r *RedisBackplane) channel(room string) string { return r.prefix + "room:" + room }
 
-// alive is how the others know to keep believing this pod's presence entries.
-// If it stops -- the process dies, the machine goes -- the key expires and
-// every entry this pod wrote stops counting, with nobody having to clean up
-// after a pod that cannot.
-func (r *RedisBackplane) alive(ctx context.Context) {
-	beat := func() {
-		c, cancel := bpContext()
-		defer cancel()
-		_ = r.rdb.Set(c, r.podKey(), "1", r.aliveTTL).Err()
-	}
-	beat()
+// alive is how the others know to keep believing this pod's presence entries,
+// and how this pod learns that one of the others has gone. If it stops -- the
+// process dies, the machine goes -- the key expires and every connection this
+// pod claimed counts as dropped, with nobody having to clean up after a pod
+// that cannot.
+//
+// The key's TTL decides who is alive, so that no pod's clock is asked; the
+// score only says when, for the grace that follows.
+func (r *RedisBackplane) alive(ctx context.Context, peers map[string]bool) {
 	t := time.NewTicker(r.aliveTTL / 3)
 	defer t.Stop()
 	for {
@@ -146,21 +158,105 @@ func (r *RedisBackplane) alive(ctx context.Context) {
 		case <-r.abandon:
 			return
 		case <-t.C:
-			beat()
+			r.beat(peers)
 		}
 	}
 }
 
-// Abandon stops this pod saying it is alive, without saying goodbye. That is
-// what a crash looks like from the outside, and the only way a test can ask
-// "what do the other pods do about a pod that has died" without killing the
-// test process.
-func (r *RedisBackplane) Abandon() { r.abandonOnce.Do(func() { close(r.abandon) }) }
+func (r *RedisBackplane) beat(peers map[string]bool) {
+	ctx, cancel := bpContext()
+	defer cancel()
+	now := time.Now()
+	_, err := r.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		p.Set(ctx, r.podKey(), "1", r.aliveTTL)
+		p.ZAdd(ctx, r.podsKey(), redis.Z{Score: float64(now.UnixMilli()), Member: r.pod})
+		p.ZRemRangeByScore(ctx, r.podsKey(), "-inf",
+			strconv.FormatInt(now.Add(-forgetPodAfter).UnixMilli(), 10))
+		return nil
+	})
+	// With no Redis there is nothing to conclude about the others.
+	if err == nil {
+		r.watch(ctx, peers)
+	}
+}
 
-func (r *RedisBackplane) Attach(deliver func(roomID string, msg []byte)) {
+// watch compares who is answering with who was a moment ago. Polled on the
+// heartbeat rather than taken from Redis's expiry notifications: those are off
+// unless the server is configured for them, and are not redelivered to a pod
+// whose subscription happened to be down.
+//
+// A pod first seen already dead is reported too. This one may have started
+// after the death and taken in the people it stranded, and then nobody else
+// has a connection to tell.
+func (r *RedisBackplane) watch(ctx context.Context, peers map[string]bool) {
+	all, err := r.rdb.ZRangeWithScores(ctx, r.podsKey(), 0, -1).Result()
+	if err != nil {
+		return
+	}
+	seen := make(map[string]int64, len(all))
+	var names []string
+	for _, z := range all {
+		if name, _ := z.Member.(string); name != r.pod {
+			seen[name] = int64(z.Score)
+			names = append(names, name)
+		}
+	}
+	for name := range peers {
+		if _, ok := seen[name]; !ok {
+			delete(peers, name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	answering, err := r.rdb.MGet(ctx, r.podKeys(names)...).Result()
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	tell := r.peer
+	r.mu.Unlock()
+	if tell == nil {
+		return // not attached yet; the next beat will find the same news
+	}
+	for i, name := range names {
+		alive := answering[i] != nil
+		was, known := peers[name]
+		if !known {
+			was = true // so that being alive is no news, and being dead is
+		}
+		peers[name] = alive
+		if alive != was {
+			tell(Peer{Pod: name, Alive: alive, LastSeenMs: seen[name]})
+		}
+	}
+}
+
+func (r *RedisBackplane) podKeys(names []string) []string {
+	keys := make([]string, len(names))
+	for i, n := range names {
+		keys[i] = r.prefix + "pod:" + n
+	}
+	return keys
+}
+
+// Abandon cuts this pod off from Redis without saying goodbye. That is what a
+// crash looks like from the outside, and the only way a test can ask "what do
+// the other pods do about a pod that has died" without killing the test
+// process. The connection goes too, not just the heartbeat: a dead pod that
+// can still publish would make the announcements the test is checking that
+// somebody else makes.
+func (r *RedisBackplane) Abandon() {
+	r.abandonOnce.Do(func() {
+		close(r.abandon)
+		_ = r.rdb.Close()
+	})
+}
+
+func (r *RedisBackplane) Attach(deliver func(roomID string, msg []byte), peer func(Peer)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.deliver = deliver
+	r.deliver, r.peer = deliver, peer
 }
 
 var (
@@ -194,14 +290,15 @@ if c == ARGV[1] then return 0 end
 redis.call('HSET', KEYS[1], 'controller', ARGV[1])
 return 1`)
 
-	// Keeps the earliest "since" this pod already had for the person, so that
-	// a blink does not send somebody to the back of the line.
+	// Dropping keeps the "since" already there, so that a blink does not send
+	// somebody to the back of the line.
 	presenceScript = redis.NewScript(`
-local cur = redis.call('HGET', KEYS[1], ARGV[1])
-local since = ARGV[2]
-if cur then since = string.match(cur, '^(%d+)|') or since end
-local away = '0'
-if ARGV[3] == '0' then away = ARGV[2] end
+local since, away = ARGV[2], '0'
+if ARGV[3] == '0' then
+  local cur = redis.call('HGET', KEYS[1], ARGV[1])
+  if cur then since = string.match(cur, '^(%d+)|') or since end
+  away = ARGV[2]
+end
 redis.call('HSET', KEYS[1], ARGV[1], since .. '|' .. away)
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
 return 1`)
@@ -283,13 +380,13 @@ func (r *RedisBackplane) Unsubscribe(ctx context.Context, roomID string) error {
 	return r.ps.Unsubscribe(ctx, r.channel(roomID))
 }
 
-func (r *RedisBackplane) SetPresence(ctx context.Context, roomID, user string, connected bool, nowMs int64, ttl time.Duration) error {
+func (r *RedisBackplane) SetPresence(ctx context.Context, roomID, user string, connected bool, atMs int64, ttl time.Duration) error {
 	flag := "0"
 	if connected {
 		flag = "1"
 	}
 	return presenceScript.Run(ctx, r.rdb, []string{r.presenceKey(roomID)},
-		r.pod+"|"+user, nowMs, flag, ms(ttl)).Err()
+		r.pod+"|"+user, atMs, flag, ms(ttl)).Err()
 }
 
 func (r *RedisBackplane) ClearPresence(ctx context.Context, roomID, user string) error {
@@ -305,35 +402,43 @@ func (r *RedisBackplane) Presence(ctx context.Context, roomID string) ([]Presenc
 		return nil, nil
 	}
 
-	// Which of the pods that wrote these are still answering? This pod always
-	// is; the others have to have refreshed their key recently.
-	pods := map[string]bool{r.pod: true}
+	// Which of the pods that wrote these are still answering, and when were
+	// the rest last heard from? This pod always is; the others have to have
+	// refreshed their key recently. Zero is alive, -1 is a pod gone so long
+	// that it has been forgotten.
+	pods := map[string]int64{r.pod: 0}
 	var names []string
 	for field := range h {
 		pod, _, _ := strings.Cut(field, "|")
 		if _, seen := pods[pod]; !seen {
-			pods[pod] = false
+			pods[pod] = -1
 			names = append(names, pod)
 		}
 	}
 	if len(names) > 0 {
-		keys := make([]string, len(names))
-		for i, n := range names {
-			keys[i] = r.prefix + "pod:" + n
-		}
-		vals, err := r.rdb.MGet(ctx, keys...).Result()
-		if err != nil {
+		var answering *redis.SliceCmd
+		var lastSeen *redis.FloatSliceCmd
+		if _, err := r.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+			answering = p.MGet(ctx, r.podKeys(names)...)
+			lastSeen = p.ZMScore(ctx, r.podsKey(), names...)
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-		for i, v := range vals {
-			pods[names[i]] = v != nil
+		for i, v := range answering.Val() {
+			if v != nil {
+				pods[names[i]] = 0
+			} else if at := int64(lastSeen.Val()[i]); at > 0 {
+				pods[names[i]] = at
+			}
 		}
 	}
 
 	out := make([]PresenceEntry, 0, len(h))
 	for field, val := range h {
 		pod, user, ok := strings.Cut(field, "|")
-		if !ok || !pods[pod] {
+		diedAt := pods[pod]
+		if !ok || diedAt < 0 {
 			continue
 		}
 		since, away, ok := strings.Cut(val, "|")
@@ -345,19 +450,30 @@ func (r *RedisBackplane) Presence(ctx context.Context, roomID string) ([]Presenc
 		if err1 != nil || err2 != nil {
 			continue
 		}
+		if a == 0 {
+			a = diedAt
+		}
 		out = append(out, PresenceEntry{Pod: pod, User: user, Since: s, Away: a})
 	}
 	return out, nil
 }
 
-// Close says goodbye: the pod's key is deleted so the others stop counting
-// its entries at once instead of after the TTL.
+// Close says goodbye: the others count this pod's people as dropped from now,
+// rather than finding out when the key expires. Dropped, not gone -- a pod
+// closes because it is being replaced, and its people are about to turn up
+// somewhere else.
 func (r *RedisBackplane) Close() error {
 	r.cancel()
-	c, cancel := bpContext()
-	_ = r.rdb.Del(c, r.podKey()).Err()
-	cancel()
 	err := r.ps.Close()
+	// Before the goodbye, or a heartbeat already on its way could land after
+	// it and bring the key back for a whole TTL.
 	r.done.Wait()
+	c, cancel := bpContext()
+	defer cancel()
+	_, _ = r.rdb.Pipelined(c, func(p redis.Pipeliner) error {
+		p.Del(c, r.podKey())
+		p.ZAdd(c, r.podsKey(), redis.Z{Score: float64(time.Now().UnixMilli()), Member: r.pod})
+		return nil
+	})
 	return errors.Join(err, r.rdb.Close())
 }

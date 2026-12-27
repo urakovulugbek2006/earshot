@@ -38,7 +38,13 @@ type Server struct {
 }
 
 func New(s *store.Store, hub *rooms.Hub) *Server {
-	return &Server{store: s, hub: hub, Now: time.Now}
+	server := &Server{store: s, hub: hub, Now: time.Now}
+	hub.OnPresenceLapse(func(roomID string) {
+		if msg := server.membersMessage(roomID); msg != nil {
+			hub.Tell(roomID, msg)
+		}
+	})
+	return server
 }
 
 func (s *Server) Routes() *http.ServeMux {

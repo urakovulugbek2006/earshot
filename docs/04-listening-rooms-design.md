@@ -595,6 +595,13 @@ did not survive contact:
   Also dropped: the leader-pod reaper, which was only there to stop N pods
   broadcasting N leave events; here each pod announces only what it saw.
 - **The clock was the process's.** See ADR-0025 decision 4.
+- **A pod's death is a presence event with nobody left to announce it.** The
+  first version let a dead pod's people vanish from the union, which had three
+  faults, each now a test: a clean shutdown handed the owner's room to a guest,
+  a pod restarted under the same `POD_NAME` kept its predecessor's listeners in
+  the list for ever, and a quiet room was never told that somebody had gone.
+  All three went away with one reading: a pod dying is its people *dropping*,
+  at the time it was last heard from.
 - **A lock per room per pod.** Without it, forty concurrent commands on one pod
   exhausted their compare-and-set retries against each other (the test that
   found it: 40 commands from two pods, `lost the race 8 times`).
@@ -613,16 +620,14 @@ connection through a real server).
 
 ### Still open
 
-- **Nothing announces a pod's death.** Its listeners reconnect and its presence
-  entries expire (15 s), but the other pods only notice at the next arrival or
-  departure, so for up to that long the member list can still show someone who
-  is gone. The fix is a pod-level event on the alive key's expiry, or a sweep.
 - **A message published while a pod's Redis subscription is down is lost, not
   replayed.** Every state message is the whole state, so the next one corrects
   it, but a room that goes quiet stays wrong until somebody does something.
-- **The member gauge is per pod.** `earshot_room_connections_active` counts this
-  pod's sockets; the fleet's number is the sum, which the Prometheus rules do
-  not yet take (they were written for one pod).
+- **Prometheus scrapes one address.** The recording rules sum across pods, but
+  `ops/prometheus/prometheus.yml` lists a single target; a real deployment needs
+  service discovery there.
+- **Presence does not survive Redis losing its data.** State is recreated from
+  the stored row, but nobody re-asserts who is connected until they reconnect.
 - **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
   measures the skew between them; a startup check against Redis `TIME` would.
 - Presence has no "reconnecting" state of its own: a dropped listener is simply

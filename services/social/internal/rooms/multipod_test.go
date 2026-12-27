@@ -209,3 +209,89 @@ func TestWhenRedisIsDownTheRoomStillWorksOnThisPod(t *testing.T) {
 		t.Fatal("a command was accepted with nowhere to record it")
 	}
 }
+
+// A deploy stops pods one at a time, politely. The people on the one going
+// away are about to reconnect somewhere else, which is a blink; treating it as
+// everybody leaving would take the owner's room off them on every release.
+func TestAPodShuttingDownDoesNotTakeItsPeopleWithIt(t *testing.T) {
+	f := newFleet(t)
+	bpA := f.pod(0)
+	a := rooms.NewHubWith(rooms.NewClock(), nil, bpA)
+	b := rooms.NewHubWith(rooms.NewClock(), nil, f.pod(0))
+	b.PresenceGrace = 400 * time.Millisecond
+	id := uuid.NewString()
+	a.Room(id, "owner", "host_only")
+	b.Room(id, "owner", "host_only")
+	a.Join(id, rooms.NewConn("owner"))
+	time.Sleep(3 * time.Millisecond)
+	b.Join(id, rooms.NewConn("guest"))
+
+	_ = bpA.Close()
+	if got, changed := b.Reconcile(id); changed || got != "owner" {
+		t.Fatalf("a pod restarting moved the controls to %q", got)
+	}
+	if got := fmt.Sprint(b.Members(id)); got != "[owner guest]" {
+		t.Fatalf("while the owner is reconnecting the list is %s", got)
+	}
+	// And if they never come back, they are not kept for ever either.
+	time.Sleep(450 * time.Millisecond)
+	if got := fmt.Sprint(b.Members(id)); got != "[guest]" {
+		t.Fatalf("after the grace the list is %s", got)
+	}
+}
+
+// A pod with a configured name comes back under it. The process that comes
+// back holds none of the old one's connections, so its heartbeat must not
+// vouch for them: that would be a listener who can never leave.
+func TestARestartedPodDoesNotVouchForItsPredecessorsPeople(t *testing.T) {
+	f := newFleet(t)
+	named := func() *rooms.RedisBackplane {
+		bp, err := rooms.NewRedisBackplane(rooms.RedisConfig{
+			URL: f.url, Prefix: f.prefix, Pod: "pod-a", AliveTTL: 300 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = bp.Close() })
+		return bp
+	}
+	id := uuid.NewString()
+	before := named()
+	old := rooms.NewHubWith(rooms.NewClock(), nil, before)
+	old.Room(id, "owner", "host_only")
+	old.Join(id, rooms.NewConn("ghost"))
+	before.Abandon()
+
+	again := rooms.NewHubWith(rooms.NewClock(), nil, named())
+	again.PresenceGrace = 500 * time.Millisecond
+	again.Room(id, "owner", "host_only")
+	again.Join(id, rooms.NewConn("guest"))
+	waitFor(t, "the ghost to be let go", func() bool {
+		return fmt.Sprint(again.Members(id)) == "[guest]"
+	})
+}
+
+// Seniority decides who inherits the controls, so it has to outlast the grace
+// of the pod the person used to be on, not just the blink itself.
+func TestSeniorityMovesWithThePersonToAnotherPod(t *testing.T) {
+	hubs := pods(t, 2)
+	a, b := hubs[0], hubs[1]
+	for _, h := range hubs {
+		h.PresenceGrace = 300 * time.Millisecond
+	}
+	id := uuid.NewString()
+	a.Room(id, "owner", "host_only")
+	b.Room(id, "owner", "host_only")
+	first := rooms.NewConn("first")
+	a.Join(id, first)
+	time.Sleep(3 * time.Millisecond)
+	b.Join(id, rooms.NewConn("second"))
+	a.Drop(id, first)
+	time.Sleep(3 * time.Millisecond)
+	b.Join(id, rooms.NewConn("first"))
+
+	time.Sleep(400 * time.Millisecond) // pod a's memory of them has lapsed
+	if got := fmt.Sprint(b.Members(id)); got != "[first second]" {
+		t.Fatalf("the list is %s: moving pods sent the longest-present person to the back", got)
+	}
+}

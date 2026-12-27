@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func replicas(t *testing.T, n int) ([]*httptest.Server, []*api.Server, []*rooms.
 			t.Fatal(err)
 		}
 		hub := rooms.NewHubWith(rooms.NewClock(), nil, bp)
+		hub.PresenceGrace = time.Second
 		t.Cleanup(func() { _ = hub.Close() })
 		s := api.New(store.New(pool), hub)
 		s.Ticket = []byte(testSecret)
@@ -166,24 +168,17 @@ func TestARoomSurvivesTheDeathOfThePodItWasOn(t *testing.T) {
 		t.Fatalf("the controls are with %q after the owner came back", snap.Host)
 	}
 
-	// And the dead pod's account of who was here stops counting. The ghost
-	// was connected only to the pod that died: once that pod has been silent
-	// for its TTL nothing can vouch for them, so they leave the list rather
-	// than haunting it for ever. (Nothing *announces* that: the list is next
-	// sent when somebody arrives or leaves, which is what the late arrival
-	// here is for. A pod dying is not itself an event the others hear about --
-	// listed as open in docs/04.)
-	time.Sleep(700 * time.Millisecond) // comfortably past the 300 ms TTL
-	late := uuid.NewString()
-	c := dial(t, servers[1], id, ticket(apis[1], late))
-	got := map[string]bool{}
-	for _, m := range c.await("snapshot").Members {
-		got[m] = true
-	}
-	// A set, not a sequence: the host's seniority was recorded by the pod that
-	// died, so they come back as a new arrival. That is the price of not
-	// trusting a pod that has stopped answering.
-	if len(got) != 3 || !got[host] || !got[guest] || !got[late] || got[ghost] {
-		t.Fatalf("members after the pod died: %v, want host, guest and late with the ghost gone", got)
+	// The ghost was connected only to the pod that died, and does not come
+	// back. Nobody arrives, nobody leaves, nobody touches anything: the guest
+	// still has to be told, by a pod that worked it out, because the one that
+	// would have said so is the one that died. The host is first in the list
+	// again -- their seniority was not lost with the pod either.
+	want := []string{host, guest}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if got := b.await("members").Members; slices.Equal(got, want) {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the last list the guest was sent is %v, want %v with the ghost %s gone", got, want, ghost)
+		}
 	}
 }
