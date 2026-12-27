@@ -25,7 +25,9 @@ export type RoomState = {
 
 export type RoomEvent =
   | { type: 'state'; state: RoomState }
-  | { type: 'members'; members: string[]; host: string | undefined }
+  // `away` are those of `members` whose connection dropped and who are expected
+  // back; the server gives up on them after half a minute.
+  | { type: 'members'; members: string[]; away: string[]; host: string | undefined }
   | { type: 'clock'; offsetMs: number; rttMs: number }
   | { type: 'drift'; driftMs: number; action: Action }
   | { type: 'status'; status: ConnectionStatus }
@@ -86,6 +88,13 @@ const mono = () => performance.now();
  *  treating "unknown" as "nobody". */
 const hostOf = (msg: Record<string, unknown>): string | undefined =>
   typeof msg['host'] === 'string' && msg['host'] !== '' ? msg['host'] : undefined;
+
+const membersOf = (msg: Record<string, unknown>): RoomEvent => ({
+  type: 'members',
+  members: (msg['members'] as string[] | undefined) ?? [],
+  away: (msg['away'] as string[] | undefined) ?? [],
+  host: hostOf(msg),
+});
 
 type Sample = { offset: number; rtt: number; at: number };
 
@@ -389,7 +398,7 @@ export class RoomSync {
       case 'state': {
         const state = msg['state'] as RoomState | undefined;
         if (msg['members'] !== undefined) {
-          this.o.on({ type: 'members', members: msg['members'] as string[], host: hostOf(msg) });
+          this.o.on(membersOf(msg));
         }
         if (state === undefined) return;
         const resumed =
@@ -407,7 +416,7 @@ export class RoomSync {
         return;
       }
       case 'members':
-        this.o.on({ type: 'members', members: msg['members'] as string[], host: hostOf(msg) });
+        this.o.on(membersOf(msg));
         return;
       case 'error':
         this.o.on({

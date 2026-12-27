@@ -439,12 +439,11 @@ nothing: the read just fails, or times out after twice the heartbeat. So
 | How it ended | What the room is told |
 | --- | --- |
 | Close frame | `Hub.Leave`: gone at once, announced at once |
-| Anything else | `Hub.Drop`: nothing is announced; the person stays in `Members` for `PresenceGrace` (30 s, from the design above) |
+| Anything else | `Hub.Drop`: announced as reconnecting; the person stays in `Members` for `PresenceGrace` (30 s, from the design above) |
 
 A reconnect inside the window removes the "away" mark, and the list the room
 sees afterwards is the one it saw before. If they do not come back, a timer
-announces the shortened list when the window closes. `Sweep` also prunes the
-expired marks, since nothing else would.
+announces the shortened list when the window closes.
 
 The cost is stated in `hub.go`: somebody whose battery dies is listed for 30
 seconds after they stopped hearing anything. That is the same trade the design
@@ -457,8 +456,14 @@ a list with only themselves in it. `TestPresenceArrivesAndLeaves` used to close 
 which is an abrupt drop and so is now (correctly) held; it says goodbye with a
 close frame instead, which is what it had always meant to model.
 
-Not measured: the browser suite (`pnpm e2e:room`) has not been re-run against
-this change, so the end-to-end claim rests on the Go socket tests.
+The thirty seconds are visible now. `members` and `snapshot` carry `away`, the
+subset of the list whose connection dropped and who has not been given up on,
+and the page writes "reconnecting" beside them. It is announced when the
+connection drops, not when somebody next arrives; a client that ignores the
+field still shows the right people. When a whole pod dies there is no drop to
+see, so its people are marked only once its key expires, up to 20 seconds later.
+`pnpm e2e:room` cuts the guest's socket and checks the host's page says so, and
+stops saying so.
 
 ### When the host leaves
 
@@ -613,10 +618,15 @@ drift 0–1 ms, 38 ms on the 400 ms link, the guest took the controls 0.0 s afte
 the host closed the tab. That is a correctness result, not a latency one:
 loopback hides the Redis round trip that a real deployment will pay.
 
+A real `kill -9` of one of two sociald processes, with the default timings and
+three socket clients, two of them on the pod that died: the one that reconnected
+was back on the other pod a second later, `resumed`, with the room still playing
+version 3; the one that did not was shown as reconnecting at 15.2 s and gone at
+25.3 s (30 s after the dead pod's last heartbeat), with nobody touching the room.
+`TestARoomSurvivesTheDeathOfThePodItWasOn` is the same in CI, on short timings.
+
 Not run: a real deployment with Redis on another machine, a Redis failover, or a
-`kill -9` of a sociald under the browser suite (the unit-level equivalent,
-`TestARoomSurvivesTheDeathOfThePodItWasOn`, kills the pod's heartbeat and every
-connection through a real server).
+pod killed under the browser suite.
 
 ### Still open
 
@@ -630,8 +640,6 @@ connection through a real server).
   the stored row, but nobody re-asserts who is connected until they reconnect.
 - **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
   measures the skew between them; a startup check against Redis `TIME` would.
-- Presence has no "reconnecting" state of its own: a dropped listener is simply
-  still in the list for 30 seconds, so the client cannot yet show them dimmed.
 - Chat and `dj_rotation` are designed above and not built.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and

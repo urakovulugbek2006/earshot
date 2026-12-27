@@ -20,6 +20,10 @@ type outbound struct {
 	Type    string       `json:"type"`
 	State   *rooms.State `json:"state,omitempty"`
 	Members []string     `json:"members,omitempty"`
+	// Those of Members whose connection dropped and who have not been given up
+	// on yet. A subset, not a list of its own: a client that ignores this
+	// still shows the right people.
+	Away []string `json:"away,omitempty"`
 	// Who may steer right now. It is the owner until they are gone, then the
 	// longest-present member (Hub.Reconcile). Sent with every member list so
 	// that a client which missed one change is put right by the next
@@ -117,10 +121,11 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.hub.Drop(roomID, conn)
-		// Nothing is announced now: the list has not changed. What does need
-		// saying is the moment it does, if they have not come back by then.
-		// A reconnect in between makes this a no-op repeat of a list the room
-		// already has, which is cheaper than tracking and cancelling timers.
+		// Said twice: now, that they are out of touch, and once the grace has
+		// run out, that they have gone. A reconnect in between makes the second
+		// a no-op repeat of a list the room already has, which is cheaper than
+		// tracking and cancelling timers.
+		s.announcePresence(roomID)
 		time.AfterFunc(s.hub.PresenceGrace+50*time.Millisecond, func() { s.announcePresence(roomID) })
 	}()
 
@@ -166,8 +171,9 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	last, hadLast := lastVersion(r)
 	resumed := hadLast && last == state.Version
 	metrics.Joins.WithLabelValues(joinKind(hadLast, resumed)).Inc()
+	members, away := s.hub.Who(roomID)
 	s.tell(conn, outbound{
-		Type: "snapshot", State: &state, Members: s.hub.Members(roomID),
+		Type: "snapshot", State: &state, Members: members, Away: away,
 		Host: room.Controller(),
 		You:  userID, ServerNowMs: s.hub.NowMs(), Resumed: resumed,
 	})
@@ -317,8 +323,9 @@ func (s *Server) announcePresence(roomID string) {
 // arrived, left or blinked is exactly what decides it.
 func (s *Server) membersMessage(roomID string) []byte {
 	s.hub.Reconcile(roomID)
+	members, away := s.hub.Who(roomID)
 	data, err := json.Marshal(outbound{
-		Type: "members", Members: s.hub.Members(roomID),
+		Type: "members", Members: members, Away: away,
 		Host: s.hub.Controller(roomID), ServerNowMs: s.hub.NowMs(),
 	})
 	if err != nil {

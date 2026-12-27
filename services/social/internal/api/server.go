@@ -39,7 +39,7 @@ type Server struct {
 
 func New(s *store.Store, hub *rooms.Hub) *Server {
 	server := &Server{store: s, hub: hub, Now: time.Now}
-	hub.OnPresenceLapse(func(roomID string) {
+	hub.OnPeerPresence(func(roomID string) {
 		if msg := server.membersMessage(roomID); msg != nil {
 			hub.Tell(roomID, msg)
 		}

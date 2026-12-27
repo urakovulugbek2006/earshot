@@ -47,6 +47,7 @@ export default function RoomPage() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [members, setMembers] = useState<string[]>([]);
+  const [away, setAway] = useState<string[]>([]);
   // Who holds the controls now. Not `room.hostId`: that is the owner, and the
   // controls move when the owner is gone.
   const [host, setHost] = useState<string | null>(null);
@@ -123,6 +124,7 @@ export default function RoomPage() {
               return setRoomState(event.state);
             case 'members':
               setHost(event.host ?? null);
+              setAway(event.away);
               return setMembers(event.members);
             case 'clock':
               return setClock({ offsetMs: event.offsetMs, rttMs: event.rttMs });
@@ -294,9 +296,15 @@ export default function RoomPage() {
           <Panel title="Here now" aside={<Label>{members.length}</Label>}>
             <ul className="p-4 font-mono text-[11px]">
               {members.map((m) => (
-                <li key={m} className="truncate text-muted">
+                <li
+                  key={m}
+                  data-testid="member"
+                  data-away={away.includes(m)}
+                  className="truncate text-muted"
+                >
                   {m === (session.status === 'signed-in' ? session.user.id : '') ? 'you' : m.slice(0, 8)}
                   {m === host && <span className="ml-2 text-accent">host</span>}
+                  {away.includes(m) && <span className="ml-2 text-warn">reconnecting</span>}
                 </li>
               ))}
             </ul>

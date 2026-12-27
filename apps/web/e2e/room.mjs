@@ -213,6 +213,12 @@ try {
   // and the client tells the server which version it had, so a short outage
   // should cost nothing audible at all.
   const beforeCut = await read(guest.page);
+  // Watched from before the cut: it can be over in under a second.
+  const away = host.page.locator('[data-testid="member"][data-away="true"]');
+  const hostWasTold = away
+    .waitFor({ state: 'attached', timeout: 15000 })
+    .then(() => true)
+    .catch(() => false);
   const cut = proxy.cut();
   check(cut > 0, `cut ${cut} open connection(s)`);
 
@@ -225,6 +231,7 @@ try {
     .then(() => true)
     .catch(() => false);
   check(sawTrouble, 'the guest noticed the connection had gone');
+  check(await hostWasTold, 'the host was shown the guest as reconnecting');
 
   // And then come back without being touched.
   await connection
@@ -256,6 +263,7 @@ try {
   const adjusted5 = [a5, b5].map((r) => r.positionMs + (ref5 - r.at) * r.rate);
   const apart5 = Math.abs(adjusted5[0] - adjusted5[1]);
   check(apart5 < BUDGET_MS, `${apart5.toFixed(0)} ms apart after reconnecting`);
+  check((await away.count()) === 0, 'and the host no longer sees anybody reconnecting');
   await guest.page.screenshot({ path: `${SHOTS}/24-room-reconnected.png`, scale: 'css' });
 
   console.log('9. pausing stops both of them');

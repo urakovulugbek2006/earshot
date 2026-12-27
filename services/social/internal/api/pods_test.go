@@ -173,12 +173,19 @@ func TestARoomSurvivesTheDeathOfThePodItWasOn(t *testing.T) {
 	// still has to be told, by a pod that worked it out, because the one that
 	// would have said so is the one that died. The host is first in the list
 	// again -- their seniority was not lost with the pod either.
-	want := []string{host, guest}
+	//
+	// First that the ghost is out of touch, then that they have gone.
+	want, sawAway := []string{host, guest}, false
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		if got := b.await("members").Members; slices.Equal(got, want) {
+		f := b.await("members")
+		sawAway = sawAway || slices.Contains(f.Away, ghost) && slices.Contains(f.Members, ghost)
+		if got := f.Members; slices.Equal(got, want) {
 			break
 		} else if time.Now().After(deadline) {
 			t.Fatalf("the last list the guest was sent is %v, want %v with the ghost %s gone", got, want, ghost)
 		}
+	}
+	if !sawAway {
+		t.Fatal("the ghost went from connected to gone without ever being shown as reconnecting")
 	}
 }

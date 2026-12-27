@@ -30,8 +30,8 @@ type Hub struct {
 
 	mu    sync.RWMutex
 	rooms map[string]*liveRoom
-	// See OnPresenceLapse.
-	lapsed func(roomID string)
+	// See OnPeerPresence.
+	peerPresence func(roomID string)
 }
 
 // liveRoom is this pod's side of a room: the connections it holds. The room's
@@ -140,31 +140,29 @@ func NewHubWith(clock *Clock, m *Metrics, bp Backplane) *Hub {
 	return h
 }
 
-// OnPresenceLapse says what to do about a room whose member list has changed
-// with nobody on this pod having done anything: another pod died, and its
-// people have not come back. Every pod notices for itself, so what it says
+// OnPeerPresence says what to do about a room whose member list has changed
+// with nobody on this pod having done anything: another pod died, or its
+// people have not come back since. Every pod notices for itself, so what it says
 // should go to its own connections (Tell) and not to the fleet.
-func (h *Hub) OnPresenceLapse(announce func(roomID string)) {
+func (h *Hub) OnPeerPresence(announce func(roomID string)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.lapsed = announce
+	h.peerPresence = announce
 }
 
-// peerChanged schedules the announcement a dead pod cannot make. Its people
-// were dropped when it was last heard from, so the list changes when their
-// grace runs out, and it is the same announcement Drop's own timer would have
-// made on that pod. One that comes back (it was only cut off from Redis)
-// changes the list at once.
+// peerChanged makes the announcements a dead pod cannot: the two it would have
+// made for a connection that dropped, that its people are out of touch, and,
+// when their grace runs out, that they have gone. One that comes back (it was
+// only cut off from Redis) needs just the first, which then says the opposite.
 func (h *Hub) peerChanged(p Peer) {
 	h.mu.RLock()
 	grace := h.PresenceGrace
 	h.mu.RUnlock()
-	wait := time.Duration(0)
+	go h.reannounce(p.Pod)
 	if !p.Alive {
-		left := p.LastSeenMs + grace.Milliseconds() - h.NowMs()
-		wait = max(0, time.Duration(left)*time.Millisecond) + 50*time.Millisecond
+		left := time.Duration(p.LastSeenMs+grace.Milliseconds()-h.NowMs()) * time.Millisecond
+		time.AfterFunc(max(0, left)+50*time.Millisecond, func() { h.reannounce(p.Pod) })
 	}
-	time.AfterFunc(wait, func() { h.reannounce(p.Pod) })
 }
 
 // reannounce goes over this pod's occupied rooms and announces the ones that
@@ -172,7 +170,7 @@ func (h *Hub) peerChanged(p Peer) {
 // cost every room in the building a message.
 func (h *Hub) reannounce(pod string) {
 	h.mu.RLock()
-	announce := h.lapsed
+	announce := h.peerPresence
 	h.mu.RUnlock()
 	if announce == nil {
 		return
@@ -557,11 +555,25 @@ func (h *Hub) deliver(roomID string, msg []byte) {
 // order they arrived, so the list is the same on every pod. People whose
 // connection dropped inside PresenceGrace are still listed -- see Drop.
 func (h *Hub) Members(roomID string) []string {
+	members, _ := h.Who(roomID)
+	return members
+}
+
+// Who is Members, and which of them have no connection just now. One call, so
+// that the two lists are of the same moment: read separately, somebody could
+// be away from a room they are not in.
+func (h *Hub) Who(roomID string) (members, away []string) {
 	view, ok := h.presence(roomID)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return view.ordered()
+	members = view.ordered()
+	for _, u := range members {
+		if !view.connected[u] {
+			away = append(away, u)
+		}
+	}
+	return members, away
 }
 
 func (h *Hub) RoomCount() int {

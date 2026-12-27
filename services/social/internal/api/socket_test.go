@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ type frame struct {
 	Type        string `json:"type"`
 	State       *state `json:"state"`
 	Members     []string
+	Away        []string
 	Host        string
 	You         string
 	T0          float64
@@ -330,13 +332,18 @@ func TestAConnectionThatDropsAndReturnsIsNeverListedAsGone(t *testing.T) {
 	}
 
 	_ = b.ws.CloseNow()
+	// The host is told at once that something is wrong with the guest's
+	// connection -- still in the room, not in touch -- rather than being shown
+	// somebody who is there and hears nothing.
+	if f := a.await("members"); len(f.Members) != 2 || !slices.Equal(f.Away, []string{guest}) {
+		t.Fatalf("after the drop: members %v, away %v; want both listed and the guest away", f.Members, f.Away)
+	}
 	back := dialResuming(t, srv, id, join(guest), "1")
-	back.await("snapshot")
-
-	// The next thing the host hears about presence is the reconnect, and it
-	// still has both of them.
-	if f := a.await("members"); len(f.Members) != 2 {
-		t.Fatalf("the host was told the room had %v between the drop and the return", f.Members)
+	if f := back.await("snapshot"); len(f.Members) != 2 || len(f.Away) != 0 {
+		t.Fatalf("on returning: members %v, away %v", f.Members, f.Away)
+	}
+	if f := a.await("members"); len(f.Members) != 2 || len(f.Away) != 0 {
+		t.Fatalf("after the return the host was told members %v, away %v", f.Members, f.Away)
 	}
 
 	// And it is not forever: dropped for good, the guest is listed as gone
