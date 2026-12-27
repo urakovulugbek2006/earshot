@@ -110,7 +110,15 @@ func (c *client) await(kind string) frame {
 // socketRoom opens a room and returns a live server plus a joiner.
 func socketRoom(t *testing.T, permission string) (*httptest.Server, map[string]any, func(user string) string) {
 	t.Helper()
-	s := newServer(t)
+	srv, _, room, join := socketRoomWithHub(t, permission)
+	return srv, room, join
+}
+
+// socketRoomWithHub also returns the hub, for a test that needs to shorten a
+// grace period it would otherwise have to wait out.
+func socketRoomWithHub(t *testing.T, permission string) (*httptest.Server, *rooms.Hub, map[string]any, func(user string) string) {
+	t.Helper()
+	s, hub, _ := newServerWithMetrics(t)
 	srv := httptest.NewServer(s.Routes())
 	t.Cleanup(srv.Close)
 
@@ -128,7 +136,7 @@ func socketRoom(t *testing.T, permission string) (*httptest.Server, map[string]a
 		_ = json.Unmarshal(res.Body.Bytes(), &ticket)
 		return ticket["socketToken"].(string)
 	}
-	return srv, room, join
+	return srv, hub, room, join
 }
 
 func TestTheSocketRefusesEveryoneWithoutAValidTicket(t *testing.T) {
@@ -292,12 +300,56 @@ func TestPresenceArrivesAndLeaves(t *testing.T) {
 		}
 	}
 
-	_ = b.ws.CloseNow()
+	// Saying goodbye is believed at once. A bare CloseNow is not goodbye -- it
+	// is what a dead network looks like from here -- and is the next test.
+	_ = b.ws.Close(websocket.StatusNormalClosure, "")
 	for {
 		f := a.await("members")
 		if len(f.Members) == 1 && f.Members[0] == host {
 			return
 		}
+	}
+}
+
+// A blink is not a departure. The guest's connection dies with no close frame
+// and comes back; the host must never be shown a list without them. Written
+// from the flap: before the presence grace, the host saw "1 here" in between.
+func TestAConnectionThatDropsAndReturnsIsNeverListedAsGone(t *testing.T) {
+	srv, hub, room, join := socketRoomWithHub(t, "open")
+	hub.PresenceGrace = 400 * time.Millisecond
+	id := room["id"].(string)
+	host := room["hostUser"].(string)
+	guest := uuid.NewString()
+
+	a := dial(t, srv, id, join(host))
+	a.await("snapshot")
+	b := dial(t, srv, id, join(guest))
+	b.await("snapshot")
+	for len(a.await("members").Members) != 2 {
+	}
+
+	_ = b.ws.CloseNow()
+	back := dialResuming(t, srv, id, join(guest), "1")
+	back.await("snapshot")
+
+	// The next thing the host hears about presence is the reconnect, and it
+	// still has both of them.
+	if f := a.await("members"); len(f.Members) != 2 {
+		t.Fatalf("the host was told the room had %v between the drop and the return", f.Members)
+	}
+
+	// And it is not forever: dropped for good, the guest is listed as gone
+	// once the grace has run out, and not before.
+	dropped := time.Now()
+	_ = back.ws.CloseNow()
+	for {
+		f := a.await("members")
+		if len(f.Members) == 1 && f.Members[0] == host {
+			break
+		}
+	}
+	if waited := time.Since(dropped); waited < 300*time.Millisecond {
+		t.Fatalf("the guest was listed as gone after %v, inside the grace period", waited)
 	}
 }
 

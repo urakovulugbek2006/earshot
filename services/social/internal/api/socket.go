@@ -91,13 +91,29 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	metrics := s.hub.Metrics()
 	conn := rooms.NewConn(userID)
 	s.hub.Join(roomID, conn)
+	// Whether the browser said goodbye. A close frame is somebody leaving on
+	// purpose -- a closed tab, the page's own close() -- and is believed at
+	// once. Anything else (a cut connection, a read that timed out, a write
+	// that failed) cannot be told from a blink in the network, and is held
+	// for the presence grace so that a reconnect two seconds later is not
+	// shown to the room as a departure and an arrival.
+	said := false
 	// Leave first, announce second, in one defer. Two separate defers run
 	// last-registered-first, which announced the member list while this
 	// connection was still in it -- so the room was never told anybody
 	// had gone.
 	defer func() {
-		s.hub.Leave(roomID, conn)
-		s.announceMembers(roomID)
+		if said {
+			s.hub.Leave(roomID, conn)
+			s.announceMembers(roomID)
+			return
+		}
+		s.hub.Drop(roomID, conn)
+		// Nothing is announced now: the list has not changed. What does need
+		// saying is the moment it does, if they have not come back by then.
+		// A reconnect in between makes this a no-op repeat of a list the room
+		// already has, which is cheaper than tracking and cancelling timers.
+		time.AfterFunc(s.hub.PresenceGrace+50*time.Millisecond, func() { s.announceMembers(roomID) })
 	}()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -153,6 +169,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 		_, data, err := ws.Read(rctx)
 		done()
 		if err != nil {
+			said = websocket.CloseStatus(err) != -1
 			return
 		}
 

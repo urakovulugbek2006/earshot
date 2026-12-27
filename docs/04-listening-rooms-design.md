@@ -422,6 +422,42 @@ The cut is done by the test's own proxy rather than by restarting the
 service, because restarting drops every client at once — a different failure,
 and one that hides whether *this* client recovered.
 
+### Presence, and the flap that reconnection exposed
+
+Once reconnection worked, the member list became the next thing to look wrong:
+a blink in the guest's network showed the host "1 here" and then "2 here" two
+seconds later, which reads as somebody walking out and back in. The server could
+not tell the two apart, because it was treating every dead socket as a goodbye.
+
+The protocol does tell them apart. A browser that leaves on purpose — a closed
+tab, the page's own `close()` — sends a close frame. A network that died sends
+nothing: the read just fails, or times out after twice the heartbeat. So
+`socket.go` now records whether the socket ended with a close frame:
+
+| How it ended | What the room is told |
+| --- | --- |
+| Close frame | `Hub.Leave`: gone at once, announced at once |
+| Anything else | `Hub.Drop`: nothing is announced; the person stays in `Members` for `PresenceGrace` (30 s, from the design above) |
+
+A reconnect inside the window removes the "away" mark, and the list the room
+sees afterwards is the one it saw before. If they do not come back, a timer
+announces the shortened list when the window closes. `Sweep` also prunes the
+expired marks, since nothing else would.
+
+The cost is stated in `hub.go`: somebody whose battery dies is listed for 30
+seconds after they stopped hearing anything. That is the same trade the design
+chose when it preferred "reconnecting" to "gone", and it is bounded.
+
+`TestAConnectionThatDropsAndReturnsIsNeverListedAsGone` drives it over real
+sockets. With the old behaviour put back it fails with what the host used to
+see: *the host was told the room had [host] between the drop and the return* —
+a list with only themselves in it. `TestPresenceArrivesAndLeaves` used to close with `CloseNow`,
+which is an abrupt drop and so is now (correctly) held; it says goodbye with a
+close frame instead, which is what it had always meant to model.
+
+Not measured: the browser suite (`pnpm e2e:room`) has not been re-run against
+this change, so the end-to-end claim rests on the Go socket tests.
+
 ### What is actually exported
 
 `sociald` serves Prometheus metrics on a second port (`METRICS_ADDR`,
@@ -466,7 +502,8 @@ inside the 50 ms dead zone, the degraded phase included.
 
 - One hub per process, so rooms do not yet span replicas. The fan-out seam is
   `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
-- Presence flaps on a reconnect: the member list loses and regains the person.
+- Presence has no "reconnecting" state of its own: a dropped listener is simply
+  still in the list for 30 seconds, so the client cannot yet show them dimmed.
 - Host migration, chat and `dj_rotation` are designed above and not built.
 - Nothing scrapes the metrics yet. There is no Prometheus in the compose file,
   so today they are read with `curl`.

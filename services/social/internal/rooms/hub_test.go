@@ -54,6 +54,70 @@ func TestARoomOutlivesItsLastMemberForTheGracePeriod(t *testing.T) {
 	}
 }
 
+// The flap: a listener's Wi-Fi blinks, and everybody else in the room sees
+// them leave and come back two seconds later. docs/04 says a blip must not
+// remove anyone from the member list; this is the test written from the way
+// it did.
+func TestADroppedListenerStaysInTheListUntilTheGraceRunsOut(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = 50 * time.Millisecond
+	hub.Room("r1", "host", "open")
+	host, guest := rooms.NewConn("host"), rooms.NewConn("guest")
+	hub.Join("r1", host)
+	hub.Join("r1", guest)
+
+	hub.Drop("r1", guest)
+	if got := hub.Members("r1"); len(got) != 2 {
+		t.Fatalf("a dropped connection removed somebody at once: %v", got)
+	}
+
+	// Back inside the grace: one entry, not two, and nothing was ever missing.
+	hub.Join("r1", rooms.NewConn("guest"))
+	if got := hub.Members("r1"); len(got) != 2 {
+		t.Fatalf("after reconnecting the list is %v", got)
+	}
+
+	// Dropped for good, and the grace runs out.
+	hub.Drop("r1", host)
+	time.Sleep(60 * time.Millisecond)
+	got := hub.Members("r1")
+	if len(got) != 1 || got[0] != "guest" {
+		t.Fatalf("the grace ran out and the list is still %v", got)
+	}
+}
+
+// Closing the tab is not a blip. A clean Leave is believed immediately,
+// otherwise every person who clicks "leave" haunts the room for half a minute.
+func TestALeaveIsNotHeldOpen(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = time.Minute
+	hub.Room("r1", "host", "open")
+	host, guest := rooms.NewConn("host"), rooms.NewConn("guest")
+	hub.Join("r1", host)
+	hub.Join("r1", guest)
+
+	hub.Leave("r1", guest)
+	if got := hub.Members("r1"); len(got) != 1 || got[0] != "host" {
+		t.Fatalf("somebody who left is still listed: %v", got)
+	}
+}
+
+// One person on two devices dropping one of them has not gone anywhere.
+func TestDroppingOneOfTwoDevicesAddsNobodyToTheAwayList(t *testing.T) {
+	hub := rooms.NewHub(rooms.NewClock(), nil)
+	hub.PresenceGrace = time.Minute
+	hub.Room("r1", "host", "open")
+	laptop, phone := rooms.NewConn("host"), rooms.NewConn("host")
+	hub.Join("r1", laptop)
+	hub.Join("r1", phone)
+
+	hub.Drop("r1", laptop)
+	hub.Leave("r1", phone) // a clean leave of the last device is believed
+	if got := hub.Members("r1"); len(got) != 0 {
+		t.Fatalf("a clean leave after a drop left %v behind", got)
+	}
+}
+
 // A room somebody is still in is never swept, however long it sits there.
 func TestAnOccupiedRoomIsNeverSwept(t *testing.T) {
 	hub := rooms.NewHub(rooms.NewClock(), nil)

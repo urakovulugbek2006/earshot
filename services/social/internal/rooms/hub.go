@@ -20,6 +20,9 @@ type Hub struct {
 	// which would otherwise have to wait a minute to watch a sweep happen.
 	// Set it before the hub is in use; nothing reads it under a lock.
 	Grace time.Duration
+	// How long somebody whose connection dropped stays in the member list.
+	// PresenceGrace, except in tests, for the same reason as Grace.
+	PresenceGrace time.Duration
 
 	mu    sync.RWMutex
 	rooms map[string]*liveRoom
@@ -35,6 +38,9 @@ type liveRoom struct {
 	// swept. A test caught exactly that.
 	empty   bool
 	emptyAt int64
+	// People whose last connection dropped without saying goodbye, and when,
+	// on the hub's clock. Still listed by Members until PresenceGrace passes.
+	away map[string]int64
 }
 
 // EmptyRoomGrace is how long an empty room is kept before it is forgotten.
@@ -48,6 +54,19 @@ type liveRoom struct {
 // A minute is long enough for a tunnel and short enough that an abandoned
 // room is not held for an afternoon.
 const EmptyRoomGrace = 60 * time.Second
+
+// PresenceGrace is how long a dropped listener stays in the member list.
+//
+// The room's own grace keeps the room; this keeps the *person*. Without it a
+// Wi-Fi blink shows everybody else "left" and then "joined" two seconds later,
+// which reads as someone walking out and back in. docs/04 asks for thirty
+// seconds of "reconnecting" rather than "gone", and the client backoff caps
+// at ten, so a few failed attempts fit well inside it.
+//
+// The price is that somebody whose battery dies is listed for thirty seconds
+// after they stopped hearing anything. A clean close skips the wait entirely
+// (see Leave), so only the cases that cannot be told from a blink pay it.
+const PresenceGrace = 30 * time.Second
 
 // Conn is one browser. The socket layer owns the actual connection; this is
 // the part the hub needs: who it is, and somewhere to put a message.
@@ -92,7 +111,10 @@ func NewHub(clock *Clock, m *Metrics) *Hub {
 	if m == nil {
 		m = NewMetrics(nil)
 	}
-	return &Hub{clock: clock, metrics: m, Grace: EmptyRoomGrace, rooms: map[string]*liveRoom{}}
+	return &Hub{
+		clock: clock, metrics: m, Grace: EmptyRoomGrace, PresenceGrace: PresenceGrace,
+		rooms: map[string]*liveRoom{},
+	}
 }
 
 func (h *Hub) NowMs() int64 { return h.clock.NowMs() }
@@ -112,7 +134,10 @@ func (h *Hub) Room(id, hostUserID, permission string) *Room {
 		live.empty = false
 		return live.room
 	}
-	live := &liveRoom{room: NewRoom(id, hostUserID, permission), members: map[*Conn]struct{}{}}
+	live := &liveRoom{
+		room: NewRoom(id, hostUserID, permission), members: map[*Conn]struct{}{},
+		away: map[string]int64{},
+	}
 	h.rooms[id] = live
 	h.metrics.Rooms.Set(float64(len(h.rooms)))
 	return live.room
@@ -124,6 +149,9 @@ func (h *Hub) Join(roomID string, c *Conn) {
 	if live, ok := h.rooms[roomID]; ok {
 		live.members[c] = struct{}{}
 		live.empty = false
+		// Back, so no longer "away". Also what makes a reconnect invisible:
+		// the list the room saw before the blink is the list it sees after.
+		delete(live.away, c.UserID)
 		h.metrics.Connections.Inc()
 	}
 }
@@ -138,19 +166,49 @@ func (h *Hub) Join(roomID string, c *Conn) {
 func (h *Hub) Leave(roomID string, c *Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.remove(roomID, c, false)
+}
+
+// Drop is Leave for a connection that vanished rather than said goodbye: no
+// close frame, a read that timed out, a write that failed. From here that is
+// indistinguishable from a blink, so the person stays in Members for
+// PresenceGrace unless another of their connections is still open. A
+// connection that did close properly goes through Leave and is believed.
+func (h *Hub) Drop(roomID string, c *Conn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.remove(roomID, c, true)
+}
+
+// remove is the shared half of Leave and Drop; the caller holds the lock.
+func (h *Hub) remove(roomID string, c *Conn, hold bool) {
 	live, ok := h.rooms[roomID]
 	if !ok {
 		return
 	}
-	if _, was := live.members[c]; was {
+	_, was := live.members[c]
+	if was {
 		h.metrics.Connections.Dec()
 	}
 	delete(live.members, c)
 	c.Close()
+	if was && hold && !live.has(c.UserID) {
+		live.away[c.UserID] = h.clock.NowMs()
+	}
 	if len(live.members) == 0 {
 		live.empty = true
 		live.emptyAt = h.clock.NowMs()
 	}
+}
+
+// has reports whether the person still has a connection open.
+func (l *liveRoom) has(userID string) bool {
+	for c := range l.members {
+		if c.UserID == userID {
+			return true
+		}
+	}
+	return false
 }
 
 // Sweep forgets rooms that have been empty for longer than the grace period.
@@ -160,7 +218,15 @@ func (h *Hub) Sweep() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	dropped := 0
+	presenceCutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
 	for id, live := range h.rooms {
+		// Nothing else removes an expired entry, so without this a room that
+		// people keep dropping out of grows a map entry per person for ever.
+		for u, at := range live.away {
+			if at <= presenceCutoff {
+				delete(live.away, u)
+			}
+		}
 		if len(live.members) == 0 && live.empty && live.emptyAt <= cutoff {
 			delete(h.rooms, id)
 			dropped++
@@ -218,7 +284,8 @@ func (h *Hub) Broadcast(roomID string, msg []byte) {
 }
 
 // Members is presence: who is in the room now. Distinct people, because one
-// person with a phone and a laptop is one listener.
+// person with a phone and a laptop is one listener. People whose connection
+// dropped inside PresenceGrace are still listed -- see Drop.
 func (h *Hub) Members(roomID string) []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -227,13 +294,24 @@ func (h *Hub) Members(roomID string) []string {
 		return nil
 	}
 	seen := map[string]struct{}{}
-	out := make([]string, 0, len(live.members))
+	out := make([]string, 0, len(live.members)+len(live.away))
 	for c := range live.members {
 		if _, dup := seen[c.UserID]; dup {
 			continue
 		}
 		seen[c.UserID] = struct{}{}
 		out = append(out, c.UserID)
+	}
+	cutoff := h.clock.NowMs() - h.PresenceGrace.Milliseconds()
+	for u, at := range live.away {
+		if at <= cutoff {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
 	}
 	return out
 }
