@@ -323,7 +323,9 @@ try {
   await type(guest.page, 'said into the void');
   await heard(host.page).nth(1).waitFor({ timeout: 30000 });
   await type(host.page, 'got you');
-  await heard(guest.page).nth(2).waitFor({ timeout: 5000 });
+  // Both of them. They are on different pods, and nothing says that whoever
+  // typed a line hears it back before the other one does.
+  for (const who of [host, guest]) await heard(who.page).nth(2).waitFor({ timeout: 5000 });
   const said = [markup, 'said into the void', 'got you'];
   const [onHost, onGuest] = [await bodies(host.page), await bodies(guest.page)];
   check(
