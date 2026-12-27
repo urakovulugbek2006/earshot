@@ -141,7 +141,7 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, key string) {
 	// until then is what makes a CDN worth having -- see sign.Window for why
 	// the expiry is rounded so that two listeners share one URL.
 	if expires, err := expiryOf(r); err == nil {
-		if secs := int(time.Until(expires).Seconds()); secs > 0 {
+		if secs := int(expires.Sub(s.Now()).Seconds()); secs > 0 {
 			w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(secs)+", immutable")
 		}
 	}
