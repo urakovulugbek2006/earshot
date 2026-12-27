@@ -1,8 +1,9 @@
 # ADR-0023: a room outlives its last listener by a minute
 
 **Status:** Accepted · **Date:** 2026-12-12 · **Decided by:** Ulugbek
-**Qualifies:** [ADR-0001](0001-server-authoritative-sync.md) — the server
-owns the clock, so the server is also what forgets it.
+**Qualifies:** *Core decision: the server owns the clock* in
+[docs/04](../04-listening-rooms-design.md) — the server owns the clock, so the
+server is also what forgets it.
 
 ## Context
 
