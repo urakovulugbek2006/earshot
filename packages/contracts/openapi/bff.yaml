@@ -678,7 +678,8 @@ paths:
       description: |
         Codes do not expire — an expiry breaks a room that is still in use.
         Rotating is the same control with a better failure mode: the host
-        chooses the moment, and nobody already inside is thrown out.
+        chooses the moment, and nobody already inside is thrown out: they can
+        come back by the room's id. Whoever left before the change cannot.
       responses:
         '200':
           description: Rotated.
@@ -686,6 +687,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /rooms/{roomId}/removed:
     get:
@@ -748,16 +750,17 @@ paths:
             schema:
               type: object
               description: |
-                An invite code, or -- for the host coming back to a room
-                they opened -- its id. The host pasting their own code back
-                to themselves is a step with no purpose.
+                An invite code, or the room's id for those who may come back
+                without one: the host, and whoever was inside when the code
+                was last changed. A client that has both sends both, since it
+                cannot know whether its code still works.
               minProperties: 1
               properties:
                 inviteCode: { type: string, minLength: 16, maxLength: 64 }
                 roomId:
                   type: string
                   format: uuid
-                  description: Accepted only from the room's host.
+                  description: Used when there is no code, or the code is no longer one.
       responses:
         '200':
           description: |

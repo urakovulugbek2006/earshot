@@ -109,9 +109,39 @@ func (s *Store) CloseRoom(ctx context.Context, id, byUserID string) error {
 // RotateInviteCode replaces the code without disturbing anyone inside.
 // Codes do not expire -- an expiry breaks a room that is still in use --
 // so this is the same control with a better failure mode.
-func (s *Store) RotateInviteCode(ctx context.Context, id, byUserID string) (Room, error) {
-	return scan(s.pool.QueryRow(ctx,
-		`update social.rooms set invite_code = $3
-		  where id = $1 and host_user_id = $2 and closed_at is null
-		 returning `+columns, id, byUserID, NewInviteCode()))
+//
+// inside is who that is. They may come back without the new code; anybody let
+// off by an earlier change and no longer here may not, or a room would
+// collect people who can never be shut out by changing it.
+func (s *Store) RotateInviteCode(ctx context.Context, id, byUserID string, inside []string) (Room, error) {
+	var room Room
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if room, err = scan(tx.QueryRow(ctx,
+			`update social.rooms set invite_code = $3
+			  where id = $1 and host_user_id = $2 and closed_at is null
+			 returning `+columns, id, byUserID, NewInviteCode())); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from social.room_admissions where room_id = $1`, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`insert into social.room_admissions (room_id, user_id)
+			 select $1, unnest($2::uuid[]) on conflict do nothing`, id, inside)
+		return err
+	})
+	return room, err
+}
+
+// MayReturn reports whether somebody can come back to a room without its
+// code: the owner always, and whoever was inside when it last changed.
+func (s *Store) MayReturn(ctx context.Context, room Room, userID string) (out bool, err error) {
+	if room.HostUserID == userID {
+		return true, nil
+	}
+	err = s.pool.QueryRow(ctx,
+		`select exists (select 1 from social.room_admissions where room_id = $1 and user_id = $2)`,
+		room.ID, userID).Scan(&out)
+	return out, err
 }

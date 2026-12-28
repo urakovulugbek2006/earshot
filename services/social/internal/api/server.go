@@ -9,6 +9,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -216,7 +217,13 @@ func (s *Server) rotateInviteCode(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "forbidden", "Only the host can rotate the code")
 		return
 	}
-	rotated, err := s.store.RotateInviteCode(r.Context(), room.ID, user)
+	inside, err := s.hub.Present(room.ID)
+	if err != nil {
+		// Changed without knowing who is here, it would shut them all out.
+		fail(w, http.StatusServiceUnavailable, "internal", "Could not change the code. Try again.")
+		return
+	}
+	rotated, err := s.store.RotateInviteCode(r.Context(), room.ID, user, inside)
 	if errors.Is(err, store.ErrNotFound) {
 		fail(w, http.StatusNotFound, "not_found", "No such room")
 		return
@@ -226,6 +233,31 @@ func (s *Server) rotateInviteCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toJSON(rotated, true))
+}
+
+// admit finds the room somebody is asking for, by its code or, for those who
+// may return without one, by its id. A client that has both sends both: it
+// cannot know whether the code it came in with has been changed since.
+func (s *Server) admit(ctx context.Context, user, code, roomID string) (store.Room, error) {
+	if code != "" {
+		room, err := s.store.RoomByInviteCode(ctx, code)
+		if !errors.Is(err, store.ErrNotFound) || roomID == "" {
+			return room, err
+		}
+	}
+	if _, err := uuid.Parse(roomID); err != nil {
+		return store.Room{}, store.ErrNotFound
+	}
+	room, err := s.store.Room(ctx, roomID)
+	if err != nil {
+		return store.Room{}, err
+	}
+	if may, err := s.store.MayReturn(ctx, room, user); err != nil {
+		return store.Room{}, err
+	} else if !may || room.Closed() {
+		return store.Room{}, store.ErrNotFound
+	}
+	return room, nil
 }
 
 // join trades an invite code for a ticket to the socket.
@@ -248,22 +280,11 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var room store.Room
-	var err error
-	switch {
-	case body.InviteCode != "":
-		room, err = s.store.RoomByInviteCode(r.Context(), body.InviteCode)
-	case body.RoomID != "":
-		// The host rejoining their own room without pasting their own code
-		// back to themselves. Anyone else needs the code.
-		room, err = s.store.Room(r.Context(), body.RoomID)
-		if err == nil && (room.HostUserID != user || room.Closed()) {
-			err = store.ErrNotFound
-		}
-	default:
+	if body.InviteCode == "" && body.RoomID == "" {
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "An invite code, please")
 		return
 	}
+	room, err := s.admit(r.Context(), user, body.InviteCode, body.RoomID)
 	if errors.Is(err, store.ErrNotFound) {
 		// A wrong code and a closed room are the same answer. Telling them
 		// apart tells a stranger which codes are real.

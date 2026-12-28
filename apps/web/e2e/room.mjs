@@ -373,7 +373,19 @@ try {
   check(true, 'let back in, they are');
   await host.page.getByRole('button', { name: 'Pause' }).click();
 
-  console.log('12. the host leaves, and the room is not left with nobody at the controls');
+  console.log('12. the host changes the code, and nobody inside notices');
+  const oldCode = await host.page.locator('[data-testid="invite-code"]').textContent();
+  await host.page.getByRole('button', { name: 'Change the code' }).click();
+  await host.page
+    .locator('[data-testid="invite-code"]')
+    .filter({ hasNotText: oldCode })
+    .waitFor({ timeout: 5000 });
+  // The link in the guest's address bar still has the old one.
+  await guest.page.reload({ waitUntil: 'networkidle' });
+  await guest.page.locator('[data-testid="member"]').nth(1).waitFor({ timeout: 10000 });
+  check(guest.page.url().includes(oldCode), 'the guest reloads with the old code, and is let back in');
+
+  console.log('13. the host leaves, and the room is not left with nobody at the controls');
   // Until now the guest has had no controls at all: this is the panel that
   // only somebody who may steer is shown.
   const guestLoad = guest.page.getByRole('button', { name: /^Load / }).first();

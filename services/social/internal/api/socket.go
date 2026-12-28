@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -255,6 +256,11 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "load", "play", "pause", "seek":
+			if !s.hub.MaySteer(roomID, userID) {
+				metrics.Commands.WithLabelValues(msg.Type, "too_fast").Inc()
+				s.tell(conn, outbound{Type: "error", Code: "commands_too_fast", Detail: commandsTooFast})
+				continue
+			}
 			// To everyone, including the sender: the server's version of
 			// events is the only one, and a client that applied its own
 			// command optimistically has to be corrected by the same
@@ -278,6 +284,9 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
+
+var commandsTooFast = fmt.Sprintf("That is more than %d changes in %.0f seconds. Wait a moment.",
+	rooms.CommandLimit, rooms.CommandWindow.Seconds())
 
 // lastVersion reads the version a returning client says it has. Absent,
 // empty, negative or not a number all mean "I am new here", which is the

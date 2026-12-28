@@ -621,6 +621,41 @@ func (h *Hub) Who(roomID string) (members, away []string) {
 	return members, away
 }
 
+// Present is everybody in the room whichever pod they are on, asked of the
+// shared state and nothing else. Who answers with whatever this pod knows when
+// that is out of reach, which is right for a member list and wrong for a
+// decision about who gets to stay.
+func (h *Hub) Present(roomID string) ([]string, error) {
+	ctx, cancel := bpContext()
+	defer cancel()
+	entries, err := h.bp.Presence(ctx, roomID)
+	if err != nil {
+		h.bpFailed("presence", err)
+		return nil, err
+	}
+	return viewOf(entries, h.NowMs(), h.PresenceGrace).ordered(), nil
+}
+
+// How often one person may steer one room, over all their tabs and every pod.
+// Every accepted command makes every client in the room re-seek, so this is
+// about everybody else's ears more than the server's load.
+const (
+	CommandLimit  = 10
+	CommandWindow = 10 * time.Second
+)
+
+// MaySteer counts one command against somebody's allowance, and reports
+// whether there was any left.
+func (h *Hub) MaySteer(roomID, userID string) bool {
+	ctx, cancel := bpContext()
+	defer cancel()
+	ok, err := h.bp.Spend(ctx, roomID, userID, h.NowMs(), CommandLimit, CommandWindow)
+	h.bpFailed("spend", err)
+	// Unanswered is not a refusal. The command needs the same store, and says
+	// what is actually wrong when it fails.
+	return ok || err != nil
+}
+
 func (h *Hub) RoomCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

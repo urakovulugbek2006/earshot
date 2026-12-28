@@ -83,6 +83,11 @@ type Backplane interface {
 	// the room outlives its grace period only when it is actually empty.
 	KeepRoom(ctx context.Context, roomID string, ttl time.Duration) error
 
+	// Spend uses one of somebody's limit actions per window, and reports
+	// whether they had one. A refusal costs nothing, so that trying again too
+	// early does not put off the moment it works.
+	Spend(ctx context.Context, roomID, user string, atMs int64, limit int, window time.Duration) (bool, error)
+
 	// Publish delivers msg to every pod's local members of the room,
 	// including this one's. Delivery happens by way of the Attach callback.
 	Publish(ctx context.Context, roomID string, msg []byte) error

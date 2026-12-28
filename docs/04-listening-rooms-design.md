@@ -706,13 +706,40 @@ back a message of their own.
   refusal is not one, and the client now pauses on any refused join.
 - **It can be undone.** The owner sees who was removed and can let them back in.
 - **It is weak against somebody determined**, who still has the code and can
-  open another account. Rotating the code answers that, at the price that
-  people inside with the old one cannot reconnect either.
+  open another account. Changing the code answers that; see below.
 
 This also turned up a fault in what "a slow client is dropped" meant. The hub
 closed the connection's outgoing half and the socket stayed open: heartbeats
 kept it alive, it stayed on the member list, and it never heard another word.
 The writer stopping now ends the connection, and the client reconnects.
+
+### Changing the code
+
+"Nobody inside is thrown out" was true of the change and false a moment later.
+A page comes back by the code in its link, so the first reload or dropped
+connection after a change was refused, and the owner's remedy for one unwanted
+guest slowly emptied the room.
+
+- **The change writes down who is inside** (`room_admissions`), and they may
+  come back by the room's id. Read from the shared presence, so the 30 s grace
+  counts: somebody in a tunnel at that moment is inside.
+- **Each change replaces the list.** Kept from one to the next it would collect
+  people whom no change could ever shut out.
+- **If the shared presence cannot be read, the code is not changed.** The member
+  list falls back to what one pod knows; here that would shut out everybody on
+  the others.
+- **The client sends the code and the id together**, because it cannot know
+  whether its code still works.
+- Somebody who has a ticket and has not connected yet is not inside. They get
+  in, and need the new code the next time.
+
+### The limit on steering
+
+Ten commands in ten seconds, per person and room, over all their tabs and every
+pod. It slides: a counter that starts afresh every ten seconds would let twenty
+through in one. A refused command is not counted, and costs the room nothing;
+an accepted one makes every client re-seek, which is what this protects.
+Commands that change nothing are counted too, since they are still announced.
 
 ### Still open
 
@@ -726,16 +753,13 @@ The writer stopping now ends the connection, and the client reconnects.
   the stored row, but nobody re-asserts who is connected until they reconnect.
 - **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
   measures the skew between them; a startup check against Redis `TIME` would.
-- `dj_rotation` is designed above and not built; neither is the limit of 10
-  playback commands in 10 s. The chat limit exists, the playback one does not,
-  so somebody who may steer can still flood the room with commands.
+- `dj_rotation` is designed above and not built.
 - **A name changed in another tab is not seen until its owner comes back into
   the room.** Nothing announces a rename; see *Names* above.
 - **A message removed while somebody is away, and older than the last 50, stays
   on their page** until they reload: history is how they would hear of it.
 - Removing a person removes the account, not the human, and leaves what they
-  said; see *Moderation* above. There is no button for rotating the invite code
-  yet, only the endpoint.
+  said; see *Moderation* above.
 - Alerting. Prometheus now scrapes the metrics and records the three numbers
   that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
   no dashboard beyond Prometheus's own graph page.

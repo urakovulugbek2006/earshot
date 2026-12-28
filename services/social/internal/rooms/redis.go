@@ -136,6 +136,10 @@ func (r *RedisBackplane) podsKey() string { return r.prefix + "pods" }
 func (r *RedisBackplane) stateKey(room string) string {
 	return r.prefix + "room:" + room + ":state"
 }
+func (r *RedisBackplane) spentKey(room, user string) string {
+	return r.stateKey(room) + ":spent:" + user
+}
+
 func (r *RedisBackplane) presenceKey(room string) string {
 	return r.prefix + "room:" + room + ":presence"
 }
@@ -291,6 +295,17 @@ if c == ARGV[1] then return 0 end
 redis.call('HSET', KEYS[1], 'controller', ARGV[1])
 return 1`)
 
+	// The newest first, never more than the limit of them: the last one in the
+	// list is the one that has to be out of the window.
+	spendScript = redis.NewScript(`
+local limit = tonumber(ARGV[2])
+local oldest = redis.call('LINDEX', KEYS[1], limit - 1)
+if oldest and tonumber(ARGV[1]) - tonumber(oldest) < tonumber(ARGV[3]) then return 0 end
+redis.call('LPUSH', KEYS[1], ARGV[1])
+redis.call('LTRIM', KEYS[1], 0, limit - 1)
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return 1`)
+
 	// Dropping keeps the "since" already there, so that a blink does not send
 	// somebody to the back of the line.
 	presenceScript = redis.NewScript(`
@@ -407,6 +422,10 @@ func (r *RedisBackplane) ForgetPerson(ctx context.Context, roomID, user string) 
 		return nil
 	}
 	return r.rdb.HDel(ctx, r.presenceKey(roomID), theirs...).Err()
+}
+
+func (r *RedisBackplane) Spend(ctx context.Context, roomID, user string, atMs int64, limit int, window time.Duration) (bool, error) {
+	return spendScript.Run(ctx, r.rdb, []string{r.spentKey(roomID, user)}, atMs, limit, ms(window)).Bool()
 }
 
 func (r *RedisBackplane) Presence(ctx context.Context, roomID string) ([]PresenceEntry, error) {

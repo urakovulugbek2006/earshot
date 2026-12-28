@@ -176,7 +176,7 @@ const fakeSocial: SocialClient = {
     return { ok: true, status: 204, body: null };
   },
   join: async ({ userId, inviteCode, roomId }) => {
-    social.calls.push({ what: 'join', userId, arg: inviteCode ?? roomId });
+    social.calls.push({ what: 'join', userId, arg: [inviteCode, roomId].filter(Boolean).join(' ') });
     if (inviteCode === 'c'.repeat(32)) {
       return {
         ok: false,
@@ -514,6 +514,16 @@ describe('rooms', () => {
     assert.deepEqual(social.calls, [{ what: 'createRoom', userId, arg: 'Friday night' }]);
     // The host gets the code back, because social decided to send it.
     assert.equal(res.json().inviteCode.length, 32);
+  });
+
+  it('passes on both the code and the id, because the code may have been changed', async () => {
+    const { userId, headers } = await signedIn();
+    social.calls.length = 0;
+    const payload = { inviteCode: 'a'.repeat(32), roomId: aRoom.id };
+    await app.inject({ method: 'POST', url: '/api/v1/rooms/join', headers, payload });
+    assert.deepEqual(social.calls, [
+      { what: 'join', userId, arg: `${payload.inviteCode} ${aRoom.id}` },
+    ]);
   });
 
   it('says who is removing and who is removed, the right way round', async () => {

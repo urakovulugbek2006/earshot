@@ -22,6 +22,8 @@ type localRoom struct {
 	snap     Snapshot
 	expires  time.Time
 	presence map[string]PresenceEntry
+	// When each person's last few commands were, oldest first.
+	spent map[string][]int64
 }
 
 const localPod = "local"
@@ -60,6 +62,7 @@ func (l *LocalBackplane) InitRoom(_ context.Context, roomID, owner string, ttl t
 		r = &localRoom{
 			snap:     Snapshot{State: State{Version: 1, Status: Paused}, Controller: owner},
 			presence: map[string]PresenceEntry{},
+			spent:    map[string][]int64{},
 		}
 		l.rooms[roomID] = r
 	}
@@ -165,6 +168,24 @@ func (l *LocalBackplane) ClearPresence(_ context.Context, roomID, user string) e
 
 func (l *LocalBackplane) ForgetPerson(ctx context.Context, roomID, user string) error {
 	return l.ClearPresence(ctx, roomID, user)
+}
+
+func (l *LocalBackplane) Spend(_ context.Context, roomID, user string, atMs int64, limit int, window time.Duration) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := l.live(roomID)
+	if r == nil {
+		return false, ErrRoomGone
+	}
+	spent := r.spent[user]
+	if len(spent) >= limit {
+		if atMs-spent[len(spent)-limit] < window.Milliseconds() {
+			return false, nil
+		}
+		spent = spent[len(spent)-limit+1:]
+	}
+	r.spent[user] = append(spent, atMs)
+	return true, nil
 }
 
 func (l *LocalBackplane) Presence(_ context.Context, roomID string) ([]PresenceEntry, error) {

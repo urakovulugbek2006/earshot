@@ -54,6 +54,7 @@ export default function RoomPage() {
   const [chat, setChat] = useState<ChatLine[]>([]);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [removed, setRemoved] = useState<string[]>([]);
+  const [changingCode, setChangingCode] = useState(false);
   // Who holds the controls now. Not `room.hostId`: that is the owner, and the
   // controls move when the owner is gone.
   const [host, setHost] = useState<string | null>(null);
@@ -106,13 +107,15 @@ export default function RoomPage() {
       const res = await authedFetch('/rooms/join', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(code === null ? { roomId } : { inviteCode: code }),
+        // The code from the link may have been changed since. The id is for
+        // coming back without it, which the server allows to those who were here.
+        body: JSON.stringify(code === null ? { roomId } : { roomId, inviteCode: code }),
       });
       if (res.status === 403) {
         return { refused: ((await res.json()) as { title: string }).title };
       }
       if (res.status === 401 || res.status === 404) {
-        return { refused: 'That room is no longer open.' };
+        return { refused: 'That room is closed, or its invite code has changed.' };
       }
       if (!res.ok) throw new Error(`join: ${res.status}`);
       const body = (await res.json()) as { room: Room; socketUrl: string; socketToken: string };
@@ -139,6 +142,8 @@ export default function RoomPage() {
         on: (event) => {
           switch (event.type) {
             case 'state':
+              // Whatever was refused is over once something is accepted.
+              setError(null);
               return setRoomState(event.state);
             case 'members':
               setHost(event.host ?? null);
@@ -217,6 +222,16 @@ export default function RoomPage() {
     const res = await authedFetch(`${door}/${person}`, { method }).catch(() => null);
     if (res === null || !res.ok) setError('That did not work. Try again.');
     await readRemoved().catch(() => {});
+  };
+
+  const changeCode = async () => {
+    setChangingCode(true);
+    const res = await authedFetch(`/rooms/${roomId}/invite-code`, { method: 'POST' }).catch(
+      () => null
+    );
+    if (res?.ok) setRoom((await res.json()) as Room);
+    else setError('The code was not changed. Try again.');
+    setChangingCode(false);
   };
 
   const you = session.status === 'signed-in' ? session.user.id : '';
@@ -424,7 +439,8 @@ export default function RoomPage() {
             <Panel title="Invite">
               <div className="p-4">
                 <p className="text-[11.5px] text-muted">
-                  Anyone with this can come in. It does not expire; rotate it instead.
+                  Anyone with this can come in. It does not expire. Changing it keeps out
+                  whoever has the old one, and nobody who is here now.
                 </p>
                 <code
                   data-testid="invite-code"
@@ -432,6 +448,16 @@ export default function RoomPage() {
                 >
                   {room.inviteCode}
                 </code>
+                <div className="mt-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={changingCode}
+                    onClick={() => void changeCode()}
+                  >
+                    Change the code
+                  </Button>
+                </div>
               </div>
             </Panel>
           </div>

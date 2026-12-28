@@ -210,6 +210,32 @@ func TestBackplaneAnnouncesASwapInTheSameStep(t *testing.T) {
 	})
 }
 
+func TestBackplaneSpendIsASlidingWindowPerPersonAndRoom(t *testing.T) {
+	eachBackplane(t, func(t *testing.T, bp rooms.Backplane) {
+		room, other := uuid.NewString(), uuid.NewString()
+		_ = bp.InitRoom(ctx, room, "o", time.Minute)
+		_ = bp.InitRoom(ctx, other, "o", time.Minute)
+		spend := func(room, user string, atMs int64, want bool) {
+			t.Helper()
+			if got, err := bp.Spend(ctx, room, user, atMs, 3, 10*time.Second); err != nil || got != want {
+				t.Fatalf("at %d ms: %v (%v), want %v", atMs, got, err, want)
+			}
+		}
+		spend(room, "u", 0, true)
+		spend(room, "u", 9000, true)
+		spend(room, "u", 9001, true)
+		spend(room, "u", 9002, false)
+		spend(room, "someone-else", 9002, true)
+		spend(other, "u", 9002, true)
+		// Only the first has left the window. A counter that starts afresh
+		// every ten seconds would allow three more here, five in a second.
+		spend(room, "u", 10_000, true)
+		spend(room, "u", 10_001, false)
+		// The refusals above were not counted, or this would be one as well.
+		spend(room, "u", 19_000, true)
+	})
+}
+
 // --- Redis only: what only exists with more than one pod ---
 
 func TestAMessagePublishedOnOnePodReachesTheSubscribedOnes(t *testing.T) {
