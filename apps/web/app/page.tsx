@@ -77,12 +77,15 @@ export default function Home() {
                 Joined {new Date(state.user.createdAt).toLocaleDateString()}
               </p>
               <NameForm key={state.user.id} name={state.user.displayName} />
-              <div className="mt-5 flex gap-2">
+              <div className="mt-5 flex flex-wrap gap-2">
                 <Button variant="ghost" onClick={() => void signOut()}>
                   Sign out
                 </Button>
                 <Link href="/listen">
                   <Button variant="accent">Listen</Button>
+                </Link>
+                <Link href="/library">
+                  <Button variant="ghost">Library</Button>
                 </Link>
                 <Link href="/rooms">
                   <Button variant="ghost">Rooms</Button>

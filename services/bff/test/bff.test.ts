@@ -9,7 +9,7 @@
  */
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 
 import { migrate } from '@earshot/migrate';
@@ -28,7 +28,7 @@ import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
 import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
-import type { Room, RoomTicket, SocialClient } from '../src/social-client.ts';
+import type { LibraryClient, Room, RoomTicket, SocialClient } from '../src/social-client.ts';
 
 const MIGRATIONS = new URL('../../identity/migrations', import.meta.url).pathname;
 const SECRET = 'test-secret-at-least-32-chars-long';
@@ -95,12 +95,25 @@ const aTrack: Track = {
   artists: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Nazira', role: 'primary' }],
 };
 
-const asked: { listTracks: unknown[]; playback: string[] } = { listTracks: [], playback: [] };
+const asked: { listTracks: unknown[]; playback: string[]; tracksById: number[] } = {
+  listTracks: [],
+  playback: [],
+  tracksById: [],
+};
+
+const withdrawn = '99999999-9999-4999-8999-999999999999';
+let catalogIsDown = false;
 
 const fakeCatalog: CatalogClient = {
   listTracks: async (query) => {
     asked.listTracks.push(query);
     return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } as TrackPage };
+  },
+  tracksById: async (ids) => {
+    if (catalogIsDown) return { ok: false, status: 503, problem: null };
+    asked.tracksById.push(ids.length);
+    const items = ids.filter((id) => id !== withdrawn).map((id) => ({ ...aTrack, id }));
+    return { ok: true, status: 200, body: { items, nextCursor: null } };
   },
   track: async (trackId) =>
     trackId === aTrack.id
@@ -197,6 +210,54 @@ const fakeSocial: SocialClient = {
   },
 };
 
+/**
+ * The other half of social-svc, the same way: every call is written down, and
+ * what it answers is whatever the test put in `shelf`.
+ */
+const shelf: { calls: unknown[][]; tracks: string[]; liked: string[]; down: boolean } = {
+  calls: [],
+  tracks: [],
+  liked: [],
+  down: false,
+};
+const aPlaylist = {
+  id: '77777777-7777-4777-8777-777777777777',
+  ownerId: aRoom.hostId,
+  title: 'Tun',
+  description: null,
+  visibility: 'private' as const,
+  trackCount: 0,
+  updatedAt: '2026-12-28T00:00:00Z',
+};
+const entry = (trackId: string, i = 0) => ({
+  id: `88888888-8888-4888-8888-${String(i).padStart(12, '0')}`,
+  sortKey: 'V',
+  trackId,
+  addedAt: '2026-12-28T00:00:00Z',
+});
+const answered =
+  <A extends unknown[], T>(what: string, status: number, body: (...args: A) => T) =>
+  async (...args: A): Promise<Answer<T>> => {
+    shelf.calls.push([what, ...args]);
+    if (shelf.down) throw new Error('timed out');
+    return { ok: true, status, body: body(...args) };
+  };
+
+const fakeLibrary: LibraryClient = {
+  playlists: answered('playlists', 200, () => ({ items: [aPlaylist], nextCursor: 'next' })),
+  createPlaylist: answered('createPlaylist', 201, () => aPlaylist),
+  playlist: answered('playlist', 200, () => ({ ...aPlaylist, items: shelf.tracks.map(entry) })),
+  updatePlaylist: answered('updatePlaylist', 200, () => aPlaylist),
+  deletePlaylist: answered('deletePlaylist', 204, () => null),
+  addItem: answered('addItem', 201, () => entry(aTrack.id)),
+  moveItem: answered('moveItem', 200, () => entry(aTrack.id)),
+  removeItem: answered('removeItem', 204, () => null),
+  likes: answered('likes', 200, () => ({ items: shelf.tracks, nextCursor: null })),
+  likedAmong: answered('likedAmong', 200, () => ({ trackIds: shelf.liked })),
+  like: answered('like', 204, () => null),
+  unlike: answered('unlike', 204, () => null),
+};
+
 before(async () => {
   db = new PGlite();
   const sql = db as unknown as Sql;
@@ -216,6 +277,7 @@ before(async () => {
     identity: injectingClient(identity),
     catalog: fakeCatalog,
     social: fakeSocial,
+    library: fakeLibrary,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
   });
@@ -583,5 +645,131 @@ describe('rooms', () => {
     const res = await app.inject({ method: 'DELETE', url: `/api/v1/rooms/${aRoom.id}`, headers });
     assert.equal(res.statusCode, 204);
     assert.equal(res.body, '');
+  });
+});
+
+describe('the library', () => {
+  const API = '/api/v1';
+  const at = `${API}/playlists/${aPlaylist.id}`;
+  const item = `${at}/items/${entry(aTrack.id).id}`;
+  let userId: string;
+  let headers: Record<string, string>;
+
+  before(async () => {
+    const { user, accessToken } = (await register()).json();
+    userId = user.id;
+    headers = { authorization: `Bearer ${accessToken}` };
+  });
+
+  beforeEach(() => {
+    Object.assign(shelf, { calls: [], tracks: [], liked: [], down: false });
+    asked.tracksById.length = 0;
+    catalogIsDown = false;
+  });
+
+  it('needs a session for every route', async () => {
+    for (const [method, url] of [
+      ['GET', `${API}/me/playlists`],
+      ['GET', `${API}/me/likes`],
+      ['POST', `${API}/playlists`],
+      ['GET', at],
+      ['PATCH', at],
+      ['DELETE', at],
+      ['POST', `${at}/items`],
+      ['PATCH', item],
+      ['DELETE', item],
+      ['PUT', `${API}/tracks/${aTrack.id}/like`],
+      ['DELETE', `${API}/tracks/${aTrack.id}/like`],
+    ] as const) {
+      const res = await app.inject({ method, url, payload: {} });
+      assert.equal(res.statusCode, 401, `${method} ${url}`);
+    }
+    assert.deepEqual(shelf.calls, []);
+  });
+
+  it('forwards who is asking, and what for, in that order', async () => {
+    const to = { after: aTrack.id, before: null };
+    await app.inject({ method: 'PATCH', url: at, headers, payload: { description: null } });
+    await app.inject({ method: 'PATCH', url: item, headers, payload: to });
+    await app.inject({ method: 'DELETE', url: item, headers });
+    await app.inject({ url: `${API}/me/playlists?limit=5&cursor=abc`, headers });
+    assert.deepEqual(
+      // Cloned, because Fastify's query object has no prototype.
+      structuredClone(shelf.calls.filter(([what]) => what !== 'likedAmong')),
+      [
+        ['updatePlaylist', userId, aPlaylist.id, { description: null }],
+        ['moveItem', userId, aPlaylist.id, entry(aTrack.id).id, to],
+        ['removeItem', userId, aPlaylist.id, entry(aTrack.id).id],
+        ['playlists', userId, { limit: 5, cursor: 'abc' }],
+      ]
+    );
+  });
+
+  it('puts the tracks into a playlist, and a gap where one was withdrawn', async () => {
+    shelf.tracks = [aTrack.id, withdrawn, aTrack.id];
+    shelf.liked = [aTrack.id];
+    const res = await app.inject({ url: at, headers });
+    assert.equal(res.statusCode, 200);
+    const { items } = res.json();
+    assert.deepEqual(items.map((i: { track: Track | null }) => i.track?.title ?? null), [
+      'Qurultoy',
+      null,
+      'Qurultoy',
+    ]);
+    assert.equal(items[0].track.liked, true);
+    assert.equal(items[1].trackId, withdrawn);
+  });
+
+  it('asks catalog for a long playlist in batches it will take', async () => {
+    shelf.tracks = Array.from({ length: 250 }, () => crypto.randomUUID());
+    const { items } = (await app.inject({ url: at, headers })).json();
+    assert.deepEqual(asked.tracksById, [100, 100, 50]);
+    assert.deepEqual(
+      items.map((i: { track: Track }) => i.track.id),
+      shelf.tracks
+    );
+  });
+
+  it('does not call everything unavailable when it is catalog that is', async () => {
+    shelf.tracks = [aTrack.id];
+    catalogIsDown = true;
+    assert.equal((await app.inject({ url: at, headers })).statusCode, 503);
+    assert.equal((await app.inject({ url: `${API}/me/likes`, headers })).statusCode, 503);
+  });
+
+  it('saves nothing about a track that does not exist', async () => {
+    const trackId = crypto.randomUUID();
+    const like = await app.inject({ method: 'PUT', url: `${API}/tracks/${trackId}/like`, headers });
+    const add = await app.inject({ method: 'POST', url: `${at}/items`, headers, payload: { trackId } });
+    assert.deepEqual([like.statusCode, add.statusCode], [404, 404]);
+    assert.deepEqual(shelf.calls, []);
+    // Taking one off the list is another matter: it may have been withdrawn.
+    const unlike = await app.inject({ method: 'DELETE', url: `${API}/tracks/${trackId}/like`, headers });
+    assert.equal(unlike.statusCode, 204);
+  });
+
+  it('answers an addition with the track, ready to be shown', async () => {
+    const payload = { trackId: aTrack.id };
+    const res = await app.inject({ method: 'POST', url: `${at}/items`, headers, payload });
+    assert.equal(res.statusCode, 201);
+    assert.equal(res.json().track.title, 'Qurultoy');
+  });
+
+  it('says what is liked to whoever says who they are', async () => {
+    shelf.liked = [aTrack.id];
+    for (const url of [`${API}/tracks`, `${API}/tracks/${aTrack.id}`]) {
+      const one = (res: { json(): any }) => res.json().items?.[0] ?? res.json();
+      assert.equal(one(await app.inject({ url, headers })).liked, true);
+      assert.ok(!('liked' in one(await app.inject({ url }))), 'a stranger is told nothing');
+      const stale = await app.inject({ url, headers: { authorization: 'Bearer stale' } });
+      assert.equal(stale.statusCode, 401);
+    }
+  });
+
+  it('still shows the catalogue when the library does not answer', async () => {
+    shelf.down = true;
+    const res = await app.inject({ url: `${API}/tracks`, headers });
+    assert.equal(res.statusCode, 200);
+    assert.ok(!('liked' in res.json().items[0]));
   });
 });

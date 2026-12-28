@@ -370,3 +370,23 @@ func TestAnUnconfiguredServerRefusesToMintTickets(t *testing.T) {
 		t.Errorf("it handed out a URL anyway: %s", rec.Body)
 	}
 }
+
+func TestTracksCanBeAskedForByIDAndTheMissingAreLeftOut(t *testing.T) {
+	mux, _ := newServer(t)
+	kept, other, gone := publishTrack(t, mux, "Kept", "A"), publishTrack(t, mux, "Other", "A"), publishTrack(t, mux, "Gone", "B")
+	if _, err := pool.Exec(context.Background(),
+		`update catalog.tracks set withdrawn_at = now() where id = $1`, gone); err != nil {
+		t.Fatal(err)
+	}
+	res := get(t, mux, "/tracks?ids="+strings.Join([]string{kept, gone, uuid.NewString()}, ","))
+	var page trackPage
+	_ = json.Unmarshal(res.Body.Bytes(), &page)
+	if res.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != kept || page.Items[0].ID == other {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	for _, bad := range []string{"nonsense", strings.Repeat(kept+",", 100) + kept} {
+		if res := get(t, mux, "/tracks?ids="+bad); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("got %d", res.Code)
+		}
+	}
+}

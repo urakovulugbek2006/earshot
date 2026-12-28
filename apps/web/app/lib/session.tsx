@@ -105,9 +105,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // A reload loses the token but not the cookie. No cookie, no session —
     // which is the ordinary case for a first visit, not an error.
     let cancelled = false;
-    void refresh().then((ok) => {
-      if (!cancelled && !ok) forget();
-    });
+    void refresh()
+      // Unreachable is not signed in either, and pages wait for one or the other.
+      .catch(() => false)
+      .then((ok) => {
+        if (!cancelled && !ok) forget();
+      });
     return () => {
       cancelled = true;
     };

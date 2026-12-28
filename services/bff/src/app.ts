@@ -1,7 +1,7 @@
 /**
  * The BFF: the only HTTP surface a browser reaches.
  *
- * Two jobs, and it should never grow a third:
+ * Three jobs, and none of them is deciding anything:
  *
  *   1. **Hold the session.** The refresh token goes into an httpOnly cookie
  *      here and is never returned in a body. Page JavaScript cannot read it,
@@ -10,6 +10,8 @@
  *      7" inward. Whether user 7 may delete playlist 3 is decided by the
  *      service that owns playlists — see the confused-deputy note in
  *      docs/09-threat-model.md.
+ *   3. **Put together what two services know halves of**, which is so far the
+ *      library and the catalogue (./library.ts, ADR-0026).
  *
  * Request and response shapes are the ones in packages/contracts.
  */
@@ -17,9 +19,10 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
-import type { CatalogClient } from './catalog-client.ts';
+import type { CatalogClient, Track } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
-import type { SocialClient } from './social-client.ts';
+import { registerLibrary } from './library.ts';
+import type { LibraryClient, SocialClient } from './social-client.ts';
 
 export const REFRESH_COOKIE = 'earshot_refresh';
 
@@ -37,6 +40,7 @@ export type BffDeps = {
   identity: IdentityClient;
   catalog: CatalogClient;
   social: SocialClient;
+  library: LibraryClient;
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
@@ -233,10 +237,31 @@ export function makeApp(deps: BffDeps): FastifyInstance {
    * playback ticket is different: it is bandwidth, and bandwidth is a bill.
    * The contract says the same thing (`401` on the ticket, not on the
    * listing).
+   *
+   * Whoever does say who they are is told which of the tracks they like. A
+   * token that is no good is refused rather than ignored: ignoring it would
+   * show somebody whose token had just expired that they like nothing.
    */
+  const whoIfAnyone = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (req.headers.authorization !== undefined) return requireSession(req, reply);
+  };
+
+  const markLiked = async (req: FastifyRequest, tracks: Track[]): Promise<Track[]> => {
+    if (req.earshotUser === undefined || tracks.length === 0) return tracks;
+    // The catalogue does not go down with the library: without an answer the
+    // tracks go out saying nothing about it.
+    const answer = await deps.library
+      .likedAmong(req.earshotUser, tracks.map((t) => t.id))
+      .catch(() => null);
+    if (!answer?.ok) return tracks;
+    const liked = new Set(answer.body.trackIds);
+    return tracks.map((t) => ({ ...t, liked: liked.has(t.id) }));
+  };
+
   app.get(
     '/api/v1/tracks',
     {
+      preValidation: whoIfAnyone,
       schema: {
         querystring: {
           type: 'object',
@@ -255,15 +280,15 @@ export function makeApp(deps: BffDeps): FastifyInstance {
         ...(limit === undefined ? {} : { limit }),
       });
       if (!answer.ok) return passThrough(reply, answer);
-      return answer.body;
+      return { ...answer.body, items: await markLiked(req, answer.body.items) };
     }
   );
 
-  app.get('/api/v1/tracks/:trackId', async (req, reply) => {
+  app.get('/api/v1/tracks/:trackId', { preValidation: whoIfAnyone }, async (req, reply) => {
     const { trackId } = req.params as { trackId: string };
     const answer = await deps.catalog.track(trackId);
     if (!answer.ok) return passThrough(reply, answer);
-    return answer.body;
+    return (await markLiked(req, [answer.body]))[0];
   });
 
   app.get('/api/v1/tracks/:trackId/playback', async (req, reply) => {
@@ -278,6 +303,8 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     // and a BFF that rewrites a URL is a BFF that can break one.
     return answer.body;
   });
+
+  registerLibrary(app, { ...deps, requireSession, forward, markLiked });
 
   /* ── rooms ─────────────────────────────────────────────────────────── */
 

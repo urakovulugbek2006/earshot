@@ -17,6 +17,7 @@ import (
 	"github.com/urakovulugbek2006/earshot/pkg/metrics"
 
 	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/library"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
 )
@@ -77,10 +78,20 @@ func main() {
 	// The browser runs on the web app's origin, not this one.
 	handler.AllowedOrigins = []string{env("WEB_ORIGIN", "127.0.0.1:3000"), "localhost:3000"}
 
+	// Its own connections, so that a slow playlist query cannot leave a room
+	// waiting for one (ADR-0018, and the bulkhead in docs/05).
+	libraryPool, err := pgxpool.New(ctx, need("DATABASE_URL"))
+	if err != nil {
+		die(err)
+	}
+	defer libraryPool.Close()
+	routes := handler.Routes()
+	library.New(libraryPool).Mount(routes)
+
 	addr := ":" + env("PORT", "4004")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler.Routes(),
+		Handler:           routes,
 		ReadHeaderTimeout: 5 * time.Second,
 		// No ReadTimeout and no WriteTimeout: they apply to the whole
 		// connection, and a WebSocket is meant to stay open for hours. The

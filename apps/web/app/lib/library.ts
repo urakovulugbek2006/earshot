@@ -1,0 +1,54 @@
+/** Tracks, playlists, and the arithmetic of moving one thing among others. */
+export type Artist = { id: string; name: string };
+export type Track = {
+  id: string;
+  title: string;
+  durationMs: number;
+  artists: (Artist & { role: string })[];
+  /** Absent when signed out, or when the library did not answer. */
+  liked?: boolean;
+};
+export type Page<T> = { items: T[]; nextCursor: string | null };
+
+export type Playlist = {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string | null;
+  visibility: 'private' | 'unlisted' | 'public';
+  trackCount: number;
+};
+/** `track` is null for one that has been withdrawn: it keeps its place. */
+export type PlaylistItem = { id: string; trackId: string; track: Track | null };
+
+export const mmss = (ms: number) => {
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+};
+
+/** The list with one item taken out and put back at `to`. */
+export function moved<T>(items: readonly T[], from: number, to: number): T[] {
+  const out = [...items];
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
+/**
+ * Who an item is between, which is how the server is told where it went. Not
+ * its index: somebody else's tab may have a different list by now, and "after
+ * that one" still means something there when "at 4" does not.
+ */
+export function neighbours(items: readonly { id: string }[], id: string) {
+  const at = items.findIndex((i) => i.id === id);
+  return { after: items[at - 1]?.id ?? null, before: items[at + 1]?.id ?? null };
+}
+
+/** The next one down that can be played, passing over the withdrawn. */
+export function nextPlayable<T extends { track: Track | null }>(
+  items: readonly T[],
+  isCurrent: (item: T) => boolean
+): (T & { track: Track }) | undefined {
+  const at = items.findIndex(isCurrent);
+  if (at === -1) return undefined;
+  return items.slice(at + 1).find((i): i is T & { track: Track } => i.track !== null);
+}

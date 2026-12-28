@@ -283,7 +283,9 @@ whose code never did.
 visibility checked against `private`, `unlisted`, `public`.
 
 `playlist_items(id, playlist_id → playlists, track_id, sort_key, added_at)`,
-unique `(playlist_id, sort_key)`.
+unique `(playlist_id, sort_key)`. The key is compared byte by byte
+(`collate "C"`, `0004_library_order.sql`): the code that makes keys orders them
+that way, and `en_US` does not.
 
 `track_likes(user_id, track_id, created_at)` and
 `artist_follows(user_id, artist_id, created_at)`, each with a composite

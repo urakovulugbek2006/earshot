@@ -257,6 +257,12 @@ jobs:
             sleep 1
           done
 
+      # After the second track, because an order needs two things to be in it.
+      - name: keep some of it
+        run: pnpm --filter @earshot/web e2e:library
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
       # Two browser contexts in one room, and the only test in the project
       # that can answer the product's actual question: do two people hear
       # the same second at the same time. Chrome again, for the codec.

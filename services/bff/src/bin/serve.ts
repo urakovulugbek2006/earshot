@@ -5,7 +5,7 @@
 import { makeVerifier } from '../access-token.ts';
 import { httpCatalogClient } from '../catalog-client.ts';
 import { httpIdentityClient } from '../identity-client.ts';
-import { httpSocialClient } from '../social-client.ts';
+import { httpLibraryClient, httpSocialClient } from '../social-client.ts';
 import { makeApp } from '../app.ts';
 
 const need = (name: string): string => {
@@ -21,6 +21,7 @@ const app = makeApp({
   identity: httpIdentityClient(need('IDENTITY_URL')),
   catalog: httpCatalogClient(need('CATALOG_URL')),
   social: httpSocialClient(need('SOCIAL_URL')),
+  library: httpLibraryClient(need('SOCIAL_URL')),
   verifyAccessToken: makeVerifier(need('ACCESS_TOKEN_SECRET')),
   // Secure cookies need TLS; development runs on plain http and the browser
   // would silently drop them.

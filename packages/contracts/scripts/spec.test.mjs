@@ -71,6 +71,13 @@ describe('the public API description', () => {
     assert.deepEqual(open, [...PUBLIC].sort());
   });
 
+  it('says which operations a token changes the answer of without being needed', () => {
+    const optional = operations
+      .filter(({ op }) => op.security?.some((s) => Object.keys(s).length === 0))
+      .map(({ method, path }) => `${method} ${path}`);
+    assert.deepEqual(optional.sort(), ['get /tracks', 'get /tracks/{trackId}']);
+  });
+
   it('never puts a refresh token in a response body', () => {
     // It lives in an httpOnly cookie precisely so that page JavaScript cannot
     // read it. A field called refreshToken anywhere in here would undo that.

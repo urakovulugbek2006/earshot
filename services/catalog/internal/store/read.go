@@ -132,6 +132,19 @@ func (s *Store) GetTrack(ctx context.Context, id string) (Track, error) {
 	return tracks[0], nil
 }
 
+// TracksByID is the published ones among these, in no particular order. One
+// that is missing is withdrawn or never was, which to whoever holds the id is
+// the same thing: it cannot be shown or played.
+func (s *Store) TracksByID(ctx context.Context, ids []string) ([]Track, error) {
+	rows, err := s.pool.Query(ctx,
+		trackSelect+` and t.id = any($1::uuid[]) order by t.id, (ta.role = 'primary') desc`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTracks(rows)
+}
+
 // Renditions are what a playback ticket is built from (ADR-0021).
 func (s *Store) Renditions(ctx context.Context, trackID string) ([]Rendition, error) {
 	rows, err := s.pool.Query(ctx,

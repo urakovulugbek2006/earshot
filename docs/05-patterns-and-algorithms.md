@@ -116,6 +116,17 @@ Implement: key generation between two bounds, rebalancing when keys grow long,
 and the tie-break when two clients generate the same key. Then prove it with a
 concurrency test.
 
+**Built for playlists** in `services/social/internal/library/key.go`. A playlist
+has one owner, so two keys can only collide from two tabs, and the tie-break is
+simply not to have one: the playlist's row is locked while a key is chosen. A
+queue shared by a whole room will want something better. Two things that were
+not obvious beforehand:
+
+- The database has to compare the keys the way the code does. In `en_US`, which
+  the postgres image defaults to, `aa` sorts before `aV`.
+- Rebalancing has to move every key out of the way before writing the new ones,
+  because a unique index is checked row by row and not at the end.
+
 #### ★ 2. Clock offset estimation and drift control (week 6)
 Already specified in `04-listening-rooms-design.md`. The algorithmic content:
 

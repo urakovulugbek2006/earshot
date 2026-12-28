@@ -27,6 +27,8 @@ export type Track = {
   durationMs: number;
   album: Album;
   artists: TrackArtist[];
+  /** Not catalog's. Put there by the BFF, for whoever is asking. */
+  liked?: boolean;
 };
 
 export type TrackPage = { items: Track[]; nextCursor: string | null };
@@ -40,6 +42,8 @@ export type PlaybackTicket = {
 
 export interface CatalogClient {
   listTracks(query: { cursor?: string; limit?: number }): Promise<Answer<TrackPage>>;
+  /** The published ones among these, up to a hundred at a time, in any order. */
+  tracksById(trackIds: string[]): Promise<Answer<TrackPage>>;
   track(trackId: string): Promise<Answer<Track>>;
   playback(trackId: string): Promise<Answer<PlaybackTicket>>;
 }
@@ -66,6 +70,7 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
       const query = q.toString();
       return call<TrackPage>(`/tracks${query ? `?${query}` : ''}`);
     },
+    tracksById: (trackIds) => call<TrackPage>(`/tracks?ids=${encodeURIComponent(trackIds.join(','))}`),
     track: (trackId) => call<Track>(`/tracks/${encodeURIComponent(trackId)}`),
     playback: (trackId) => call<PlaybackTicket>(`/tracks/${encodeURIComponent(trackId)}/playback`),
   };

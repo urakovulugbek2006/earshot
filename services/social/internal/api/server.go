@@ -21,6 +21,7 @@ import (
 	"github.com/urakovulugbek2006/earshot/pkg/ticket"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
+	"github.com/urakovulugbek2006/earshot/services/social/internal/web"
 )
 
 type Server struct {
@@ -69,41 +70,11 @@ func (s *Server) Routes() *http.ServeMux {
 
 /* ── plumbing ─────────────────────────────────────────────────────────── */
 
-type problem struct {
-	Type   string `json:"type"`
-	Title  string `json:"title"`
-	Status int    `json:"status"`
-	Code   string `json:"code"`
-	Detail string `json:"detail,omitempty"`
-}
-
-func fail(w http.ResponseWriter, status int, code, title string, detail ...string) {
-	p := problem{
-		Type:  "https://earshot.app/problems/" + strings.ReplaceAll(code, "_", "-"),
-		Title: title, Status: status, Code: code,
-	}
-	if len(detail) > 0 {
-		p.Detail = detail[0]
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(p)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// caller is the user the BFF says this is. No token is verified here: the
-// BFF established the identity and this service is not reachable from a
-// browser (docs/09-threat-model.md, boundary 3).
-func caller(r *http.Request) (string, bool) {
-	id := r.Header.Get("X-Earshot-User")
-	_, err := uuid.Parse(id)
-	return id, err == nil
-}
+var (
+	fail      = web.Fail
+	writeJSON = web.JSON
+	caller    = web.Caller
+)
 
 type roomJSON struct {
 	ID              string `json:"id"`

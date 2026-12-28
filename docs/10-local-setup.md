@@ -306,17 +306,26 @@ That is not debug clutter left behind: both of the real bugs in the sync code
 were found by watching those three numbers disagree with the network the
 browser was actually on.
 
-Three browser suites, and they test different things:
+### Keeping things
+
+Signed in, a track on `/listen` can be liked or added to a playlist, and
+<http://localhost:3000/library> has both. A playlist is private until its owner
+says otherwise; "everyone" and "anyone with the link" are the same thing until
+there is somewhere to browse other people's, and both still need an account.
+
+Four browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
 (cd apps/web && pnpm exec next start --port 3000 &)
 pnpm --filter @earshot/web e2e          # signing in
 pnpm --filter @earshot/web e2e:listen   # playing a track
+pnpm --filter @earshot/web e2e:library  # likes, and a playlist's whole life
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-The last two need a published track to exist first, and `e2e:room` needs a
+The last three need a published track to exist first. `e2e:library` needs two
+with different names, since one thing has no order, and `e2e:room` needs a
 long one — it plays continuously while it waits for the guest to notice a
 degraded link, which can take a couple of minutes, so seed it with something
 like `duration=240` rather than the 14-second file above. It launches two

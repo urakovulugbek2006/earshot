@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -320,6 +321,10 @@ func trackToJSON(t store.Track) trackJSON {
 }
 
 func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
+	if ids := r.URL.Query().Get("ids"); ids != "" {
+		s.tracksByID(w, r, strings.Split(ids, ","))
+		return
+	}
 	limit := 20
 	if v := r.URL.Query().Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -353,6 +358,25 @@ func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
 		cursor = &next
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": cursor})
+}
+
+// tracksByID is for the BFF, which has ids from somebody's library and needs
+// what they are called. One question for a hundred, not a hundred questions.
+func (s *Server) tracksByID(w http.ResponseWriter, r *http.Request, ids []string) {
+	if len(ids) > 100 || slices.ContainsFunc(ids, isBadUUID) {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "ids is up to 100 track ids")
+		return
+	}
+	tracks, err := s.store.TracksByID(r.Context(), ids)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read those tracks")
+		return
+	}
+	items := make([]trackJSON, 0, len(tracks))
+	for _, t := range tracks {
+		items = append(items, trackToJSON(t))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil})
 }
 
 func (s *Server) getTrack(w http.ResponseWriter, r *http.Request) {

@@ -25,6 +25,9 @@ assertExact<Exact<Schemas['Track']['album'], Schemas['Album']>>(true);
 assertExact<Exact<Schemas['Artist']['bio'], string | null | undefined>>(true);
 assertExact<Exact<Schemas['Playlist']['description'], string | null | undefined>>(true);
 
+/* A withdrawn track keeps its place in a playlist, with nothing to show for it. */
+assertExact<Exact<Schemas['PlaylistItem']['track'], Schemas['Track'] | null>>(true);
+
 /* The error code is a closed set, so a switch over it can be exhaustive. */
 type Code = Schemas['Problem']['code'];
 const describeFailure = (code: Code): string => {

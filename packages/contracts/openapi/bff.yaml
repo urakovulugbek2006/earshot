@@ -288,6 +288,10 @@ paths:
       tags: [catalog]
       summary: Published tracks, newest first
       operationId: listTracks
+      # Either. With a token the tracks say whether they are liked; a token
+      # that has expired is refused rather than quietly ignored, or a client
+      # would be shown its own likes as missing and never think to refresh.
+      security: [{}, { accessToken: [] }]
       description: |
         A plain listing straight off the catalogue, not the search projection
         -- so unlike `/search` it shows a track the moment it is published.
@@ -303,6 +307,7 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
 
   /tracks/{trackId}:
@@ -310,12 +315,14 @@ paths:
       tags: [catalog]
       summary: One track
       operationId: getTrack
+      security: [{}, { accessToken: [] }]
       parameters: [{ $ref: '#/components/parameters/TrackId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/Track' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404':
           description: |
             Also returned for a withdrawn track. Tracks are never deleted
@@ -446,7 +453,7 @@ paths:
   /me/playlists:
     get:
       tags: [library]
-      summary: The listener's playlists
+      summary: The listener's playlists, last changed first
       operationId: listMyPlaylists
       parameters:
         - $ref: '#/components/parameters/Cursor'
@@ -457,6 +464,22 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistPage' } }
         '401': { $ref: '#/components/responses/Problem' }
+
+  /me/likes:
+    get:
+      tags: [library]
+      summary: Everything the listener has liked, latest first
+      operationId: listLikes
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/LikePage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /me/recently-played:
     get:
@@ -503,8 +526,14 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistDetail' } }
-        '403': { $ref: '#/components/responses/Problem' }
-        '404': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404':
+          description: |
+            Also the answer for somebody else's private playlist. Saying it is
+            forbidden would say that it exists.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
     patch:
       tags: [library]
       summary: Rename, re-describe, or change who can see it
@@ -514,7 +543,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PlaylistInput' }
+            schema: { $ref: '#/components/schemas/PlaylistChanges' }
       responses:
         '200':
           description: Updated.
@@ -550,6 +579,11 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistItem' } }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422':
+          description: The playlist is full. It holds 500 tracks.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
 
   /playlists/{playlistId}/items/{itemId}:
     patch:
@@ -1067,9 +1101,10 @@ components:
 
     Playlist:
       type: object
-      required: [id, title, visibility, trackCount, updatedAt]
+      required: [id, ownerId, title, visibility, trackCount, updatedAt]
       properties:
         id: { type: string, format: uuid }
+        ownerId: { type: string, format: uuid }
         title: { type: string, maxLength: 200 }
         description: { type: ['string', 'null'], maxLength: 2000 }
         visibility: { type: string, enum: [private, unlisted, public] }
@@ -1088,12 +1123,38 @@ components:
 
     PlaylistItem:
       type: object
-      required: [id, sortKey, track, addedAt]
+      required: [id, sortKey, trackId, track, addedAt]
       properties:
         id: { type: string, format: uuid }
         sortKey: { type: string }
-        track: { $ref: '#/components/schemas/Track' }
+        trackId: { type: string, format: uuid }
+        track:
+          description: |
+            Null for a track that has been withdrawn. It keeps its place, to be
+            shown as unavailable: a playlist that got shorter by itself would
+            look like a bug, and the track may come back.
+          oneOf:
+            - $ref: '#/components/schemas/Track'
+            - type: 'null'
         addedAt: { type: string, format: date-time }
+
+    LikePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [trackId, track]
+            properties:
+              trackId: { type: string, format: uuid }
+              track:
+                description: Null for a track that has been withdrawn.
+                oneOf:
+                  - $ref: '#/components/schemas/Track'
+                  - type: 'null'
+        nextCursor: { type: ['string', 'null'] }
 
     PlaylistInput:
       type: object
@@ -1102,6 +1163,15 @@ components:
         title: { type: string, minLength: 1, maxLength: 200 }
         description: { type: ['string', 'null'], maxLength: 2000 }
         visibility: { type: string, enum: [private, unlisted, public], default: private }
+
+    PlaylistChanges:
+      type: object
+      description: What is left out stays as it was. A null description removes it.
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: ['string', 'null'], maxLength: 2000 }
+        visibility: { type: string, enum: [private, unlisted, public] }
 
     AddPlaylistItem:
       type: object
