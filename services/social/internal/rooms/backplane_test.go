@@ -3,6 +3,9 @@ package rooms_test
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -261,6 +264,74 @@ func TestAMessagePublishedOnOnePodReachesTheSubscribedOnes(t *testing.T) {
 	if len(gotB.all()) != 1 {
 		t.Fatalf("a pod that left the room still hears it: %q", gotB.all())
 	}
+}
+
+// Whoever has just come in is told the state right after the subscription, so a
+// change made between the two must already be covered by it. Here the way from
+// this pod to Redis is slow and everybody else's is not: with a Subscribe that
+// only sends the command, the message overtakes it and nobody ever hears.
+func TestASubscriptionCountsFromTheMomentItReturns(t *testing.T) {
+	f := newFleet(t)
+	a := f.pod(0)
+	f.url = slowly(t, f.url, 50*time.Millisecond)
+	b := f.pod(0)
+	got := attach(b)
+	room := uuid.NewString()
+	if err := b.Subscribe(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Publish(ctx, room, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a message sent right after subscribing", func() bool { return len(got.all()) == 1 })
+}
+
+// slowly is the same Redis, with everything sent to it arriving late.
+func slowly(t *testing.T, to string, late time.Duration) string {
+	t.Helper()
+	u, err := url.Parse(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redisAt := u.Host
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", redisAt)
+			if err != nil {
+				_ = in.Close()
+				return
+			}
+			go func() {
+				_, _ = io.Copy(in, out)
+				_ = in.Close()
+			}()
+			go func() {
+				defer out.Close()
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := in.Read(buf)
+					if err != nil {
+						return
+					}
+					time.Sleep(late)
+					if _, err := out.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	u.Host = l.Addr().String()
+	return u.String()
 }
 
 // The reason the announcement is made inside the swap. Fifty swaps are won

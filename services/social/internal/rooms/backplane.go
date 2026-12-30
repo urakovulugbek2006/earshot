@@ -91,6 +91,8 @@ type Backplane interface {
 	// Publish delivers msg to every pod's local members of the room,
 	// including this one's. Delivery happens by way of the Attach callback.
 	Publish(ctx context.Context, roomID string, msg []byte) error
+	// Subscribe returns when the subscription is in effect: whatever is
+	// published after that is delivered.
 	Subscribe(ctx context.Context, roomID string) error
 	Unsubscribe(ctx context.Context, roomID string) error
 

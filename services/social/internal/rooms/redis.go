@@ -49,6 +49,8 @@ type RedisBackplane struct {
 	mu      sync.Mutex
 	deliver func(roomID string, msg []byte)
 	peer    func(Peer)
+	// Who is waiting to hear that a channel is subscribed to.
+	confirm map[string][]chan struct{}
 
 	ps     *redis.PubSub
 	cancel context.CancelFunc
@@ -95,6 +97,7 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 	r := &RedisBackplane{
 		rdb: rdb, pod: cfg.Pod, prefix: cfg.Prefix, aliveTTL: cfg.AliveTTL,
 		abandon: make(chan struct{}),
+		confirm: map[string][]chan struct{}{},
 	}
 	runCtx, stop := context.WithCancel(context.Background())
 	r.cancel = stop
@@ -103,7 +106,7 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 	// rooms. It starts on this pod's own channel because a subscription has
 	// to name something; rooms are added and removed as people arrive.
 	r.ps = rdb.Subscribe(runCtx, r.podKey())
-	msgs := r.ps.Channel(redis.WithChannelSize(4096))
+	msgs := r.ps.ChannelWithSubscriptions(redis.WithChannelSize(4096))
 	// The first heartbeat before anybody can be let in: a pod nobody has heard
 	// from is one whose people do not count.
 	peers := map[string]bool{}
@@ -112,7 +115,14 @@ func NewRedisBackplane(cfg RedisConfig) (*RedisBackplane, error) {
 	go func() {
 		defer r.done.Done()
 		roomPrefix := r.prefix + "room:"
-		for m := range msgs {
+		for got := range msgs {
+			if s, ok := got.(*redis.Subscription); ok && s.Kind == "subscribe" {
+				r.confirmed(s.Channel)
+			}
+			m, ok := got.(*redis.Message)
+			if !ok {
+				continue
+			}
 			r.mu.Lock()
 			deliver := r.deliver
 			r.mu.Unlock()
@@ -388,8 +398,41 @@ func (r *RedisBackplane) Publish(ctx context.Context, roomID string, msg []byte)
 	return r.rdb.Publish(ctx, r.channel(roomID), string(msg)).Err()
 }
 
+// Subscribe returns once Redis has said so. The client only sends the command,
+// and what another pod published before it arrived would be heard by nobody
+// here: a listener let in with the state from before that change would stay on
+// it until the next one.
 func (r *RedisBackplane) Subscribe(ctx context.Context, roomID string) error {
-	return r.ps.Subscribe(ctx, r.channel(roomID))
+	channel, done := r.channel(roomID), make(chan struct{})
+	r.mu.Lock()
+	r.confirm[channel] = append(r.confirm[channel], done)
+	r.mu.Unlock()
+
+	err := r.ps.Subscribe(ctx, channel)
+	if err == nil {
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.confirm[channel] = slices.DeleteFunc(r.confirm[channel], func(c chan struct{}) bool { return c == done })
+	if len(r.confirm[channel]) == 0 {
+		delete(r.confirm, channel)
+	}
+	return err
+}
+
+func (r *RedisBackplane) confirmed(channel string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, done := range r.confirm[channel] {
+		close(done)
+	}
+	delete(r.confirm, channel)
 }
 
 func (r *RedisBackplane) Unsubscribe(ctx context.Context, roomID string) error {
