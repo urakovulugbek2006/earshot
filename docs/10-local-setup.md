@@ -214,6 +214,22 @@ optional and only a label for the logs and keys: a random suffix is added.
 The Go tests that need Redis skip without `REDIS_URL` — and fail, not skip, when
 `CI` is set.
 
+Searching needs Meilisearch, which `pnpm up` starts, and `MEILI_URL` with
+`MEILI_MASTER_KEY` for both catalogd and sociald
+([ADR-0027](adr/0027-each-service-indexes-its-own-things.md)). Without them, or
+with the engine down, everything else works and `/search` answers `503`; what
+was published meanwhile is indexed when it comes back. To start the index over,
+delete it, and it is filled again within a second or so:
+
+```bash
+curl -X DELETE 127.0.0.1:7700/indexes/tracks_v1 -H "Authorization: Bearer $MEILI_MASTER_KEY"
+curl -s 127.0.0.1:9403/metrics | grep outbox    # how far behind it is, in seconds
+```
+
+The Go tests that need it skip without `MEILI_URL`, and fail when `CI` is set.
+Each makes indexes with a name of its own and deletes them, so they can run
+against the engine you develop with.
+
 sociald also serves Prometheus metrics, on `127.0.0.1:9404` by default
 (`METRICS_ADDR`). On a second port precisely *because* `:4004` is public:
 

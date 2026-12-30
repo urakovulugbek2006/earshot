@@ -135,7 +135,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      # The version docker-compose.yml pins: what is found is the engine's doing.
+      meilisearch:
+        image: getmeili/meilisearch:v1.11
+        env:
+          MEILI_MASTER_KEY: ci_only_master_key
+          MEILI_NO_ANALYTICS: 'true'
+        ports: ['7700:7700']
+        options: >-
+          --health-cmd "curl -sf http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
+      MEILI_URL: http://localhost:7700
+      MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
       MEDIA_SIGNING_SECRET: ci_only_media_secret_at_least_32_chars
@@ -263,6 +277,11 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
+      - name: find it
+        run: pnpm --filter @earshot/web e2e:search
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
       # Two browser contexts in one room, and the only test in the project
       # that can answer the product's actual question: do two people hear
       # the same second at the same time. Chrome again, for the codec.
@@ -339,7 +358,20 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      meilisearch:
+        image: getmeili/meilisearch:v1.11
+        env:
+          MEILI_MASTER_KEY: ci_only_master_key
+          MEILI_NO_ANALYTICS: 'true'
+        ports: ['7700:7700']
+        options: >-
+          --health-cmd "curl -sf http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
+      MEILI_URL: http://localhost:7700
+      MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       # Without it the multi-pod tests would skip -- and in CI they fail
       # instead, which is the point of putting it here.

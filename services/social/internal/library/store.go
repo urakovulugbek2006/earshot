@@ -70,9 +70,40 @@ func scanPlaylist(row pgx.Row) (Playlist, error) {
 }
 
 func (s *Store) Create(ctx context.Context, owner, title string, description *string, visibility string) (Playlist, error) {
-	return scanPlaylist(s.pool.QueryRow(ctx,
-		`insert into social.playlists as p (owner_user_id, title, description, visibility)
-		 values ($1, $2, $3, $4) returning `+playlistColumns, owner, title, description, visibility))
+	var p Playlist
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		p, err = scanPlaylist(tx.QueryRow(ctx,
+			`insert into social.playlists as p (owner_user_id, title, description, visibility)
+			 values ($1, $2, $3, $4) returning `+playlistColumns, owner, title, description, visibility))
+		if err != nil {
+			return err
+		}
+		return announce(ctx, tx, p.ID)
+	})
+	return p, err
+}
+
+// announce writes down that a playlist is not what it was, in the transaction
+// that made it so (ADR-0007). For what it can be found by, which its tracks are
+// not part of.
+func announce(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx,
+		`insert into social.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+		 values ('playlist', $1, 'PlaylistChanged', '{}')`, id)
+	return err
+}
+
+// Public is the ones among these that everybody may see.
+func (s *Store) Public(ctx context.Context, ids []string) ([]Playlist, error) {
+	rows, err := s.pool.Query(ctx,
+		`select `+playlistColumns+` from social.playlists p
+		  where p.id = any($1::uuid[]) and p.visibility = 'public'
+		  order by array_position($1::uuid[], p.id)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Playlist, error) { return scanPlaylist(r) })
 }
 
 // Mine is somebody's playlists, last touched first.
@@ -137,15 +168,20 @@ func (s *Store) Update(ctx context.Context, id, by string, c Change) (Playlist, 
 			    set title = coalesce($2, title), visibility = coalesce($3, visibility),
 			        description = case when $4 then $5 else description end
 			  where id = $1 returning `+playlistColumns, id, c.Title, c.Visibility, c.Describe, c.Description))
-		return err
+		if err != nil {
+			return err
+		}
+		return announce(ctx, tx, id)
 	})
 	return p, err
 }
 
 func (s *Store) Delete(ctx context.Context, id, by string) error {
 	return s.edit(ctx, id, by, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from social.playlists where id = $1`, id)
-		return err
+		if _, err := tx.Exec(ctx, `delete from social.playlists where id = $1`, id); err != nil {
+			return err
+		}
+		return announce(ctx, tx, id)
 	})
 }
 

@@ -33,6 +33,10 @@ export type Track = {
 
 export type TrackPage = { items: Track[]; nextCursor: string | null };
 
+export type SearchKind = 'track' | 'artist' | 'album' | 'playlist';
+export type SearchQuery = { q: string; kind?: SearchKind | undefined; limit?: number | undefined };
+export type CatalogFound = { tracks: Track[]; artists: Artist[]; albums: Album[] };
+
 export type PlaybackTicket = {
   trackId: string;
   playlistUrl: string;
@@ -44,6 +48,7 @@ export interface CatalogClient {
   listTracks(query: { cursor?: string; limit?: number }): Promise<Answer<TrackPage>>;
   /** The published ones among these, up to a hundred at a time, in any order. */
   tracksById(trackIds: string[]): Promise<Answer<TrackPage>>;
+  search(query: SearchQuery): Promise<Answer<CatalogFound>>;
   track(trackId: string): Promise<Answer<Track>>;
   playback(trackId: string): Promise<Answer<PlaybackTicket>>;
 }
@@ -71,6 +76,12 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
       return call<TrackPage>(`/tracks${query ? `?${query}` : ''}`);
     },
     tracksById: (trackIds) => call<TrackPage>(`/tracks?ids=${encodeURIComponent(trackIds.join(','))}`),
+    search: ({ q, kind, limit }) => {
+      const query = new URLSearchParams({ q });
+      if (kind !== undefined) query.set('kind', kind);
+      if (limit !== undefined) query.set('limit', String(limit));
+      return call<CatalogFound>(`/search?${query}`);
+    },
     track: (trackId) => call<Track>(`/tracks/${encodeURIComponent(trackId)}`),
     playback: (trackId) => call<PlaybackTicket>(`/tracks/${encodeURIComponent(trackId)}/playback`),
   };

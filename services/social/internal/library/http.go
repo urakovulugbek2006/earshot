@@ -14,13 +14,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/urakovulugbek2006/earshot/pkg/meili"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/web"
 )
 
 // Handler is the library over HTTP, for the BFF. It deals in track ids and
 // never in tracks: what a track is called is catalog-svc's to say, and the
 // BFF puts the two together.
-type Handler struct{ store *Store }
+type Handler struct {
+	store *Store
+	// Search is nil without a search engine, and then searching says so.
+	Search *meili.Client
+}
 
 func New(pool *pgxpool.Pool) *Handler { return &Handler{store: NewStore(pool)} }
 
@@ -47,6 +52,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	}
 	route("GET /playlists", h.mine)
 	route("POST /playlists", h.create)
+	route("GET /playlists/search", h.search)
 	route("GET /playlists/{id}", h.get)
 	route("PATCH /playlists/{id}", h.update)
 	route("DELETE /playlists/{id}", h.remove)
@@ -79,6 +85,8 @@ func answer(w http.ResponseWriter, err error) {
 		web.Fail(w, http.StatusNotFound, "not_found", "No such playlist, or no such track in it")
 	case errors.Is(err, ErrForbidden):
 		web.Fail(w, http.StatusForbidden, "forbidden", "Only its owner can change a playlist")
+	case errors.Is(err, meili.ErrUnavailable):
+		web.Fail(w, http.StatusServiceUnavailable, "search_unavailable", "Search is not answering")
 	default:
 		web.Fail(w, http.StatusInternalServerError, "internal", "The library did not answer")
 	}
@@ -123,6 +131,36 @@ func (h *Handler) mine(w http.ResponseWriter, r *http.Request, user string) erro
 		items[i] = toPlaylist(p)
 	}
 	writePage(w, items, next)
+	return nil
+}
+
+// search is for public playlists. That they are public is asked of the table
+// and not of the index, which hears a moment later that one no longer is.
+func (h *Handler) search(w http.ResponseWriter, r *http.Request, _ string) error {
+	limit, err := limitOf(r)
+	if err != nil {
+		return err
+	}
+	text := r.URL.Query().Get("q")
+	if strings.TrimSpace(text) == "" || len(text) > 1000 {
+		return invalid("Search for what?")
+	}
+	if h.Search == nil {
+		return meili.ErrUnavailable
+	}
+	ids, err := h.Search.Search(r.Context(), meili.Query{Index: playlistIndex, Text: text, Limit: limit})
+	if err != nil {
+		return err
+	}
+	found, err := h.store.Public(r.Context(), ids[0])
+	if err != nil {
+		return err
+	}
+	items := make([]playlistJSON, len(found))
+	for i, p := range found {
+		items[i] = toPlaylist(p)
+	}
+	writePage(w, items, "")
 	return nil
 }
 

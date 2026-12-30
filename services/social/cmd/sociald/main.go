@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/urakovulugbek2006/earshot/pkg/meili"
 	"github.com/urakovulugbek2006/earshot/pkg/metrics"
 
 	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
@@ -86,7 +87,12 @@ func main() {
 	}
 	defer libraryPool.Close()
 	routes := handler.Routes()
-	library.New(libraryPool).Mount(routes)
+	shelves := library.New(libraryPool)
+	if url := os.Getenv("MEILI_URL"); url != "" {
+		shelves.Search = meili.New(url, os.Getenv("MEILI_MASTER_KEY"))
+		go library.Relay(libraryPool, shelves.Search).Run(ctx, reg)
+	}
+	shelves.Mount(routes)
 
 	addr := ":" + env("PORT", "4004")
 	srv := &http.Server{

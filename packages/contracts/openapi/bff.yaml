@@ -214,6 +214,8 @@ paths:
       tags: [catalog]
       summary: Typo-tolerant search over tracks, artists, albums and playlists
       operationId: search
+      # As for `/tracks`: with a token, tracks say whether they are liked.
+      security: [{}, { accessToken: [] }]
       parameters:
         - name: q
           in: query
@@ -225,21 +227,23 @@ paths:
           schema:
             type: string
             enum: [track, artist, album, playlist]
-        - name: genre
+        - name: limit
           in: query
-          schema: { type: string }
-        - $ref: '#/components/parameters/Limit'
+          description: Of each kind.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
           description: |
             Results come from the search projection, which is built from the
-            event log and is therefore seconds behind the catalogue
-            (ADR-0007). A track published a moment ago may not be here yet.
+            event log and is therefore a moment behind the catalogue
+            (ADR-0007). A track just published may not be here yet; one just
+            withdrawn, or a playlist just made private, never is.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SearchResults' }
+        '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 
   /artists/{artistId}:
     get:
@@ -908,6 +912,7 @@ components:
             - rate_limited
             - track_unavailable
             - room_closed
+            - search_unavailable
 
     Credentials:
       type: object
@@ -1219,12 +1224,17 @@ components:
 
     SearchResults:
       type: object
-      required: [tracks, artists, albums, playlists]
+      required: [tracks, artists, albums]
       properties:
         tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
         artists: { type: array, items: { $ref: '#/components/schemas/Artist' } }
         albums: { type: array, items: { $ref: '#/components/schemas/Album' } }
-        playlists: { type: array, items: { $ref: '#/components/schemas/Playlist' } }
+        playlists:
+          type: array
+          items: { $ref: '#/components/schemas/Playlist' }
+          description: |
+            Public ones. Absent when signed out, because opening one needs an
+            account, and when the library did not answer.
 
     AlbumPage:
       type: object

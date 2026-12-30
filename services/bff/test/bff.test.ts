@@ -95,10 +95,11 @@ const aTrack: Track = {
   artists: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Nazira', role: 'primary' }],
 };
 
-const asked: { listTracks: unknown[]; playback: string[]; tracksById: number[] } = {
+const asked: { listTracks: unknown[]; playback: string[]; tracksById: number[]; search: unknown[] } = {
   listTracks: [],
   playback: [],
   tracksById: [],
+  search: [],
 };
 
 const withdrawn = '99999999-9999-4999-8999-999999999999';
@@ -108,6 +109,11 @@ const fakeCatalog: CatalogClient = {
   listTracks: async (query) => {
     asked.listTracks.push(query);
     return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } as TrackPage };
+  },
+  search: async (query) => {
+    asked.search.push(query);
+    if (catalogIsDown) return { ok: false, status: 503, problem: null };
+    return { ok: true, status: 200, body: { tracks: [aTrack], artists: [], albums: [] } };
   },
   tracksById: async (ids) => {
     if (catalogIsDown) return { ok: false, status: 503, problem: null };
@@ -245,6 +251,7 @@ const answered =
 
 const fakeLibrary: LibraryClient = {
   playlists: answered('playlists', 200, () => ({ items: [aPlaylist], nextCursor: 'next' })),
+  searchPlaylists: answered('searchPlaylists', 200, () => ({ items: [aPlaylist], nextCursor: null })),
   createPlaylist: answered('createPlaylist', 201, () => aPlaylist),
   playlist: answered('playlist', 200, () => ({ ...aPlaylist, items: shelf.tracks.map(entry) })),
   updatePlaylist: answered('updatePlaylist', 200, () => aPlaylist),
@@ -664,6 +671,7 @@ describe('the library', () => {
   beforeEach(() => {
     Object.assign(shelf, { calls: [], tracks: [], liked: [], down: false });
     asked.tracksById.length = 0;
+    asked.search.length = 0;
     catalogIsDown = false;
   });
 
@@ -757,13 +765,48 @@ describe('the library', () => {
 
   it('says what is liked to whoever says who they are', async () => {
     shelf.liked = [aTrack.id];
-    for (const url of [`${API}/tracks`, `${API}/tracks/${aTrack.id}`]) {
-      const one = (res: { json(): any }) => res.json().items?.[0] ?? res.json();
+    for (const url of [`${API}/tracks`, `${API}/tracks/${aTrack.id}`, `${API}/search?q=x`]) {
+      const one = (res: { json(): any }) => {
+        const body = res.json();
+        return body.items?.[0] ?? body.tracks?.[0] ?? body;
+      };
       assert.equal(one(await app.inject({ url, headers })).liked, true);
       assert.ok(!('liked' in one(await app.inject({ url }))), 'a stranger is told nothing');
       const stale = await app.inject({ url, headers: { authorization: 'Bearer stale' } });
       assert.equal(stale.statusCode, 401);
     }
+  });
+
+  it('searches the catalogue and the library at once', async () => {
+    const res = await app.inject({ url: `${API}/search?q=tun&limit=5`, headers });
+    assert.deepEqual(structuredClone(asked.search), [{ q: 'tun', limit: 5 }]);
+    assert.deepEqual(shelf.calls[0], ['searchPlaylists', userId, 'tun', 5]);
+    assert.equal(res.json().tracks[0].title, 'Qurultoy');
+    assert.equal(res.json().playlists[0].title, 'Tun');
+  });
+
+  it('asks only the one that has the kind of thing wanted', async () => {
+    const playlists = await app.inject({ url: `${API}/search?q=tun&kind=playlist`, headers });
+    assert.deepEqual(asked.search, []);
+    assert.deepEqual(playlists.json().tracks, []);
+    shelf.calls = [];
+    const artists = await app.inject({ url: `${API}/search?q=tun&kind=artist`, headers });
+    assert.ok(!('playlists' in artists.json()));
+    assert.ok(!shelf.calls.some(([what]) => what === 'searchPlaylists'));
+  });
+
+  it('does not say there are no playlists when it could not look', async () => {
+    const stranger = await app.inject({ url: `${API}/search?q=tun` });
+    assert.equal(stranger.statusCode, 200);
+    assert.ok(!('playlists' in stranger.json()));
+    shelf.down = true;
+    const res = await app.inject({ url: `${API}/search?q=tun`, headers });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().tracks.length, 1);
+    assert.ok(!('playlists' in res.json()));
+    // The other way round there is nothing worth showing.
+    catalogIsDown = true;
+    assert.equal((await app.inject({ url: `${API}/search?q=tun`, headers })).statusCode, 503);
   });
 
   it('still shows the catalogue when the library does not answer', async () => {

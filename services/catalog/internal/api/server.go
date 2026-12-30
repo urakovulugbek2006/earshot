@@ -20,6 +20,7 @@ import (
 
 	"github.com/urakovulugbek2006/earshot/pkg/sign"
 	"github.com/urakovulugbek2006/earshot/pkg/storage"
+	"github.com/urakovulugbek2006/earshot/services/catalog/internal/search"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/store"
 )
 
@@ -39,6 +40,9 @@ type Server struct {
 	// would move the job elsewhere.
 	Signing   []byte
 	MediaBase string
+
+	// Nil without a search engine, and then searching says so.
+	Search *search.Finder
 }
 
 func New(s *store.Store, media storage.Store) *Server {
@@ -56,6 +60,7 @@ func (s *Server) Routes() *http.ServeMux {
 	// The read path. Nothing here is per-user: the BFF authenticates and
 	// shapes, catalog answers what the catalogue contains.
 	mux.HandleFunc("GET /tracks", s.listTracks)
+	mux.HandleFunc("GET /search", s.find)
 	mux.HandleFunc("GET /tracks/{id}", s.getTrack)
 	mux.HandleFunc("GET /tracks/{id}/playback", s.playbackTicket)
 
@@ -312,12 +317,13 @@ func trackToJSON(t store.Track) trackJSON {
 	}
 	return trackJSON{
 		ID: t.ID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
-		Album: albumJSON{
-			ID: t.Album.ID, Title: t.Album.Title, Kind: t.Album.Kind,
-			Artist: artistJSON{ID: t.Album.Artist.ID, Name: t.Album.Artist.Name},
-		},
-		Artists: performers,
+		Album: albumToJSON(t.Album), Artists: performers,
 	}
+}
+
+func albumToJSON(a store.Album) albumJSON {
+	return albumJSON{ID: a.ID, Title: a.Title, Kind: a.Kind,
+		Artist: artistJSON{ID: a.Artist.ID, Name: a.Artist.Name}}
 }
 
 func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +364,43 @@ func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
 		cursor = &next
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": cursor})
+}
+
+func (s *Server) find(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, text, kind := 20, q.Get("q"), q.Get("kind")
+	if v := q.Get("limit"); v != "" {
+		limit, _ = strconv.Atoi(v)
+	}
+	if strings.TrimSpace(text) == "" || len(text) > 1000 || limit < 1 || limit > 100 ||
+		!slices.Contains([]string{"", "track", "artist", "album"}, kind) {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "Search for what?")
+		return
+	}
+	if s.Search == nil {
+		fail(w, http.StatusServiceUnavailable, "search_unavailable", "Search is not running here")
+		return
+	}
+	found, err := s.Search.Find(r.Context(), text, kind, limit)
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "search_unavailable", "Search is not answering")
+		return
+	}
+	out := struct {
+		Tracks  []trackJSON  `json:"tracks"`
+		Artists []artistJSON `json:"artists"`
+		Albums  []albumJSON  `json:"albums"`
+	}{[]trackJSON{}, []artistJSON{}, []albumJSON{}}
+	for _, t := range found.Tracks {
+		out.Tracks = append(out.Tracks, trackToJSON(t))
+	}
+	for _, a := range found.Artists {
+		out.Artists = append(out.Artists, artistJSON(a))
+	}
+	for _, a := range found.Albums {
+		out.Albums = append(out.Albums, albumToJSON(a))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // tracksByID is for the BFF, which has ids from somebody's library and needs

@@ -19,7 +19,7 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
-import type { CatalogClient, Track } from './catalog-client.ts';
+import type { CatalogClient, CatalogFound, SearchQuery, Track } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 import { registerLibrary } from './library.ts';
 import type { LibraryClient, SocialClient } from './social-client.ts';
@@ -281,6 +281,48 @@ export function makeApp(deps: BffDeps): FastifyInstance {
       });
       if (!answer.ok) return passThrough(reply, answer);
       return { ...answer.body, items: await markLiked(req, answer.body.items) };
+    }
+  );
+
+  app.get(
+    '/api/v1/search',
+    {
+      preValidation: whoIfAnyone,
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['q'],
+          additionalProperties: false,
+          properties: {
+            q: { type: 'string', minLength: 1, maxLength: 200 },
+            kind: { type: 'string', enum: ['track', 'artist', 'album', 'playlist'] },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const query = req.query as SearchQuery;
+      const nothing: Answer<CatalogFound> = {
+        ok: true,
+        status: 200,
+        body: { tracks: [], artists: [], albums: [] },
+      };
+      const wantsPlaylists = query.kind === undefined || query.kind === 'playlist';
+      const [found, playlists] = await Promise.all([
+        query.kind === 'playlist' ? nothing : deps.catalog.search(query),
+        // Left out, and not empty, when there is no telling: an empty list
+        // says that it was looked for and is not there.
+        req.earshotUser === undefined || !wantsPlaylists
+          ? null
+          : deps.library.searchPlaylists(req.earshotUser, query.q, query.limit).catch(() => null),
+      ]);
+      if (!found.ok) return passThrough(reply, found);
+      return {
+        ...found.body,
+        tracks: await markLiked(req, found.body.tracks),
+        ...(playlists?.ok ? { playlists: playlists.body.items } : {}),
+      };
     }
   );
 

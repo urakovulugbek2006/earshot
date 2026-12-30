@@ -334,7 +334,7 @@ the ticket, not on the listing).
 ### Why `/tracks` exists when `/search` is in the contract
 
 `/search` reads the search projection, which is built from the event log and
-is therefore seconds behind the catalogue. Handing that to somebody who has
+is therefore a moment behind the catalogue. Handing that to somebody who has
 just uploaded a file and wants to hear it is the wrong answer. `/tracks`
 reads the catalogue directly, so a track appears the moment it is published.
 They are different questions and they deserve different endpoints.

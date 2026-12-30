@@ -42,6 +42,16 @@ type TrackArtist struct {
 	Role string
 }
 
+// What anybody may see and hear. An artist or an album is there for as long as
+// something of theirs is.
+const (
+	Playable = `(t.published_at is not null and t.withdrawn_at is null)`
+
+	ArtistIsHeard = `exists (select 1 from catalog.track_artists ta join catalog.tracks t on t.id = ta.track_id
+		where ta.artist_id = ar.id and ` + Playable + `)`
+	AlbumIsHeard = `exists (select 1 from catalog.tracks t where t.album_id = al.id and ` + Playable + `)`
+)
+
 // The same query twice would drift, so both reads share one body and differ
 // only in their predicate. `where true` keeps the clause list uniform.
 const trackSelect = `
@@ -143,6 +153,30 @@ func (s *Store) TracksByID(ctx context.Context, ids []string) ([]Track, error) {
 	}
 	defer rows.Close()
 	return scanTracks(rows)
+}
+
+func (s *Store) ArtistsByID(ctx context.Context, ids []string) ([]Artist, error) {
+	rows, err := s.pool.Query(ctx,
+		`select ar.id::text, ar.name from catalog.artists ar where ar.id = any($1::uuid[]) and `+ArtistIsHeard, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Artist])
+}
+
+func (s *Store) AlbumsByID(ctx context.Context, ids []string) ([]Album, error) {
+	rows, err := s.pool.Query(ctx,
+		`select al.id::text, al.title, al.kind, ar.id::text, ar.name
+		   from catalog.albums al join catalog.artists ar on ar.id = al.artist_id
+		  where al.id = any($1::uuid[]) and `+AlbumIsHeard, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Album, error) {
+		var a Album
+		err := r.Scan(&a.ID, &a.Title, &a.Kind, &a.Artist.ID, &a.Artist.Name)
+		return a, err
+	})
 }
 
 // Renditions are what a playback ticket is built from (ADR-0021).

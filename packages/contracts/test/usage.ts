@@ -42,6 +42,7 @@ const describeFailure = (code: Code): string => {
     case 'rate_limited': return 'too many tries — wait a moment';
     case 'track_unavailable': return 'this track is no longer available';
     case 'room_closed': return 'the host closed this room';
+    case 'search_unavailable': return 'search is not answering';
     // No default. Adding a code to the spec breaks this line, which is the
     // point: a new failure mode should force someone to write its wording.
   }

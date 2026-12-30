@@ -75,7 +75,7 @@ describe('the public API description', () => {
     const optional = operations
       .filter(({ op }) => op.security?.some((s) => Object.keys(s).length === 0))
       .map(({ method, path }) => `${method} ${path}`);
-    assert.deepEqual(optional.sort(), ['get /tracks', 'get /tracks/{trackId}']);
+    assert.deepEqual(optional.sort(), ['get /search', 'get /tracks', 'get /tracks/{trackId}']);
   });
 
   it('never puts a refresh token in a response body', () => {

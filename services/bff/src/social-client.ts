@@ -63,6 +63,8 @@ export type PageQuery = { cursor?: string | undefined; limit?: number | undefine
 export interface LibraryClient {
   playlists(userId: string, page: PageQuery): Promise<Answer<Page<Playlist>>>;
   createPlaylist(userId: string, input: object): Promise<Answer<Playlist>>;
+  /** Public ones, whoever's they are. */
+  searchPlaylists(userId: string, q: string, limit?: number): Promise<Answer<Page<Playlist>>>;
   playlist(userId: string, id: string): Promise<Answer<Playlist & { items: PlaylistEntry[] }>>;
   updatePlaylist(userId: string, id: string, changes: object): Promise<Answer<Playlist>>;
   deletePlaylist(userId: string, id: string): Promise<Answer<null>>;
@@ -116,6 +118,11 @@ export function httpLibraryClient(baseUrl: string, timeoutMs = 2000): LibraryCli
   return {
     playlists: (userId, page) => call(paged('/playlists', page), userId),
     createPlaylist: (userId, body) => call('/playlists', userId, { method: 'POST', body }),
+    searchPlaylists: (userId, q, limit) => {
+      const query = new URLSearchParams({ q });
+      if (limit !== undefined) query.set('limit', String(limit));
+      return call(`/playlists/search?${query}`, userId);
+    },
     playlist: (userId, id) => call(at(id), userId),
     updatePlaylist: (userId, id, body) => call(at(id), userId, { method: 'PATCH', body }),
     deletePlaylist: (userId, id) => call(at(id), userId, { method: 'DELETE' }),

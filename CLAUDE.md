@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 26 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 27 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -52,7 +52,7 @@ packages/
   ui/               component library
   contracts/        OpenAPI -> generated types
   migrate/          the migration runner
-pkg/                shared Go: sign, storage, ticket, metrics
+pkg/                shared Go: sign, storage, ticket, metrics, meili
 docs/               architecture, ADRs, designs
 ```
 
@@ -67,13 +67,15 @@ pnpm migrate all         # every service's schema
 pnpm lint                # turbo: all packages
 pnpm typecheck
 pnpm test                # node --test + check-css; builds the web app first
-go test ./...            # needs DATABASE_URL and a real ffmpeg on PATH
+go test ./...            # needs DATABASE_URL and a real ffmpeg on PATH;
+                         # without REDIS_URL and MEILI_URL some tests skip
 go test -race ./services/social/... ./pkg/...
 
 cd apps/web
 pnpm e2e                 # signing in
 pnpm e2e:listen          # playing a track
 pnpm e2e:library         # likes and playlists; needs two tracks, named differently
+pnpm e2e:search          # needs MEILI_URL, and the same two tracks
 pnpm e2e:room            # two browsers in one room
 ```
 
@@ -131,6 +133,6 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
-playlists. Not built: following artists, search, the playback queue and recently
-played, and the production deployment. The current edge of
+playlists; search. Not built: following artists, genres, the playback queue and
+recently played, and the production deployment. The current edge of
 the work is at the end of `docs/04-listening-rooms-design.md`.

@@ -18,9 +18,10 @@ import (
 )
 
 var (
-	pool *pgxpool.Pool
-	mux  = http.NewServeMux()
-	ctx  = context.Background()
+	pool    *pgxpool.Pool
+	handler *Handler
+	mux     = http.NewServeMux()
+	ctx     = context.Background()
 )
 
 // A database of its own, made afresh. The rooms' tests run at the same time as
@@ -59,7 +60,8 @@ func TestMain(m *testing.M) {
 			panic(fmt.Sprintf("%s: %v", f, err))
 		}
 	}
-	New(pool).Mount(mux)
+	handler = New(pool)
+	handler.Mount(mux)
 
 	code := m.Run()
 	pool.Close()

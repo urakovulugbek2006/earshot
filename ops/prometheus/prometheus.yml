@@ -17,3 +17,7 @@ scrape_configs:
   - job_name: sociald
     static_configs:
       - targets: ["host.docker.internal:9404"]
+  # The same goes for CATALOG_METRICS_ADDR=0.0.0.0:9403.
+  - job_name: catalogd
+    static_configs:
+      - targets: ["host.docker.internal:9403"]

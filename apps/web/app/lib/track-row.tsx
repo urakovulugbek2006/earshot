@@ -14,6 +14,7 @@ export function TrackRow({
   as = track.id,
   player,
   onPlay,
+  onLiked,
   row,
   children,
 }: {
@@ -21,6 +22,8 @@ export function TrackRow({
   as?: string;
   player: PlayerState;
   onPlay: () => void;
+  /** For a page that shows the same track in more than one list. */
+  onLiked?: ((liked: boolean) => void) | undefined;
   /** For a list whose rows can be dragged. */
   row?: LiHTMLAttributes<HTMLLIElement>;
   children?: ReactNode;
@@ -41,7 +44,9 @@ export function TrackRow({
         {status === 'loading' ? '…' : 'Play'}
       </Button>
       <TrackTitle track={track} />
-      {track.liked !== undefined && <LikeButton track={track} liked={track.liked} />}
+      {track.liked !== undefined && (
+        <LikeButton track={track} liked={track.liked} onLiked={onLiked} />
+      )}
       {children}
     </li>
   );
@@ -63,7 +68,15 @@ export function TrackTitle({ track }: { track: Track }) {
   );
 }
 
-function LikeButton({ track, liked: initially }: { track: Track; liked: boolean }) {
+function LikeButton({
+  track,
+  liked: initially,
+  onLiked,
+}: {
+  track: Track;
+  liked: boolean;
+  onLiked: ((liked: boolean) => void) | undefined;
+}) {
   const { authedFetch } = useSession();
   const [liked, setLiked] = useState(initially);
   // A second press waits its turn by being ignored. Sent at once, the two could
@@ -77,7 +90,8 @@ function LikeButton({ track, liked: initially }: { track: Track; liked: boolean 
     const res = await authedFetch(`/tracks/${track.id}/like`, {
       method: liked ? 'DELETE' : 'PUT',
     }).catch(() => null);
-    if (!res?.ok) setLiked(liked);
+    if (res?.ok) onLiked?.(!liked);
+    else setLiked(liked);
     busy.current = false;
   }
 

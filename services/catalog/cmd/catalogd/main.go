@@ -14,8 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/urakovulugbek2006/earshot/pkg/meili"
+	"github.com/urakovulugbek2006/earshot/pkg/metrics"
 	"github.com/urakovulugbek2006/earshot/pkg/storage"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/api"
+	"github.com/urakovulugbek2006/earshot/services/catalog/internal/search"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/store"
 )
 
@@ -47,9 +50,26 @@ func main() {
 		die(fmt.Errorf("MEDIA_SIGNING_SECRET must be at least 32 characters"))
 	}
 
-	handler := api.New(store.New(pool), media)
+	catalogue := store.New(pool)
+	handler := api.New(catalogue, media)
 	handler.Signing = []byte(secret)
 	handler.MediaBase = env("MEDIA_URL", "http://127.0.0.1:4002")
+
+	// Without an engine everything but searching works. What there would have
+	// been to index waits in the outbox, and is there when one is.
+	if url := os.Getenv("MEILI_URL"); url != "" {
+		reg := metrics.NewRegistry()
+		client := meili.New(url, os.Getenv("MEILI_MASTER_KEY"))
+		handler.Search = &search.Finder{Store: catalogue, Client: client}
+		go search.Relay(pool, client).Run(ctx, reg)
+		go func() {
+			// Its own name and not METRICS_ADDR, which is sociald's: one .env
+			// serves both, and the second to start would find the port taken.
+			if err := metrics.Serve(ctx, env("CATALOG_METRICS_ADDR", "127.0.0.1:9403"), reg); err != nil {
+				fmt.Fprintln(os.Stderr, "catalogd: metrics:", err)
+			}
+		}()
+	}
 
 	addr := ":" + env("PORT", "4003")
 	srv := &http.Server{
