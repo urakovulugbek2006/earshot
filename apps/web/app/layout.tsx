@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 
+import { PlayerProvider } from './lib/player';
 import { SessionProvider } from './lib/session';
 import './globals.css';
 
@@ -16,9 +17,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body>
         {/* Above the router on purpose. A provider mounted inside a page
-            unmounts on navigation, which would drop the access token and,
-            later, stop the audio. */}
-        <SessionProvider>{children}</SessionProvider>
+            unmounts on navigation, which would drop the access token and stop
+            the audio. */}
+        <SessionProvider>
+          <PlayerProvider>{children}</PlayerProvider>
+        </SessionProvider>
       </body>
     </html>
   );

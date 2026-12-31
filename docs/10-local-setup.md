@@ -177,10 +177,11 @@ go run ./services/catalog/cmd/catalogd    # :4003 — uploads and the catalogue
 go run ./services/media-worker/cmd/mediad # :4002 — the media origin
 go run ./services/media-worker/cmd/worker -loop   # transcodes whatever arrives
 go run ./services/social/cmd/sociald      # :4004 — rooms, and the sync socket
+go run ./services/playback/cmd/playbackd  # :4005 — the queue, and where you are in it
 ```
 
-The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`
-and `SOCIAL_URL` as well as `IDENTITY_URL`, and catalogd needs
+The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`,
+`SOCIAL_URL` and `PLAYBACK_URL` as well as `IDENTITY_URL`, and catalogd needs
 `MEDIA_SIGNING_SECRET` — the same value mediad verifies with, because catalog
 mints the playback tickets
 ([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). sociald needs
@@ -329,7 +330,7 @@ Signed in, a track on `/listen` can be liked or added to a playlist, and
 says otherwise; "everyone" and "anyone with the link" are the same thing until
 there is somewhere to browse other people's, and both still need an account.
 
-Four browser suites, and they test different things:
+Six browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
@@ -337,15 +338,18 @@ pnpm --filter @earshot/web build
 pnpm --filter @earshot/web e2e          # signing in
 pnpm --filter @earshot/web e2e:listen   # playing a track
 pnpm --filter @earshot/web e2e:library  # likes, and a playlist's whole life
+pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
+pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-The last three need a published track to exist first. `e2e:library` needs two
-with different names, since one thing has no order, and `e2e:room` needs a
-long one — it plays continuously while it waits for the guest to notice a
-degraded link, which can take a couple of minutes, so seed it with something
-like `duration=240` rather than the 14-second file above. It launches two
-browser contexts and puts the guest behind a deliberately slow proxy
+All but the first need a published track to exist. `e2e:library`, `e2e:search`
+and `e2e:queue` need two with different names, since one thing has no order, and
+the last two suites need a long one. `e2e:queue` goes a minute into it, and
+`e2e:room` wants four: it plays continuously while it waits for the guest to
+notice a degraded link, which can take a couple of minutes, so seed it with
+something like `duration=240` rather than the 14-second file above. It launches
+two browser contexts and puts the guest behind a deliberately slow proxy
 (`apps/web/e2e/lib/laggy-proxy.mjs`), which can also **cut** the connection
 outright. Nine phases, and the three that matter: the room holds together on
 a bad link, the host is never dragged down to the guest's connection, and a

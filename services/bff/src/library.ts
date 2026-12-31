@@ -1,20 +1,13 @@
 /**
- * Playlists and likes.
- *
- * The one place where the BFF does more than forward. social-svc keeps track
- * ids and catalog-svc knows what they are, neither reads the other's tables
- * (ADR-0005), and so somebody has to put the two together. Doing it here costs
- * one more request inside the network; doing it in either service would tie
- * the two of them to each other's releases.
+ * Playlists and likes: social-svc's, with the tracks from catalog-svc.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
-import type { CatalogClient, Track } from './catalog-client.ts';
 import type { Answer } from './identity-client.ts';
 import type { LibraryClient, PageQuery } from './social-client.ts';
+import type { Join } from './with-tracks.ts';
 
 type Deps = {
-  catalog: CatalogClient;
   library: LibraryClient;
   requireSession: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
   forward: (
@@ -22,7 +15,7 @@ type Deps = {
     reply: FastifyReply,
     then: (userId: string) => Promise<Answer<unknown>>
   ) => Promise<unknown>;
-  markLiked: (req: FastifyRequest, tracks: Track[]) => Promise<Track[]>;
+  join: Join;
 };
 
 const title = { type: 'string', minLength: 1, maxLength: 200 } as const;
@@ -40,68 +33,14 @@ const page = {
   },
 } as const;
 
-/** What catalog takes in one question. */
-const BATCH = 100;
-
 export function registerLibrary(app: FastifyInstance, deps: Deps): void {
-  const { catalog, library, forward, markLiked } = deps;
+  const { library, forward } = deps;
+  const { withTracks, oneWithTrack, ifThereIsSuchATrack } = deps.join;
   const signedIn = { preValidation: deps.requireSession };
   const withBody = (properties: object, rest: object = {}) => ({
     ...signedIn,
     schema: { body: { type: 'object', additionalProperties: false, properties, ...rest } },
   });
-
-  /**
-   * Puts a track beside every id, and null beside the ones nobody may hear any
-   * more. A catalogue that does not answer is a failure and not a null: told
-   * that everything they saved is unavailable, people believe it.
-   */
-  const withTracks = async <T extends { trackId: string }>(
-    req: FastifyRequest,
-    entries: T[]
-  ): Promise<Answer<(T & { track: Track | null })[]>> => {
-    const ids = [...new Set(entries.map((e) => e.trackId))];
-    const batches = Array.from({ length: Math.ceil(ids.length / BATCH) }, (_, i) =>
-      ids.slice(i * BATCH, (i + 1) * BATCH)
-    );
-    const known = new Map<string, Track>();
-    const answers = await Promise.all(
-      batches.map(async (batch) => {
-        const answer = await catalog.tracksById(batch);
-        if (answer.ok) {
-          for (const t of await markLiked(req, answer.body.items)) known.set(t.id, t);
-        }
-        return answer;
-      })
-    );
-    for (const answer of answers) if (!answer.ok) return answer;
-    return {
-      ok: true,
-      status: 200,
-      body: entries.map((e) => ({ ...e, track: known.get(e.trackId) ?? null })),
-    };
-  };
-
-  const oneWithTrack = async <T extends { trackId: string }>(
-    req: FastifyRequest,
-    answer: Answer<T>
-  ): Promise<Answer<unknown>> => {
-    if (!answer.ok) return answer;
-    const full = await withTracks(req, [answer.body]);
-    return full.ok ? { ...answer, body: full.body[0] } : full;
-  };
-
-  /**
-   * social-svc takes any id at all, since it cannot tell a track from a random
-   * number. Whether there is such a track is asked here, before it is saved.
-   */
-  const ifThereIsSuchATrack = async (
-    trackId: string,
-    then: () => Promise<Answer<unknown>>
-  ): Promise<Answer<unknown>> => {
-    const track = await catalog.track(trackId);
-    return track.ok ? then() : track;
-  };
 
   /* ── playlists ─────────────────────────────────────────────────────── */
 

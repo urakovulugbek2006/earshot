@@ -77,7 +77,7 @@ export interface LibraryClient {
   unlike(userId: string, trackId: string): Promise<Answer<null>>;
 }
 
-function caller(baseUrl: string, timeoutMs: number) {
+export function caller(baseUrl: string, timeoutMs: number) {
   return async <T>(
     path: string,
     userId: string,
@@ -87,8 +87,8 @@ function caller(baseUrl: string, timeoutMs: number) {
       method: init?.method ?? 'GET',
       headers: {
         'content-type': 'application/json',
-        // The identity, forwarded. Not a permission: social-svc decides
-        // what this person may do with this room.
+        // The identity, forwarded. Not a permission: the service decides
+        // what this person may do.
         'x-earshot-user': userId,
       },
       ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),

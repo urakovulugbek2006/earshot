@@ -13,7 +13,7 @@ import { useEffect, useState } from 'react';
 
 import { Button, Field, Label, Panel } from '@earshot/ui';
 
-import { AddToPlaylist } from '../lib/add-to-playlist';
+import { AddTrack } from '../lib/add-track';
 import type { Page, Track } from '../lib/library';
 import { usePlayer } from '../lib/player';
 import { SearchResults } from '../lib/search-results';
@@ -25,7 +25,7 @@ export default function Listen() {
   const { state, authedFetch } = useSession();
   const [tracks, setTracks] = useState<Track[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const { player, play, panel } = usePlayer();
+  const { playNow } = usePlayer();
   const [typed, setTyped] = useState('');
   const search = useSearch(typed);
   // A track can be in the catalogue and among what was found, fetched at
@@ -72,11 +72,10 @@ export default function Listen() {
       <TrackRow
         key={track.id}
         track={liked === undefined ? track : { ...track, liked }}
-        player={player}
-        onPlay={() => void play(track)}
+        onPlay={() => playNow(track)}
         onLiked={(now) => setLikes((had) => new Map(had).set(track.id, now))}
       >
-        {state.status === 'signed-in' && <AddToPlaylist track={track} />}
+        {state.status === 'signed-in' && <AddTrack track={track} />}
       </TrackRow>
     );
   };
@@ -140,8 +139,6 @@ export default function Listen() {
         ) : (
           <SearchResults search={search} onLookFor={lookFor} row={row} />
         )}
-
-        <div className="mt-6">{panel}</div>
       </div>
     </main>
   );

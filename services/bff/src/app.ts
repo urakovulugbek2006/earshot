@@ -22,7 +22,10 @@ import type { Verifier } from './access-token.ts';
 import type { CatalogClient, CatalogFound, SearchQuery, Track } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 import { registerLibrary } from './library.ts';
+import { registerPlayback } from './playback.ts';
+import type { PlaybackClient } from './playback-client.ts';
 import type { LibraryClient, SocialClient } from './social-client.ts';
+import { makeJoin } from './with-tracks.ts';
 
 export const REFRESH_COOKIE = 'earshot_refresh';
 
@@ -41,6 +44,7 @@ export type BffDeps = {
   catalog: CatalogClient;
   social: SocialClient;
   library: LibraryClient;
+  playback: PlaybackClient;
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
@@ -346,7 +350,9 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return answer.body;
   });
 
-  registerLibrary(app, { ...deps, requireSession, forward, markLiked });
+  const join = makeJoin(deps.catalog, markLiked);
+  registerLibrary(app, { library: deps.library, join, requireSession, forward });
+  registerPlayback(app, { playback: deps.playback, join, requireSession, forward });
 
   /* ── rooms ─────────────────────────────────────────────────────────── */
 

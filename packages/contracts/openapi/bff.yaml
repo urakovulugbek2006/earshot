@@ -362,6 +362,11 @@ paths:
       tags: [playback]
       summary: Where this listener is, across devices
       operationId: getPlaybackState
+      description: |
+        As of now and not as of the last report: while something is playing the
+        position moves on by itself, so that another device can start on the
+        same second. A device that has not been heard of for 30 seconds is
+        taken to have stopped where it last said it was.
       responses:
         '200':
           description: OK
@@ -372,17 +377,26 @@ paths:
       tags: [playback]
       summary: Report position and whether audio is running
       operationId: putPlaybackState
+      description: |
+        Sent when something changes and every 10 seconds while playing. This is
+        also what `/me/recently-played` is made from: a report from five seconds
+        into a track or later, or the end of it, is having played it.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/PlaybackStateUpdate' }
       responses:
-        '200':
-          description: OK
-          content:
-            application/json: { schema: { $ref: '#/components/schemas/PlaybackState' } }
+        '204': { description: Noted. }
         '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409':
+          description: |
+            `playing_elsewhere`. Play was pressed on another device since this
+            one last did; stop here.
+          content:
+            application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /queue:
     get:
@@ -395,9 +409,28 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/Queue' } }
         '401': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [playback]
+      summary: Put these tracks in the queue, in place of what is there
+      operationId: replaceQueue
+      description: |
+        What pressing play in a playlist does. Ids of tracks that cannot be
+        played are kept and come back with a null track.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceQueue' }
+      responses:
+        '200':
+          description: The queue as it is now.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Queue' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [playback]
-      summary: Clear the queue
+      summary: Take out everything except what is playing
       operationId: clearQueue
       responses:
         '204': { description: Cleared. }
@@ -420,6 +453,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /queue/items/{itemId}:
     patch:
@@ -443,6 +477,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [playback]
       summary: Remove one item
@@ -496,10 +531,13 @@ paths:
           description: |
             Kept by `playback`, not read from analytics: the analytics store is
             fed through Kafka and is seconds behind, and this list has to show
-            the track that just finished.
+            the track that just finished. Each track once, at the time it was
+            last played. `nextCursor` is always null: there are 200 at most, and
+            a list that reorders itself is not one to page through.
           content:
             application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /playlists:
     post:
@@ -913,6 +951,7 @@ components:
             - track_unavailable
             - room_closed
             - search_unavailable
+            - playing_elsewhere
 
     Credentials:
       type: object
@@ -1049,7 +1088,7 @@ components:
 
     PlaybackState:
       type: object
-      required: [positionMs, isPlaying, updatedAt]
+      required: [item, positionMs, isPlaying, deviceId, updatedAt]
       properties:
         item: { oneOf: [{ $ref: '#/components/schemas/QueueItem' }, { type: 'null' }] }
         positionMs: { type: integer, minimum: 0 }
@@ -1059,20 +1098,31 @@ components:
 
     PlaybackStateUpdate:
       type: object
-      required: [positionMs, isPlaying]
+      required: [deviceId, itemId, positionMs, isPlaying]
       properties:
-        itemId: { type: ['string', 'null'], format: uuid }
+        deviceId: { type: string, format: uuid, description: Made up by the player. One per open page. }
+        itemId: { type: string, format: uuid }
         positionMs: { type: integer, minimum: 0 }
         isPlaying: { type: boolean }
-        deviceId: { type: string }
+        finished: { type: boolean, description: It played to its end. }
+        take:
+          type: boolean
+          description: |
+            Somebody pressed play here. Without it a report from a device other
+            than the one that is playing is refused with `playing_elsewhere`.
 
     QueueItem:
       type: object
-      required: [id, sortKey, track, addedAt]
+      required: [id, sortKey, trackId, track, addedAt]
       properties:
         id: { type: string, format: uuid }
         sortKey: { type: string }
-        track: { $ref: '#/components/schemas/Track' }
+        trackId: { type: string, format: uuid }
+        track:
+          description: Null for a track that has been withdrawn, as in a playlist.
+          oneOf:
+            - $ref: '#/components/schemas/Track'
+            - type: 'null'
         addedBy: { type: ['string', 'null'], format: uuid, description: Who queued it. Shown in rooms. }
         addedAt: { type: string, format: date-time }
 
@@ -1084,6 +1134,12 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/QueueItem' }
+
+    ReplaceQueue:
+      type: object
+      required: [trackIds]
+      properties:
+        trackIds: { type: array, minItems: 1, maxItems: 500, items: { type: string, format: uuid } }
 
     AddQueueItem:
       type: object

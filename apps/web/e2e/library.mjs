@@ -48,7 +48,7 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 
 /** The titles on the page, top to bottom, once there are as many as expected. */
 async function order(page, count) {
-  const plays = page.getByRole('button', { name: /^Play / });
+  const plays = page.getByRole('button', { name: /^Play (?!all$)/ });
   await plays.nth(count - 1).waitFor();
   return plays.evaluateAll((all) => all.map((b) => b.getAttribute('aria-label').slice(5)));
 }
@@ -69,10 +69,10 @@ try {
   check(true, 'both are marked after a reload');
 
   console.log('2. tracks go into a playlist from the catalogue');
-  await button(owner, `Add ${one} to a playlist`).first().click();
+  await button(owner, `Add ${one}`).first().click();
   await button(owner, 'New playlist').click();
   await owner.getByText(`Added to ${one}.`).waitFor();
-  await button(owner, `Add ${two} to a playlist`).first().click();
+  await button(owner, `Add ${two}`).first().click();
   await button(owner, one).click();
   await owner.getByText(`Added to ${one}.`).nth(1).waitFor();
   await shot('30-catalogue');

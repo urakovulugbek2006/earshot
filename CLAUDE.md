@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 27 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 28 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -46,13 +46,13 @@ services/
   media-worker/ Go  mediad (media origin :4002) + transcode worker
   social/     Go    rooms, the sync socket, metrics        :4004 / :9404
                     playlists and likes (internal/library, no ties to rooms)
-  playback/         migrations only — not built yet
+  playback/   Go    the queue, where you are in it, recently played :4005
 packages/
   tokens/           design/tokens.json -> CSS custom properties
   ui/               component library
   contracts/        OpenAPI -> generated types
   migrate/          the migration runner
-pkg/                shared Go: sign, storage, ticket, metrics, meili
+pkg/                shared Go: sign, storage, ticket, metrics, meili, order, web
 docs/               architecture, ADRs, designs
 ```
 
@@ -75,6 +75,7 @@ cd apps/web
 pnpm e2e                 # signing in
 pnpm e2e:listen          # playing a track
 pnpm e2e:library         # likes and playlists; needs two tracks, named differently
+pnpm e2e:queue           # a queue, carried on with on another device
 pnpm e2e:search          # needs MEILI_URL, and the same two tracks
 pnpm e2e:room            # two browsers in one room
 ```
@@ -133,6 +134,7 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
-playlists; search. Not built: following artists, genres, the playback queue and
-recently played, and the production deployment. The current edge of
+playlists; search; the queue, cross-device resume and recently played. Not
+built: following artists, genres, shuffle and repeat, and the production
+deployment. The current edge of
 the work is at the end of `docs/04-listening-rooms-design.md`.

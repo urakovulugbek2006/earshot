@@ -5,22 +5,21 @@ import { useRef, useState, type LiHTMLAttributes, type ReactNode } from 'react';
 import { Button } from '@earshot/ui';
 
 import { mmss, type Track } from './library';
-import type { PlayerState } from './player';
+import { usePlayer } from './player';
 import { useSession } from './session';
 
 /** What a list of tracks shows for each, wherever the list is. */
 export function TrackRow({
   track,
-  as = track.id,
-  player,
+  isCurrent,
   onPlay,
   onLiked,
   row,
   children,
 }: {
   track: Track;
-  as?: string;
-  player: PlayerState;
+  /** For a list that knows better than by the track, which may be there twice. */
+  isCurrent?: boolean | undefined;
   onPlay: () => void;
   /** For a page that shows the same track in more than one list. */
   onLiked?: ((liked: boolean) => void) | undefined;
@@ -28,20 +27,23 @@ export function TrackRow({
   row?: LiHTMLAttributes<HTMLLIElement>;
   children?: ReactNode;
 }) {
-  const status = 'track' in player && player.as === as ? player.status : null;
+  const { player, toggle } = usePlayer();
+  const status =
+    'track' in player && (isCurrent ?? player.track.id === track.id) ? player.status : null;
+  const isPlaying = status === 'playing';
   return (
     <li
       {...row}
-      className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hair px-4 py-3 first:border-t-0 ${row?.className ?? ''}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hair px-4 py-3 first:border-t-0 ${status === null ? '' : 'bg-raised'} ${row?.className ?? ''}`}
       aria-current={status === null ? undefined : 'true'}
     >
       <Button
-        variant={status === 'playing' ? 'ghost' : 'accent'}
+        variant={isPlaying ? 'ghost' : 'accent'}
         size="sm"
-        aria-label={`Play ${track.title}`}
-        onClick={onPlay}
+        aria-label={`${isPlaying ? 'Pause' : 'Play'} ${track.title}`}
+        onClick={status === null || status === 'loading' ? onPlay : toggle}
       >
-        {status === 'loading' ? '…' : 'Play'}
+        {status === 'loading' ? '…' : isPlaying ? 'Pause' : 'Play'}
       </Button>
       <TrackTitle track={track} />
       {track.liked !== undefined && (

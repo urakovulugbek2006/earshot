@@ -18,8 +18,10 @@ export type Playlist = {
   visibility: 'private' | 'unlisted' | 'public';
   trackCount: number;
 };
-/** `track` is null for one that has been withdrawn: it keeps its place. */
-export type PlaylistItem = { id: string; trackId: string; track: Track | null };
+/** In a playlist or in the queue. `track` is null for one withdrawn: it keeps its place. */
+export type Item = { id: string; trackId: string; track: Track | null };
+export const isPlayable = <T extends { track: Track | null }>(i: T): i is T & { track: Track } =>
+  i.track !== null;
 
 export const mmss = (ms: number) => {
   const total = Math.round(ms / 1000);
@@ -50,5 +52,14 @@ export function nextPlayable<T extends { track: Track | null }>(
 ): (T & { track: Track }) | undefined {
   const at = items.findIndex(isCurrent);
   if (at === -1) return undefined;
-  return items.slice(at + 1).find((i): i is T & { track: Track } => i.track !== null);
+  return items.slice(at + 1).find(isPlayable);
+}
+
+/**
+ * Up to as many tracks as a queue holds, with the one at `at` among them. What
+ * follows it matters more than what came before.
+ */
+export function queueFrom<T>(tracks: readonly T[], at: number, most = 500): { tracks: T[]; at: number } {
+  const from = Math.max(0, Math.min(at, tracks.length - most));
+  return { tracks: tracks.slice(from, from + most), at: at - from };
 }

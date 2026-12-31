@@ -215,13 +215,13 @@ that is a feature, not a mistake.
 
 | Column | Type | Null | Note |
 |---|---|---|---|
-| `id` | uuid | no | |
 | `user_id` | uuid | no | no FK |
 | `track_id` | uuid | no | no FK |
-| `played_at` | timestamptz | no | |
+| `played_at` | timestamptz | no | the last time, since each track is on the list once |
 
-Index `(user_id, played_at desc)`. Capped at ~200 rows per user by the same
-job that trims expired tokens.
+Primary key `(user_id, track_id)`, index `(user_id, played_at desc)`. Capped at
+200 rows per user when a new one goes in
+([ADR-0028](adr/0028-one-device-plays-at-a-time.md)).
 
 ### `social`
 
@@ -339,6 +339,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/identity/migrations/0002_oauth_and_action_tokens.sql` | OAuth identities, single-use action tokens, `email_verified_at`, the outbox |
 | `services/catalog/migrations/0001_catalog.sql` | artists, albums, tracks, track_artists, tags, renditions, uploads, the outbox |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
+| `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/social/migrations/0001_social.sql` | rooms, chat, playlists, likes, follows, the outbox |
 
 The runner moved to `packages/migrate`, because four services cannot each own

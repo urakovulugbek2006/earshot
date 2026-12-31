@@ -34,3 +34,4 @@ Format: Context → Options → Decision → Consequences.
 | [0025](0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md) | A room lives in Redis, so that a second pod can serve it | Proposed |
 | [0026](0026-the-bff-joins-the-library-to-the-catalogue.md) | The BFF joins the library to the catalogue, because neither may read the other | Proposed |
 | [0027](0027-each-service-indexes-its-own-things.md) | Each service puts its own things in the search index, from its own outbox | Proposed |
+| [0028](0028-one-device-plays-at-a-time.md) | One device plays at a time, and `playback-svc` says which | Proposed |

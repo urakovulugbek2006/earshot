@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { Button, Field, Label, Panel } from '@earshot/ui';
 
-import { nextPlayable, type Playlist, type Track } from '../lib/library';
+import type { Page, Playlist, Track } from '../lib/library';
 import { usePlayer } from '../lib/player';
 import { useSession } from '../lib/session';
 import { TrackRow } from '../lib/track-row';
@@ -22,13 +22,19 @@ export default function Library() {
             <h1 className="text-[22px] font-semibold tracking-tight">Library</h1>
             <p className="mt-1 text-[11.5px] text-muted">What you kept.</p>
           </div>
-          <Link href="/listen">
-            <Button variant="quiet">Catalogue</Button>
-          </Link>
+          <div className="flex gap-2">
+            <Link href="/queue">
+              <Button variant="ghost">Queue</Button>
+            </Link>
+            <Link href="/listen">
+              <Button variant="quiet">Catalogue</Button>
+            </Link>
+          </div>
         </header>
         {state.status === 'signed-in' ? (
           <div className="grid gap-6">
             <Playlists />
+            <Recent />
             <Likes />
           </div>
         ) : state.status === 'anonymous' ? (
@@ -140,29 +146,63 @@ function Playlists() {
   );
 }
 
-function Likes() {
-  const likes = usePages<{ trackId: string; track: Track | null }>('/me/likes');
-  const { player, play, panel } = usePlayer((as) => {
-    const next = nextPlayable(likes.items ?? [], (i) => i.trackId === as);
-    if (next) void play(next.track);
-  });
+function Recent() {
+  const { authedFetch } = useSession();
+  const { playNow, finished } = usePlayer();
+  const [items, setItems] = useState<Track[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void authedFetch('/me/recently-played?limit=10')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        const page = (await res.json()) as Page<Track>;
+        if (cancelled) return;
+        setItems(page.items);
+        setFailed(false);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authedFetch, finished]);
 
   return (
-    <>
-      <Panel title="Liked">
-        <List of={likes} empty="Nothing yet. Like a track in the catalogue and it is kept here.">
-          {likes.items?.map(({ trackId, track }) =>
-            track === null ? (
-              <li key={trackId} className="border-t border-hair px-4 py-3 text-[11.5px] text-muted first:border-t-0">
-                No longer available
-              </li>
-            ) : (
-              <TrackRow key={trackId} track={track} player={player} onPlay={() => void play(track)} />
-            )
-          )}
-        </List>
-      </Panel>
-      {panel}
-    </>
+    <Panel title="Recently played">
+      <List of={{ items, failed, more: null }} empty="Nothing yet.">
+        {items?.map((track) => (
+          <TrackRow key={track.id} track={track} onPlay={() => playNow(track)} />
+        ))}
+      </List>
+    </Panel>
+  );
+}
+
+function Likes() {
+  const likes = usePages<{ trackId: string; track: Track | null }>('/me/likes');
+  const { playAll } = usePlayer();
+  const tracks = (likes.items ?? []).flatMap(({ track }) => (track === null ? [] : [track]));
+
+  return (
+    <Panel title="Liked">
+      <List of={likes} empty="Nothing yet. Like a track in the catalogue and it is kept here.">
+        {likes.items?.map(({ trackId, track }) =>
+          track === null ? (
+            <li key={trackId} className="border-t border-hair px-4 py-3 text-[11.5px] text-muted first:border-t-0">
+              No longer available
+            </li>
+          ) : (
+            <TrackRow
+              key={trackId}
+              track={track}
+              onPlay={() => playAll(tracks, tracks.indexOf(track))}
+            />
+          )
+        )}
+      </List>
+    </Panel>
   );
 }

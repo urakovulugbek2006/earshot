@@ -5,14 +5,18 @@ import { useId, useState } from 'react';
 import { Button } from '@earshot/ui';
 
 import type { Page, Playlist, Track } from './library';
-import { useSession } from './session';
+import { usePlayer } from './player';
+import { RequestFailed, useSession } from './session';
 
 /**
+ * To the queue or to a playlist.
+ *
  * Not a select: moving through one with the arrow keys changes it at every
  * step, and here every change would be a track added somewhere.
  */
-export function AddToPlaylist({ track }: { track: Track }) {
+export function AddTrack({ track }: { track: Track }) {
   const { authedFetch } = useSession();
+  const { add: addToQueue } = usePlayer();
   const id = useId();
   const [open, setOpen] = useState(false);
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
@@ -61,12 +65,25 @@ export function AddToPlaylist({ track }: { track: Track }) {
     }
   }
 
+  async function line(where: 'next' | 'last') {
+    setBusy(true);
+    try {
+      await addToQueue(track, where);
+      setOpen(false);
+      setSaid(where === 'next' ? 'Plays next.' : 'Added to the queue.');
+    } catch (err) {
+      setSaid((err instanceof RequestFailed && err.problem.title) || 'Could not add it.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <Button
         variant="quiet"
         size="sm"
-        aria-label={`Add ${track.title} to a playlist`}
+        aria-label={`Add ${track.title}`}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => void toggle()}
@@ -74,6 +91,16 @@ export function AddToPlaylist({ track }: { track: Track }) {
         Add
       </Button>
       <div id={id} className="flex basis-full flex-wrap items-center gap-2 empty:hidden">
+        {open && (
+          <>
+            <Button variant="quiet" size="sm" disabled={busy} onClick={() => void line('next')}>
+              Play next
+            </Button>
+            <Button variant="quiet" size="sm" disabled={busy} onClick={() => void line('last')}>
+              To the queue
+            </Button>
+          </>
+        )}
         {open && playlists !== null && (
           <>
             {playlists.map((p) => (

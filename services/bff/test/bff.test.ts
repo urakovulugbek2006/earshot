@@ -28,6 +28,7 @@ import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
 import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
+import type { PlaybackClient } from '../src/playback-client.ts';
 import type { LibraryClient, Room, RoomTicket, SocialClient } from '../src/social-client.ts';
 
 const MIGRATIONS = new URL('../../identity/migrations', import.meta.url).pathname;
@@ -265,6 +266,49 @@ const fakeLibrary: LibraryClient = {
   unlike: answered('unlike', 204, () => null),
 };
 
+/** And playback-svc. */
+const lined: { calls: unknown[][]; tracks: string[]; elsewhere: boolean; down: boolean } = {
+  calls: [],
+  tracks: [],
+  elsewhere: false,
+  down: false,
+};
+const queued = (trackId: string, i = 0) => ({ ...entry(trackId, i), addedBy: aRoom.hostId });
+const lining =
+  <A extends unknown[], T>(what: string, status: number, body: (...args: A) => T) =>
+  async (...args: A): Promise<Answer<T>> => {
+    lined.calls.push([what, ...args]);
+    if (lined.down) throw new Error('timed out');
+    return { ok: true, status, body: body(...args) };
+  };
+const aQueue = () => ({ id: aPlaylist.id, items: lined.tracks.map(queued) });
+const fakePlayback: PlaybackClient = {
+  queue: lining('queue', 200, aQueue),
+  replaceQueue: lining('replaceQueue', 200, aQueue),
+  clearQueue: lining('clearQueue', 204, () => null),
+  addItem: lining('addItem', 201, () => queued(aTrack.id)),
+  moveItem: lining('moveItem', 200, () => queued(aTrack.id)),
+  removeItem: lining('removeItem', 204, () => null),
+  state: lining('state', 200, () => ({
+    item: lined.tracks[0] === undefined ? null : queued(lined.tracks[0]),
+    positionMs: 61_000,
+    isPlaying: true,
+    deviceId: null,
+    updatedAt: '2026-12-31T00:00:00Z',
+  })),
+  report: async (...args) => {
+    lined.calls.push(['report', ...args]);
+    return lined.elsewhere
+      ? {
+          ok: false,
+          status: 409,
+          problem: { type: 'x', title: 'Another device', status: 409, code: 'playing_elsewhere' },
+        }
+      : { ok: true, status: 204, body: null };
+  },
+  recent: lining('recent', 200, () => ({ trackIds: lined.tracks })),
+};
+
 before(async () => {
   db = new PGlite();
   const sql = db as unknown as Sql;
@@ -285,6 +329,7 @@ before(async () => {
     catalog: fakeCatalog,
     social: fakeSocial,
     library: fakeLibrary,
+    playback: fakePlayback,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
   });
@@ -814,5 +859,132 @@ describe('the library', () => {
     const res = await app.inject({ url: `${API}/tracks`, headers });
     assert.equal(res.statusCode, 200);
     assert.ok(!('liked' in res.json().items[0]));
+  });
+});
+
+describe('the queue', () => {
+  const API = '/api/v1';
+  const item = `${API}/queue/items/${entry(aTrack.id).id}`;
+  let headers: { authorization: string };
+  let userId: string;
+
+  before(async () => {
+    const session = (await register()).json();
+    headers = { authorization: `Bearer ${session.accessToken}` };
+    userId = session.user.id;
+  });
+  beforeEach(() => {
+    Object.assign(lined, { calls: [], tracks: [], elsewhere: false, down: false });
+    Object.assign(shelf, { calls: [], liked: [], down: false });
+    catalogIsDown = false;
+  });
+
+  const report = {
+    deviceId: aRoom.id,
+    itemId: entry(aTrack.id).id,
+    positionMs: 61_000,
+    isPlaying: true,
+  };
+
+  it('needs a session for every route', async () => {
+    for (const [method, url] of [
+      ['GET', `${API}/queue`],
+      ['PUT', `${API}/queue`],
+      ['DELETE', `${API}/queue`],
+      ['POST', `${API}/queue/items`],
+      ['PATCH', item],
+      ['DELETE', item],
+      ['GET', `${API}/playback/state`],
+      ['PUT', `${API}/playback/state`],
+      ['GET', `${API}/me/recently-played`],
+    ] as const) {
+      const res = await app.inject({ method, url, payload: {} });
+      assert.equal(res.statusCode, 401, `${method} ${url}`);
+    }
+    assert.deepEqual(lined.calls, []);
+  });
+
+  it('forwards who is asking, and what for', async () => {
+    const to = { after: null, before: aTrack.id };
+    const trackIds = [aTrack.id, aTrack.id];
+    await app.inject({ method: 'PUT', url: `${API}/queue`, headers, payload: { trackIds } });
+    await app.inject({ method: 'PATCH', url: item, headers, payload: to });
+    await app.inject({ method: 'DELETE', url: item, headers });
+    await app.inject({ method: 'DELETE', url: `${API}/queue`, headers });
+    await app.inject({ method: 'PUT', url: `${API}/playback/state`, headers, payload: report });
+    await app.inject({ url: `${API}/me/recently-played?limit=5`, headers });
+    assert.deepEqual(lined.calls, [
+      ['replaceQueue', userId, { trackIds }],
+      ['moveItem', userId, entry(aTrack.id).id, to],
+      ['removeItem', userId, entry(aTrack.id).id],
+      ['clearQueue', userId],
+      ['report', userId, report],
+      ['recent', userId, 5],
+    ]);
+  });
+
+  it('refuses what is not a queue or a place in one', async () => {
+    const wrong = [
+      ['/queue', { trackIds: [] }],
+      ['/queue', { trackIds: ['x'] }],
+      ['/queue', { trackIds: Array(501).fill(aTrack.id) }],
+      ['/playback/state', { ...report, itemId: null }],
+      ['/playback/state', { ...report, positionMs: -1 }],
+      ['/playback/state', { ...report, deviceId: 'laptop' }],
+    ] as const;
+    for (const [path, payload] of wrong) {
+      const res = await app.inject({ method: 'PUT', url: API + path, headers, payload });
+      assert.equal(res.statusCode, 422, `${path} ${JSON.stringify(payload).slice(0, 80)}`);
+    }
+    assert.deepEqual(lined.calls, []);
+  });
+
+  it('puts the tracks in, wherever a queue item is answered', async () => {
+    lined.tracks = [aTrack.id, withdrawn];
+    shelf.liked = [aTrack.id];
+    const titles = (items: { track: Track | null }[]) => items.map((i) => i.track?.title ?? null);
+    const payload = { trackIds: lined.tracks };
+    for (const res of [
+      await app.inject({ url: `${API}/queue`, headers }),
+      await app.inject({ method: 'PUT', url: `${API}/queue`, headers, payload }),
+    ]) {
+      assert.deepEqual(titles(res.json().items), ['Qurultoy', null]);
+      assert.equal(res.json().items[0].track.liked, true);
+    }
+    const state = (await app.inject({ url: `${API}/playback/state`, headers })).json();
+    assert.deepEqual([state.item.track.title, state.positionMs], ['Qurultoy', 61_000]);
+    lined.tracks = [];
+    const nothing = await app.inject({ url: `${API}/playback/state`, headers });
+    assert.deepEqual([nothing.statusCode, nothing.json().item], [200, null]);
+  });
+
+  it('adds a track that exists and no other', async () => {
+    const add = (trackId: string) =>
+      app.inject({ method: 'POST', url: `${API}/queue/items`, headers, payload: { trackId } });
+    assert.equal((await add(crypto.randomUUID())).statusCode, 404);
+    assert.deepEqual(lined.calls, []);
+    const res = await add(aTrack.id);
+    assert.deepEqual([res.statusCode, res.json().track.title], [201, 'Qurultoy']);
+  });
+
+  it('tells a device that another one is playing, in words it can act on', async () => {
+    const say = () =>
+      app.inject({ method: 'PUT', url: `${API}/playback/state`, headers, payload: report });
+    assert.equal((await say()).statusCode, 204);
+    lined.elsewhere = true;
+    const res = await say();
+    assert.deepEqual([res.statusCode, res.json().code], [409, 'playing_elsewhere']);
+  });
+
+  it('leaves a withdrawn track out of what was played', async () => {
+    lined.tracks = [withdrawn, aTrack.id];
+    const res = await app.inject({ url: `${API}/me/recently-played`, headers });
+    assert.deepEqual(
+      res.json().items.map((t: Track) => t.id),
+      [aTrack.id]
+    );
+    // Left out because it is gone, not because nobody could say.
+    catalogIsDown = true;
+    assert.equal((await app.inject({ url: `${API}/me/recently-played`, headers })).statusCode, 503);
   });
 });

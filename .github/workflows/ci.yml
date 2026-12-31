@@ -162,6 +162,7 @@ jobs:
       # connections through the balancer as well would shift the rotation by
       # however many of them it happened to open.
       SOCIAL_URL: http://127.0.0.1:4014
+      PLAYBACK_URL: http://127.0.0.1:4005
       ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
       REDIS_URL: redis://localhost:6379/0
     steps:
@@ -207,6 +208,7 @@ jobs:
           node --experimental-strip-types services/bff/src/bin/serve.ts &
           go run ./services/catalog/cmd/catalogd &
           go run ./services/media-worker/cmd/mediad &
+          go run ./services/playback/cmd/playbackd &
           go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
           # Two social services over one Redis, behind a balancer that hands
           # each new connection to the next. The browser suite cannot tell it
@@ -219,7 +221,7 @@ jobs:
           done
           node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4014/health localhost:4015/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4005/health localhost:4014/health localhost:4015/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -274,6 +276,11 @@ jobs:
       # After the second track, because an order needs two things to be in it.
       - name: keep some of it
         run: pnpm --filter @earshot/web e2e:library
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      - name: line it up
+        run: pnpm --filter @earshot/web e2e:queue
         env:
           PLAYWRIGHT_CHANNEL: chrome
 

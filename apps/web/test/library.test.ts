@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { moved, neighbours, nextPlayable, type Track } from '../app/lib/library.ts';
+import { moved, neighbours, nextPlayable, queueFrom, type Track } from '../app/lib/library.ts';
 
 const list = ['a', 'b', 'c', 'd'].map((id) => ({ id }));
 const after = (from: number, to: number) => {
@@ -36,4 +36,17 @@ describe('what plays next', () => {
   it('is nothing after the last one', () => assert.equal(next('3'), undefined));
   it('is nothing when what was playing has been taken off the list', () =>
     assert.equal(next('gone'), undefined));
+});
+
+describe('a long list made into a queue', () => {
+  const list = Array.from({ length: 12 }, (_, i) => i);
+  const from = (at: number) => {
+    const { tracks, at: now } = queueFrom(list, at, 5);
+    return [tracks[0], tracks.length, tracks[now]];
+  };
+  it('starts with the one that was pressed', () => assert.deepEqual(from(3), [3, 5, 3]));
+  it('goes back rather than be shorter than it could be', () =>
+    assert.deepEqual(from(11), [7, 5, 11]));
+  it('is all of a list that fits', () =>
+    assert.deepEqual(queueFrom([1, 2, 3], 2, 5), { tracks: [1, 2, 3], at: 2 }));
 });
