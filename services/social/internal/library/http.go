@@ -6,16 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/urakovulugbek2006/earshot/pkg/meili"
-	"github.com/urakovulugbek2006/earshot/services/social/internal/web"
+	"github.com/urakovulugbek2006/earshot/pkg/web"
 )
 
 // Handler is the library over HTTP, for the BFF. It deals in track ids and
@@ -40,7 +38,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 			// Every id in every path here is a uuid, and one that is not names
 			// nothing.
 			for _, name := range []string{"id", "item", "track"} {
-				if v := r.PathValue(name); v != "" && !isUUID(v) {
+				if v := r.PathValue(name); v != "" && !web.IsUUID(v) {
 					web.Fail(w, http.StatusNotFound, "not_found", "No such thing")
 					return
 				}
@@ -66,13 +64,8 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	route("DELETE /likes/{track}", h.unlike)
 }
 
-// invalid is a mistake in the request, in words for whoever made it.
-type invalid string
-
-func (e invalid) Error() string { return string(e) }
-
 func answer(w http.ResponseWriter, err error) {
-	var bad invalid
+	var bad web.Invalid
 	switch {
 	case errors.As(err, &bad):
 		web.Fail(w, http.StatusUnprocessableEntity, "validation_failed", string(bad))
@@ -118,7 +111,7 @@ func toPlaylist(p Playlist) playlistJSON {
 func toItem(i Item) itemJSON { return itemJSON{i.ID, i.SortKey, i.TrackID, stamp(i.AddedAt)} }
 
 func (h *Handler) mine(w http.ResponseWriter, r *http.Request, user string) error {
-	limit, err := limitOf(r)
+	limit, err := web.Limit(r)
 	if err != nil {
 		return err
 	}
@@ -137,13 +130,13 @@ func (h *Handler) mine(w http.ResponseWriter, r *http.Request, user string) erro
 // search is for public playlists. That they are public is asked of the table
 // and not of the index, which hears a moment later that one no longer is.
 func (h *Handler) search(w http.ResponseWriter, r *http.Request, _ string) error {
-	limit, err := limitOf(r)
+	limit, err := web.Limit(r)
 	if err != nil {
 		return err
 	}
 	text := r.URL.Query().Get("q")
 	if strings.TrimSpace(text) == "" || len(text) > 1000 {
-		return invalid("Search for what?")
+		return web.Invalid("Search for what?")
 	}
 	if h.Search == nil {
 		return meili.ErrUnavailable
@@ -177,19 +170,19 @@ func (b playlistBody) change() (Change, error) {
 	if b.Title != nil {
 		title := strings.TrimSpace(*b.Title)
 		if title == "" || utf8.RuneCountInString(title) > 200 || strings.ContainsRune(title, 0) {
-			return Change{}, invalid("A title is 1 to 200 characters")
+			return Change{}, web.Invalid("A title is 1 to 200 characters")
 		}
 		c.Title = &title
 	}
 	if c.Describe {
 		var text *string
 		if err := json.Unmarshal(b.Description, &text); err != nil {
-			return Change{}, invalid("A description is text")
+			return Change{}, web.Invalid("A description is text")
 		}
 		if text != nil {
 			trimmed := strings.TrimSpace(*text)
 			if utf8.RuneCountInString(trimmed) > 2000 || strings.ContainsRune(trimmed, 0) {
-				return Change{}, invalid("A description is at most 2000 characters")
+				return Change{}, web.Invalid("A description is at most 2000 characters")
 			}
 			if trimmed != "" {
 				c.Description = &trimmed
@@ -197,14 +190,14 @@ func (b playlistBody) change() (Change, error) {
 		}
 	}
 	if b.Visibility != nil && !slices.Contains([]string{"private", "unlisted", "public"}, *b.Visibility) {
-		return Change{}, invalid("A playlist is private, unlisted or public")
+		return Change{}, web.Invalid("A playlist is private, unlisted or public")
 	}
 	return c, nil
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request, user string) error {
 	var body playlistBody
-	if err := read(w, r, &body); err != nil {
+	if err := web.Read(w, r, &body); err != nil {
 		return err
 	}
 	c, err := body.change()
@@ -212,7 +205,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, user string) er
 		return err
 	}
 	if c.Title == nil {
-		return invalid("A playlist needs a title")
+		return web.Invalid("A playlist needs a title")
 	}
 	visibility := "private"
 	if c.Visibility != nil {
@@ -244,7 +237,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request, user string) error
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request, user string) error {
 	var body playlistBody
-	if err := read(w, r, &body); err != nil {
+	if err := web.Read(w, r, &body); err != nil {
 		return err
 	}
 	c, err := body.change()
@@ -260,7 +253,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request, user string) er
 }
 
 func (h *Handler) remove(w http.ResponseWriter, r *http.Request, user string) error {
-	return done(w, h.store.Delete(r.Context(), r.PathValue("id"), user))
+	return web.Done(w, h.store.Delete(r.Context(), r.PathValue("id"), user))
 }
 
 func (h *Handler) addItem(w http.ResponseWriter, r *http.Request, user string) error {
@@ -268,11 +261,11 @@ func (h *Handler) addItem(w http.ResponseWriter, r *http.Request, user string) e
 		TrackID string  `json:"trackId"`
 		After   *string `json:"after"`
 	}
-	if err := read(w, r, &body); err != nil {
+	if err := web.Read(w, r, &body); err != nil {
 		return err
 	}
-	if !isUUID(body.TrackID) || (body.After != nil && !isUUID(*body.After)) {
-		return invalid("Which track, and after which?")
+	if !web.IsUUID(body.TrackID) || (body.After != nil && !web.IsUUID(*body.After)) {
+		return web.Invalid("Which track, and after which?")
 	}
 	item, err := h.store.Add(r.Context(), r.PathValue("id"), user, body.TrackID, body.After)
 	if err != nil {
@@ -287,16 +280,16 @@ func (h *Handler) moveItem(w http.ResponseWriter, r *http.Request, user string) 
 		After  *string `json:"after"`
 		Before *string `json:"before"`
 	}
-	if err := read(w, r, &body); err != nil {
+	if err := web.Read(w, r, &body); err != nil {
 		return err
 	}
 	if body.After == nil && body.Before == nil {
-		return invalid("Between which two?")
+		return web.Invalid("Between which two?")
 	}
 	item := r.PathValue("item")
 	for _, neighbour := range []*string{body.After, body.Before} {
-		if neighbour != nil && (!isUUID(*neighbour) || *neighbour == item) {
-			return invalid("A track is moved next to another one")
+		if neighbour != nil && (!web.IsUUID(*neighbour) || *neighbour == item) {
+			return web.Invalid("A track is moved next to another one")
 		}
 	}
 	moved, err := h.store.Move(r.Context(), r.PathValue("id"), user, item, body.After, body.Before)
@@ -308,19 +301,19 @@ func (h *Handler) moveItem(w http.ResponseWriter, r *http.Request, user string) 
 }
 
 func (h *Handler) removeItem(w http.ResponseWriter, r *http.Request, user string) error {
-	return done(w, h.store.Remove(r.Context(), r.PathValue("id"), user, r.PathValue("item")))
+	return web.Done(w, h.store.Remove(r.Context(), r.PathValue("id"), user, r.PathValue("item")))
 }
 
 func (h *Handler) like(w http.ResponseWriter, r *http.Request, user string) error {
-	return done(w, h.store.Like(r.Context(), user, r.PathValue("track")))
+	return web.Done(w, h.store.Like(r.Context(), user, r.PathValue("track")))
 }
 
 func (h *Handler) unlike(w http.ResponseWriter, r *http.Request, user string) error {
-	return done(w, h.store.Unlike(r.Context(), user, r.PathValue("track")))
+	return web.Done(w, h.store.Unlike(r.Context(), user, r.PathValue("track")))
 }
 
 func (h *Handler) likes(w http.ResponseWriter, r *http.Request, user string) error {
-	limit, err := limitOf(r)
+	limit, err := web.Limit(r)
 	if err != nil {
 		return err
 	}
@@ -338,8 +331,8 @@ func (h *Handler) likes(w http.ResponseWriter, r *http.Request, user string) err
 
 func (h *Handler) likedAmong(w http.ResponseWriter, r *http.Request, user string) error {
 	ids := strings.Split(r.URL.Query().Get("ids"), ",")
-	if len(ids) > 100 || slices.ContainsFunc(ids, func(id string) bool { return !isUUID(id) }) {
-		return invalid("ids is up to 100 track ids")
+	if len(ids) > 100 || slices.ContainsFunc(ids, func(id string) bool { return !web.IsUUID(id) }) {
+		return web.Invalid("ids is up to 100 track ids")
 	}
 	liked, err := h.store.LikedAmong(r.Context(), user, ids)
 	if err != nil {
@@ -347,41 +340,6 @@ func (h *Handler) likedAmong(w http.ResponseWriter, r *http.Request, user string
 	}
 	web.JSON(w, http.StatusOK, map[string]any{"trackIds": liked})
 	return nil
-}
-
-/* ── plumbing ─────────────────────────────────────────────────────────── */
-
-func isUUID(s string) bool {
-	// Length too: uuid.Parse also takes the braced and the urn: spellings,
-	// which would then not equal the one the database hands back.
-	_, err := uuid.Parse(s)
-	return err == nil && len(s) == 36
-}
-
-func read(w http.ResponseWriter, r *http.Request, into any) error {
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(into) != nil {
-		return invalid("That could not be read")
-	}
-	return nil
-}
-
-func done(w http.ResponseWriter, err error) error {
-	if err == nil {
-		w.WriteHeader(http.StatusNoContent)
-	}
-	return err
-}
-
-func limitOf(r *http.Request) (int, error) {
-	v := r.URL.Query().Get("limit")
-	if v == "" {
-		return 20, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 || n > 100 {
-		return 0, invalid("limit is a number between 1 and 100")
-	}
-	return n, nil
 }
 
 func writePage[T any](w http.ResponseWriter, items []T, next string) {

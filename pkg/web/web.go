@@ -1,10 +1,10 @@
-// Package web is what the two halves of social-svc answer HTTP with. The
-// halves share nothing else (ADR-0018), so that one of them can move out.
+// Package web is how the Go services read a request from the BFF and answer it.
 package web
 
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -43,4 +43,43 @@ func JSON(w http.ResponseWriter, status int, v any) {
 func Caller(r *http.Request) (string, bool) {
 	id, err := uuid.Parse(r.Header.Get("X-Earshot-User"))
 	return id.String(), err == nil
+}
+
+// Invalid is a mistake in the request, in words for whoever made it.
+type Invalid string
+
+func (e Invalid) Error() string { return string(e) }
+
+func IsUUID(s string) bool {
+	// Length too: uuid.Parse also takes the braced and the urn: spellings,
+	// which would then not equal the one the database hands back.
+	_, err := uuid.Parse(s)
+	return err == nil && len(s) == 36
+}
+
+func Read(w http.ResponseWriter, r *http.Request, into any) error {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(into) != nil {
+		return Invalid("That could not be read")
+	}
+	return nil
+}
+
+// Done answers that something was done, if it was.
+func Done(w http.ResponseWriter, err error) error {
+	if err == nil {
+		w.WriteHeader(http.StatusNoContent)
+	}
+	return err
+}
+
+func Limit(r *http.Request) (int, error) {
+	v := r.URL.Query().Get("limit")
+	if v == "" {
+		return 20, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 100 {
+		return 0, Invalid("limit is a number between 1 and 100")
+	}
+	return n, nil
 }

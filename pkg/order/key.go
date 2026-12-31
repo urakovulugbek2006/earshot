@@ -1,4 +1,5 @@
-package library
+// Package order keeps lists that people rearrange in the order they left them.
+package order
 
 import "strings"
 

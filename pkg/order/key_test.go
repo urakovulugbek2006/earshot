@@ -1,4 +1,4 @@
-package library
+package order
 
 import (
 	"math/rand/v2"
@@ -43,7 +43,7 @@ func TestThereIsAlwaysAKeyBetweenTwoOthers(t *testing.T) {
 
 func TestAddingToTheEndDoesNotGrowTheKeysMuch(t *testing.T) {
 	last := ""
-	for range MaxItems {
+	for range 500 {
 		last = between(t, last, "")
 	}
 	if len(last) > 10 {
@@ -52,7 +52,7 @@ func TestAddingToTheEndDoesNotGrowTheKeysMuch(t *testing.T) {
 }
 
 func TestSpreadKeysAreInOrderAndLeaveRoom(t *testing.T) {
-	for _, n := range []int{0, 1, 2, 61, 62, 63, MaxItems} {
+	for _, n := range []int{0, 1, 2, 61, 62, 63, 500} {
 		keys := Spread(n)
 		last := ""
 		for _, k := range keys {

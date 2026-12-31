@@ -19,9 +19,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/urakovulugbek2006/earshot/pkg/ticket"
+	"github.com/urakovulugbek2006/earshot/pkg/web"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
-	"github.com/urakovulugbek2006/earshot/services/social/internal/web"
 )
 
 type Server struct {

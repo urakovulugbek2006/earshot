@@ -14,6 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/urakovulugbek2006/earshot/pkg/order"
+	"github.com/urakovulugbek2006/earshot/pkg/web"
 )
 
 var (
@@ -23,13 +26,10 @@ var (
 	ErrBadCursor = errors.New("library: unreadable cursor")
 )
 
-const (
-	// A playlist is read whole, so there has to be a whole that is not too big.
-	MaxItems = 500
-	// Keys grow by a digit for every few items put in the same gap. Past this
-	// the playlist gets fresh ones; the column stops at 100.
-	maxKeyLength = 40
-)
+// A playlist is read whole, so there has to be a whole that is not too big.
+const MaxItems = 500
+
+var items = order.List{Table: "social.playlist_items", Of: "playlist_id"}
 
 type Playlist struct {
 	ID          string
@@ -270,77 +270,12 @@ func (s *Store) Remove(ctx context.Context, id, by, itemID string) error {
 	})
 }
 
-// place is a free key at the spot described. With neither neighbour given it is
-// the end.
 func place(ctx context.Context, tx pgx.Tx, id string, after, before *string) (string, error) {
-	keyOf := func(item *string) (key string, err error) {
-		if item == nil {
-			return "", nil
-		}
-		err = tx.QueryRow(ctx,
-			`select sort_key from social.playlist_items where playlist_id = $1 and id = $2`, id, *item).Scan(&key)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return key, err
+	key, err := items.Place(ctx, tx, id, after, before)
+	if errors.Is(err, order.ErrNoNeighbour) {
+		return "", ErrNotFound
 	}
-	find := func() (string, error) {
-		lo, err := keyOf(after)
-		if err != nil {
-			return "", err
-		}
-		hi := ""
-		if lo == "" {
-			if hi, err = keyOf(before); err != nil {
-				return "", err
-			}
-			if hi == "" && (after != nil || before != nil) {
-				return "", ErrNotFound
-			}
-		}
-		switch {
-		case lo != "":
-			err = tx.QueryRow(ctx,
-				`select coalesce(min(sort_key), '') from social.playlist_items
-				  where playlist_id = $1 and sort_key > $2`, id, lo).Scan(&hi)
-		default:
-			err = tx.QueryRow(ctx,
-				`select coalesce(max(sort_key), '') from social.playlist_items
-				  where playlist_id = $1 and ($2 = '' or sort_key < $2)`, id, hi).Scan(&lo)
-		}
-		return Between(lo, hi), err
-	}
-	key, err := find()
-	if err != nil || len(key) <= maxKeyLength {
-		return key, err
-	}
-	if err := respace(ctx, tx, id); err != nil {
-		return "", err
-	}
-	return find()
-}
-
-// respace gives every item a fresh short key, in the same order.
-func respace(ctx context.Context, tx pgx.Tx, id string) error {
-	rows, err := tx.Query(ctx,
-		`select id::text from social.playlist_items where playlist_id = $1 order by sort_key`, id)
-	if err != nil {
-		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	// Out of the way first. The unique index is checked row by row, and a new
-	// key may be one that a later row still has. '~' is after every digit.
-	if _, err := tx.Exec(ctx,
-		`update social.playlist_items set sort_key = '~' || id where playlist_id = $1`, id); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx,
-		`update social.playlist_items i set sort_key = n.key
-		   from unnest($1::uuid[], $2::text[]) as n (id, key) where i.id = n.id`, ids, Spread(len(ids)))
-	return err
+	return key, err
 }
 
 // ── likes ───────────────────────────────────────────────────────────────
@@ -406,7 +341,7 @@ func readCursor(c string) (*time.Time, *string, error) {
 	}
 	stamp, id, _ := strings.Cut(string(raw), "|")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil || !isUUID(id) {
+	if err != nil || !web.IsUUID(id) {
 		return nil, nil, ErrBadCursor
 	}
 	return &at, &id, nil

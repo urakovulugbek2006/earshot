@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +14,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/urakovulugbek2006/earshot/pkg/order"
+	"github.com/urakovulugbek2006/earshot/pkg/pgtest"
 )
 
 var (
@@ -24,49 +26,14 @@ var (
 	ctx     = context.Background()
 )
 
-// A database of its own, made afresh. The rooms' tests run at the same time as
-// these and truncate; and one that sorts text the way people do, because that
-// is what the postgres image gives and what a sort key must not depend on.
+// The rooms' tests run at the same time as these, and truncate.
 func TestMain(m *testing.M) {
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		println("DATABASE_URL is not set; see docs/10-local-setup.md")
-		os.Exit(0)
-	}
-	must := func(err error) {
-		if err != nil {
-			panic(err)
-		}
-	}
-	admin, err := pgxpool.New(ctx, url)
-	must(err)
-	name := admin.Config().ConnConfig.Database + "_library_test"
-	_, err = admin.Exec(ctx, `drop database if exists `+name+` with (force)`)
-	must(err)
-	_, err = admin.Exec(ctx, `create database `+name+
-		` template template0 locale_provider icu icu_locale 'en-US' locale 'C.UTF-8'`)
-	must(err)
-
-	cfg, err := pgxpool.ParseConfig(url)
-	must(err)
-	cfg.ConnConfig.Database = name
-	pool, err = pgxpool.NewWithConfig(ctx, cfg)
-	must(err)
-	files, _ := filepath.Glob("../../migrations/*.sql")
-	for _, f := range files {
-		sql, err := os.ReadFile(f)
-		must(err)
-		if _, err := pool.Exec(ctx, string(sql)); err != nil {
-			panic(fmt.Sprintf("%s: %v", f, err))
-		}
-	}
+	var drop func()
+	pool, drop = pgtest.Fresh("library", "../../migrations")
 	handler = New(pool)
 	handler.Mount(mux)
-
 	code := m.Run()
-	pool.Close()
-	_, _ = admin.Exec(ctx, `drop database if exists `+name+` with (force)`)
-	admin.Close()
+	drop()
 	os.Exit(code)
 }
 
@@ -116,7 +83,7 @@ func (u user) add(t *testing.T, id, track string) itemJSON {
 	return i
 }
 
-func order(items []itemJSON) string {
+func arranged(items []itemJSON) string {
 	ids := make([]string, len(items))
 	for i, it := range items {
 		ids[i] = it.ID
@@ -198,7 +165,7 @@ func TestATrackLandsWhereItWasPut(t *testing.T) {
 	a, b, c, d := it[0].ID, it[1].ID, it[2].ID, it[3].ID
 	expect := func(what string, want ...string) {
 		t.Helper()
-		if got := order(u.read(t, id).Items); got != strings.Join(want, " ") {
+		if got := arranged(u.read(t, id).Items); got != strings.Join(want, " ") {
 			t.Fatalf("%s: %s, want %s", what, got, strings.Join(want, " "))
 		}
 	}
@@ -246,11 +213,11 @@ func TestAPlaylistRearrangedForeverKeepsItsOrder(t *testing.T) {
 			respaced = true
 		}
 		longest = max(longest, len(moved.SortKey))
-		if got := order(u.read(t, id).Items); got != strings.Join(want, " ") {
+		if got := arranged(u.read(t, id).Items); got != strings.Join(want, " ") {
 			t.Fatalf("with keys of %d: %s, want %s", len(moved.SortKey), got, strings.Join(want, " "))
 		}
 	}
-	if !respaced || longest > maxKeyLength {
+	if !respaced || longest > order.MaxKeyLength {
 		t.Fatalf("keys reached %d digits, respaced: %v", longest, respaced)
 	}
 }
@@ -283,7 +250,7 @@ func TestAPlaylistHasALimit(t *testing.T) {
 	u := newUser()
 	id := u.playlist(t, `{"title":"long"}`)
 	if _, err := pool.Exec(ctx, `insert into social.playlist_items (playlist_id, track_id, sort_key)
-		select $1, gen_random_uuid(), k from unnest($2::text[]) k`, id, Spread(MaxItems)); err != nil {
+		select $1, gen_random_uuid(), k from unnest($2::text[]) k`, id, order.Spread(MaxItems)); err != nil {
 		t.Fatal(err)
 	}
 	u.do(t, 422, "POST", "/playlists/"+id+"/items", `{"trackId":"`+uuid.NewString()+`"}`, nil)
