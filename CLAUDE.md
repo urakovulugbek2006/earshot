@@ -78,6 +78,7 @@ pnpm e2e:listen          # playing a track
 pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
                          # artist, named differently
 pnpm e2e:queue           # a queue, carried on with on another device
+pnpm e2e:album           # needs the album that docs/10 tells how to upload
 pnpm e2e:search          # needs MEILI_URL, and the same two tracks
 pnpm e2e:room            # two browsers in one room
 ```
@@ -137,5 +138,6 @@ Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
 playlists; artist pages and following; search; the queue, shuffle, repeat,
-cross-device resume and recently played. Not built: album pages, genres, listen
-counts, and the production deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.
+cross-device resume and recently played; album pages, with an upload saying
+which album it is on. Not built: genres, listen counts, and the production
+deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.

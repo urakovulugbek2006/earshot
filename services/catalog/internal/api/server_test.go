@@ -163,7 +163,11 @@ func TestAnUploadNeedsATitleAndAnArtist(t *testing.T) {
 	// Deriving them from a filename gives you tracks called
 	// "final_mix_v3 (1)" and no way to tell which were meant.
 	mux, _ := newServer(t)
-	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira"} {
+	const ok = "?title=T&artist=A"
+	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira",
+		// And half of where it goes on an album is not where it goes.
+		ok + "&album=B", ok + "&position=1", ok + "&album=B&position=0", ok + "&album=B&position=101",
+		ok + "&album=B&position=first", ok + "&album=" + strings.Repeat("b", 301) + "&position=1"} {
 		req := httptest.NewRequest(http.MethodPost, "/uploads"+q, strings.NewReader("x"))
 		req.Header.Set("X-Earshot-User", uuid.NewString())
 		rec := httptest.NewRecorder()

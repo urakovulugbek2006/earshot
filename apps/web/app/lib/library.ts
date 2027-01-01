@@ -1,9 +1,17 @@
 /** Tracks, playlists, and the arithmetic of moving one thing among others. */
 export type Artist = { id: string; name: string; followed?: boolean };
+export type Album = {
+  id: string;
+  title: string;
+  kind: 'album' | 'ep' | 'single';
+  artist: Artist;
+};
 export type Track = {
   id: string;
   title: string;
+  position: number;
   durationMs: number;
+  album: Album;
   artists: (Artist & { role: string })[];
   /** Absent when signed out, or when the library did not answer. */
   liked?: boolean;

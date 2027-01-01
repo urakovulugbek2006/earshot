@@ -274,6 +274,15 @@ Publishing twice is refused by the claim itself: only an upload in
 `transcoding` can be published, so a retried report gets `409` instead of
 making a second track from one set of bytes.
 
+**An upload can say which album it is on, and its number there** (`album` and
+`position`, both or neither). The album is made by whichever of its tracks is
+published first and found by the rest, by name among its artist's, under the
+same lock that keeps an artist from being made twice. The number is said and not
+counted: workers finish in any order, short files before long ones, so "the next
+free place" would be whoever won. Two tracks with one number is a failed upload
+with that as its reason. Moving the second one to the end would leave an album
+out of order where nobody looks.
+
 ### Failure has to be recorded
 
 A worker that fails and says nothing leaves an upload that will never finish
@@ -289,6 +298,8 @@ row without one.
 | The row takes the id the media is stored under | Go test comparing the echoed id with the one sent |
 | A report without that id is refused | Go test, three shapes (absent, empty, malformed) |
 | An upload cannot be published twice | Go test: second report is 409, one track exists |
+| Six tracks finished at once by somebody new make one artist and one album | Go test, ten rounds |
+| An album is in its own order, whatever order it arrived in | Go test, and a browser playing one |
 | A failure cannot be recorded without a reason | Go test at the endpoint and at the constraint |
 | **The whole path, nothing stubbed** | Go test: real wav, real ffmpeg, real catalog over HTTP, real Postgres — upload in, published track with 3 playable ladders out |
 | A published track plays in a browser | Chromium + hls.js against the signed playlist: 12.03 s duration, 4 s played, seek to 10 s resumed at 11.4 s |

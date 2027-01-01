@@ -262,10 +262,11 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return tracks.map((t) => ({ ...t, liked: liked.has(t.id) }));
   };
 
-  const tracksAPageAtATime = (
-    path: string,
-    ask: (req: FastifyRequest, page: { cursor?: string; limit?: number }) => Promise<Answer<TrackPage>>
-  ) =>
+  type AskForPage<P> = (
+    req: FastifyRequest,
+    page: { cursor?: string; limit?: number }
+  ) => Promise<Answer<P>>;
+  const aPageAtATime = <P extends object>(path: string, ask: AskForPage<P>) =>
     app.get(
       path,
       {
@@ -283,15 +284,31 @@ export function makeApp(deps: BffDeps): FastifyInstance {
       },
       async (req, reply) => {
         const answer = await ask(req, { ...(req.query as { cursor?: string; limit?: number }) });
-        if (!answer.ok) return passThrough(reply, answer);
-        return { ...answer.body, items: await markLiked(req, answer.body.items) };
+        return answer.ok ? answer.body : passThrough(reply, answer);
       }
     );
+  const tracksAPageAtATime = (path: string, ask: AskForPage<TrackPage>) =>
+    aPageAtATime(path, async (req, page) => {
+      const answer = await ask(req, page);
+      if (!answer.ok) return answer;
+      const items = await markLiked(req, answer.body.items);
+      return { ...answer, body: { ...answer.body, items } };
+    });
 
   tracksAPageAtATime('/api/v1/tracks', (_, page) => deps.catalog.listTracks(page));
   tracksAPageAtATime('/api/v1/artists/:artistId/tracks', (req, page) =>
     deps.catalog.artistTracks((req.params as { artistId: string }).artistId, page)
   );
+
+  aPageAtATime('/api/v1/artists/:artistId/albums', (req, page) =>
+    deps.catalog.artistAlbums((req.params as { artistId: string }).artistId, page)
+  );
+
+  app.get('/api/v1/albums/:albumId', { preValidation: whoIfAnyone }, async (req, reply) => {
+    const album = await deps.catalog.album((req.params as { albumId: string }).albumId);
+    if (!album.ok) return passThrough(reply, album);
+    return { ...album.body, tracks: await markLiked(req, album.body.tracks) };
+  });
 
   app.get('/api/v1/artists/:artistId', { preValidation: whoIfAnyone }, async (req, reply) => {
     const { artistId } = req.params as { artistId: string };

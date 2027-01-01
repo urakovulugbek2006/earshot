@@ -289,6 +289,31 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
+      # The second track of it first, so that an album shown in the order it
+      # arrived in is an album shown wrong.
+      - name: publish an album
+        run: |
+          on_album() {
+            ffmpeg -v error -f lavfi -i "sine=frequency=$3:duration=6,volume=0.4" \
+                   -ac 2 -ar 44100 "/tmp/$1.wav" -y
+            curl -sf -X POST "http://127.0.0.1:4003/uploads?title=$1&artist=Bobur&album=Yozgi%20tun&position=$2" \
+                 -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
+                 --data-binary "@/tmp/$1.wav"
+            for i in $(seq 1 60); do
+              n=$(curl -sf http://127.0.0.1:4000/api/v1/tracks | grep -c "$1" || true)
+              [ "$n" != "0" ] && { echo "published $1"; return; }
+              sleep 1
+            done
+            echo "::error::the worker never published $1"; exit 1
+          }
+          on_album Yulduzlar 2 440
+          on_album Shabada 1 392
+
+      - name: play an album
+        run: pnpm --filter @earshot/web e2e:album
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
       # Two browser contexts in one room, and the only test in the project
       # that can answer the product's actual question: do two people hear
       # the same second at the same time. Chrome again, for the codec.

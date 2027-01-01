@@ -144,7 +144,12 @@ try {
   check(await guestPlay.isDisabled(), 'the guest’s play button is disabled');
 
   console.log('4. the host puts something on and presses play');
-  await host.page.getByRole('button', { name: /^Load / }).first().click();
+  // The longest there is. One that ended before this did would leave two
+  // stopped players, and those are never apart.
+  const { items: published } = await (await fetch(`${BASE}/api/v1/tracks?limit=50`)).json();
+  const long = published.reduce((a, b) => (b.durationMs > a.durationMs ? b : a));
+  check(long.durationMs >= 240_000, `${long.title} is long enough to last`);
+  await host.page.getByRole('button', { name: `Load ${long.title}`, exact: true }).click();
   await host.page.getByRole('button', { name: 'Play' }).click();
   await allowSound(host.page);
   // Give the barrier time to pass, then let them run.

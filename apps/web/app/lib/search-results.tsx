@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 
-import { Button, Label, Panel } from '@earshot/ui';
+import { Label, Panel } from '@earshot/ui';
 
 import type { Track } from './library';
 import { LinkRow } from './link-row';
@@ -12,12 +12,9 @@ const count = (n: number, what: string) => (n === 1 ? `1 ${what}` : `${n} ${what
 
 export function SearchResults({
   search,
-  onLookFor,
   row,
 }: {
   search: Exclude<Search, { status: 'idle' }>;
-  /** An album has no page yet, so what it leads to is a search for it. */
-  onLookFor: (text: string) => void;
   row: (track: Track) => ReactNode;
 }) {
   if (search.status !== 'found') {
@@ -70,15 +67,13 @@ export function SearchResults({
       )}
       {albums.length > 0 && (
         <Panel title="Albums">
-          <div className="flex flex-wrap gap-2 p-4">
+          <ul>
             {albums.map((a) => (
-              <Button key={a.id} size="sm" onClick={() => onLookFor(a.title)}>
-                <span className="max-w-60 truncate">
-                  {a.title} · {a.artist.name}
-                </span>
-              </Button>
+              <LinkRow key={a.id} href={`/albums/${a.id}`} title={a.title}>
+                <span className="max-w-40 truncate text-[11px] text-muted">{a.artist.name}</span>
+              </LinkRow>
             ))}
-          </div>
+          </ul>
         </Panel>
       )}
       {playlists.length > 0 && (

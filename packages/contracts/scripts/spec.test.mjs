@@ -76,7 +76,9 @@ describe('the public API description', () => {
       .filter(({ op }) => op.security?.some((s) => Object.keys(s).length === 0))
       .map(({ method, path }) => `${method} ${path}`);
     assert.deepEqual(optional.sort(), [
+      'get /albums/{albumId}',
       'get /artists/{artistId}',
+      'get /artists/{artistId}/albums',
       'get /artists/{artistId}/tracks',
       'get /search',
       'get /tracks',

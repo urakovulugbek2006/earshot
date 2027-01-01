@@ -4,7 +4,7 @@ import type { LiHTMLAttributes, ReactNode } from 'react';
 
 import { Button } from '@earshot/ui';
 
-import { ArtistLinks } from './artist-links';
+import { ArtistLinks, QuietLink } from './artist-links';
 import { KeepButton } from './keep-button';
 import { mmss, type Track } from './library';
 import { usePlayer } from './player';
@@ -13,6 +13,7 @@ import { usePlayer } from './player';
 export function TrackRow({
   track,
   isCurrent,
+  number,
   onPlay,
   onLiked,
   row,
@@ -21,6 +22,8 @@ export function TrackRow({
   track: Track;
   /** For a list that knows better than by the track, which may be there twice. */
   isCurrent?: boolean | undefined;
+  /** On its album's own page: where on it this is. */
+  number?: number | undefined;
   onPlay: () => void;
   /** For a page that shows the same track in more than one list. */
   onLiked?: ((liked: boolean) => void) | undefined;
@@ -46,7 +49,10 @@ export function TrackRow({
       >
         {status === 'loading' ? '…' : isPlaying ? 'Pause' : 'Play'}
       </Button>
-      <TrackTitle track={track} />
+      {number !== undefined && (
+        <span className="w-5 text-right font-mono text-[11px] text-muted">{number}</span>
+      )}
+      <TrackTitle track={track} onItsAlbum={number !== undefined} />
       {track.liked !== undefined && (
         <KeepButton
           path={`/tracks/${track.id}/like`}
@@ -61,7 +67,7 @@ export function TrackRow({
   );
 }
 
-export function TrackTitle({ track }: { track: Track }) {
+function TrackTitle({ track, onItsAlbum }: { track: Track; onItsAlbum: boolean }) {
   return (
     <>
       {/* Not less than this: on a phone the buttons go under the title instead
@@ -70,6 +76,13 @@ export function TrackTitle({ track }: { track: Track }) {
         <p className="truncate text-[12.5px]">{track.title}</p>
         <p className="truncate text-[11px] text-muted">
           <ArtistLinks of={track} />
+          {/* A single would only say its own title again. */}
+          {!onItsAlbum && track.album.kind !== 'single' && (
+            <>
+              {' · '}
+              <QuietLink href={`/albums/${track.album.id}`}>{track.album.title}</QuietLink>
+            </>
+          )}
         </p>
       </div>
       <span className="font-mono text-[11px] text-muted">{mmss(track.durationMs)}</span>

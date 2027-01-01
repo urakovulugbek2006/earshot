@@ -306,7 +306,8 @@ curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
 ```
 
 A second or two later it is at <http://localhost:3000/listen>, and pressing
-Play streams it. Browsing that page needs no account; playing does, because
+Play streams it. A file is a single unless it says which album it is on and
+where, with `&album=Yozgi+tun&position=2` after the artist. Browsing that page needs no account; playing does, because
 a ticket is bandwidth and bandwidth is a bill.
 
 ### Listening together
@@ -333,7 +334,7 @@ there is somewhere to browse other people's, and both still need an account.
 An artist's name leads to their page, which anybody can open and whoever is
 signed in can follow them from.
 
-Six browser suites, and they test different things:
+Seven browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
@@ -343,12 +344,15 @@ pnpm --filter @earshot/web e2e:listen   # playing a track
 pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole life
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
+pnpm --filter @earshot/web e2e:album    # an album, in its own order
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
 All but the first need a published track to exist. `e2e:library`, `e2e:search`
-and `e2e:queue` need two with different names by the same artist, since one thing has no order, and
-the last two suites need a long one. `e2e:queue` goes a minute into it, and
+and `e2e:queue` need two with different names by the same artist, since one
+thing has no order. `e2e:album` needs the album it names at its top: Yulduzlar
+uploaded as its second track, and then Shabada as its first, both by Bobur.
+`e2e:queue` and `e2e:room` need a long track. The first goes a minute into it, and
 `e2e:room` wants four: it plays continuously while it waits for the guest to
 notice a degraded link, which can take a couple of minutes, so seed it with
 something like `duration=240` rather than the 14-second file above. It launches

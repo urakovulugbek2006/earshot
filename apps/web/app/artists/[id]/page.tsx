@@ -2,17 +2,19 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { Button, Panel } from '@earshot/ui';
 
 import { AddTrack } from '../../lib/add-track';
 import { KeepButton } from '../../lib/keep-button';
-import { MOST_IN_QUEUE, type Artist, type Page, type Track } from '../../lib/library';
+import { MOST_IN_QUEUE, type Album, type Artist, type Page, type Track } from '../../lib/library';
+import { LinkRow } from '../../lib/link-row';
 import { PagedList } from '../../lib/paged-list';
 import { usePlayer } from '../../lib/player';
 import { useSession } from '../../lib/session';
 import { TrackRow } from '../../lib/track-row';
+import { useOne } from '../../lib/use-one';
 import { usePages } from '../../lib/use-pages';
 
 export default function ArtistPage() {
@@ -23,25 +25,7 @@ export default function ArtistPage() {
 }
 
 function OneArtist({ path }: { path: string }) {
-  const { state, authedFetch } = useSession();
-  const [artist, setArtist] = useState<Artist | null>(null);
-  const [problem, setProblem] = useState<'missing' | 'unreachable' | null>(null);
-
-  useEffect(() => {
-    if (state.status === 'restoring') return;
-    let cancelled = false;
-    void authedFetch(path)
-      .catch(() => null)
-      .then(async (res) => {
-        const found = res?.ok ? ((await res.json()) as Artist) : null;
-        if (cancelled) return;
-        setArtist(found);
-        setProblem(found !== null ? null : res?.status === 404 ? 'missing' : 'unreachable');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [state.status, authedFetch, path]);
+  const { found: artist, problem } = useOne<Artist>(path);
 
   return (
     <main className="min-h-dvh bg-base px-4 py-12 text-primary">
@@ -70,7 +54,10 @@ function OneArtist({ path }: { path: string }) {
           </div>
         </header>
         {artist !== null ? (
-          <Tracks path={`${path}/tracks`} />
+          <div className="grid gap-6">
+            <Albums path={`${path}/albums`} />
+            <Tracks path={`${path}/tracks`} />
+          </div>
         ) : (
           <Panel>
             <p className="p-4 text-[11.5px] text-muted">
@@ -84,6 +71,21 @@ function OneArtist({ path }: { path: string }) {
         )}
       </div>
     </main>
+  );
+}
+
+/** Nothing at all for somebody who only makes singles, rather than a panel saying so. */
+function Albums({ path }: { path: string }) {
+  const albums = usePages<Album>(path, { open: true });
+  if (!albums.failed && (albums.items ?? []).length === 0) return null;
+  return (
+    <Panel title="Albums">
+      <PagedList of={albums} empty="" unreachable="Could not reach the catalogue.">
+        {albums.items?.map((a) => (
+          <LinkRow key={a.id} href={`/albums/${a.id}`} title={a.title} />
+        ))}
+      </PagedList>
+    </Panel>
   );
 }
 

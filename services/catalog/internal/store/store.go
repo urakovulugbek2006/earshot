@@ -16,7 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var ErrNotFound = errors.New("catalog: not found")
+var (
+	ErrNotFound = errors.New("catalog: not found")
+	// ErrTaken is a track for a place on an album that another one has.
+	ErrTaken = errors.New("catalog: the album has another track there")
+)
 
 type UploadStatus string
 
@@ -40,6 +44,16 @@ type Upload struct {
 	UpdatedAt     time.Time
 }
 
+// AlbumTrack is where on an album an upload goes. One without is a single.
+type AlbumTrack struct {
+	Title    string
+	Position int
+}
+
+// MostOnAlbum keeps an album to what the BFF can ask about in one question. A
+// bigger box set than that is several albums.
+const MostOnAlbum = 100
+
 type Store struct{ pool *pgxpool.Pool }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -50,7 +64,7 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // whole point of ADR-0007: there is no window where the upload exists and
 // nobody has been told about it, and none where an event names a row that
 // was rolled back.
-func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, title, artistName string) (Upload, error) {
+func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, title, artistName string, on *AlbumTrack) (Upload, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Upload{}, err
@@ -58,16 +72,21 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
 
 	var u Upload
+	var album *string
+	var position *int
+	if on != nil {
+		album, position = &on.Title, &on.Position
+	}
 	// The id is given, not generated here. The storage key contains it, and
 	// an object whose name does not match its row is an hour lost by
 	// whoever has to work out which upload a stray file belongs to.
 	err = tx.QueryRow(ctx,
-		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, status)
-		      values ($1, $2, $3, $4, $5, 'received')
+		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, status)
+		      values ($1, $2, $3, $4, $5, $6, $7, 'received')
 		   returning id, uploaded_by, original_key, coalesce(title, ''),
 		             coalesce(artist_name, ''), status, failure_reason,
 		             track_id, created_at, updated_at`,
-		id, uploadedBy, originalKey, title, artistName,
+		id, uploadedBy, originalKey, title, artistName, album, position,
 	).Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title, &u.ArtistName, &u.Status,
 		&u.FailureReason, &u.TrackID, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
@@ -253,10 +272,12 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 	// Only an upload that is actually being worked on can be published.
 	// Re-publishing one would create a second track from the same bytes.
 	var title, artistName string
+	var album *string
+	position := 1
 	err = tx.QueryRow(ctx,
-		`select coalesce(title, ''), coalesce(artist_name, '')
+		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1)
 		   from catalog.uploads
-		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName)
+		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -267,7 +288,8 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 	// One artist per name among uploads, and two albums of theirs may be
 	// finishing in two workers at once. Without the lock neither sees the
 	// other's artist and both make one: two pages, with half the tracks and
-	// half the followers on each.
+	// half the followers on each. It keeps an album from being made twice in
+	// the same way, since an album is looked for among its artist's.
 	if _, err = tx.Exec(ctx,
 		`select pg_advisory_xact_lock(hashtextextended('catalog.artists:' || lower($1), 0))`, artistName); err != nil {
 		return "", err
@@ -288,18 +310,41 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 
 	// A single is an album of one track, so tracks.album_id is never null
 	// and no screen carries a special case (conceptual model, Q2).
-	var albumID string
+	kind, albumTitle, albumID := "single", title, ""
+	if album != nil {
+		kind, albumTitle = "album", *album
+		err = tx.QueryRow(ctx,
+			`select id from catalog.albums
+			  where artist_id = $1 and kind <> 'single' and lower(title) = lower($2)
+			  order by created_at limit 1`, artistID, albumTitle).Scan(&albumID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	if albumID == "" {
+		if err = tx.QueryRow(ctx,
+			`insert into catalog.albums (artist_id, title, kind) values ($1, $2, $3) returning id`,
+			artistID, albumTitle, kind).Scan(&albumID); err != nil {
+			return "", fmt.Errorf("creating the album: %w", err)
+		}
+	}
+	// Not put anywhere else instead. An album with its tracks out of order is
+	// wrong where nobody sees it, and a failed upload says what is wrong.
+	var taken bool
 	if err = tx.QueryRow(ctx,
-		`insert into catalog.albums (artist_id, title, kind) values ($1, $2, 'single') returning id`,
-		artistID, title).Scan(&albumID); err != nil {
-		return "", fmt.Errorf("creating the album: %w", err)
+		`select exists (select 1 from catalog.tracks where album_id = $1 and position = $2)`,
+		albumID, position).Scan(&taken); err != nil {
+		return "", err
+	}
+	if taken {
+		return "", ErrTaken
 	}
 
 	trackID := p.TrackID
 	if _, err = tx.Exec(ctx,
 		`insert into catalog.tracks (id, album_id, title, position, duration_ms, published_at)
-		      values ($1, $2, $3, 1, $4, now())`,
-		trackID, albumID, title, p.DurationMs); err != nil {
+		      values ($1, $2, $3, $4, $5, now())`,
+		trackID, albumID, title, position, p.DurationMs); err != nil {
 		return "", fmt.Errorf("creating the track: %w", err)
 	}
 

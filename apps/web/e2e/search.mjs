@@ -98,8 +98,9 @@ try {
   check(true, 'and the catalogue knows it');
 
   console.log('4. a playlist is found once it is public, and not after');
-  // Found by a name nobody else has, whatever else is in the index.
-  const name = `Tun ${Date.now().toString(36)}`;
+  // Found by a name nobody else has, whatever else is in the index. One word:
+  // part of two would find whatever else has that part.
+  const name = `Tun${Date.now().toString(36)}`;
   await page.getByRole('link', { name: 'Library' }).click();
   await page.getByLabel('New playlist').fill(name);
   await button('Create').click();

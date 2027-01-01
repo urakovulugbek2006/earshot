@@ -23,8 +23,14 @@ import (
 // ffmpeg. The transcode is tested elsewhere; these tests are about reading.
 func publishTrack(t *testing.T, mux *http.ServeMux, title, artist string) string {
 	t.Helper()
+	return publishOn(t, mux, title, artist, "")
+}
+
+// publishOn is publishTrack with where on an album it goes, in query form.
+func publishOn(t *testing.T, mux *http.ServeMux, title, artist, album string) string {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost,
-		"/uploads?title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist),
+		"/uploads?title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist)+album,
 		strings.NewReader("pretend this is a wav"))
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	rec := httptest.NewRecorder()
@@ -482,17 +488,129 @@ func TestAnArtistIsThereForAsLongAsSomethingOfTheirsIs(t *testing.T) {
 	}
 }
 
+type albumView struct {
+	ID, Title, Kind string
+	Artist          artistView
+	Tracks          []struct {
+		ID       string
+		Position int
+	}
+}
+
+func album(t *testing.T, mux *http.ServeMux, id string) (a albumView, tracks []string) {
+	t.Helper()
+	res := get(t, mux, "/albums/"+id)
+	if err := json.Unmarshal(res.Body.Bytes(), &a); err != nil || res.Code != http.StatusOK {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	for _, tr := range a.Tracks {
+		tracks = append(tracks, tr.ID)
+	}
+	return a, tracks
+}
+
+func albumOf(t *testing.T, trackID string) (id string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`select album_id from catalog.tracks where id = $1`, trackID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAnAlbumIsInItsOwnOrderAndNotTheOneItArrivedIn(t *testing.T) {
+	mux, _ := newServer(t)
+	// None of these three is on it: a single of the same name, somebody else's
+	// album of the same name, and another of hers.
+	single := publishTrack(t, mux, "Yozgi tun", "Nazira")
+	third := publishOn(t, mux, "Oxiri", "Nazira", "&album=Yozgi+tun&position=3")
+	first := publishOn(t, mux, "Boshi", "nazira", "&album=yozgi+tun&position=1")
+	second := publishOn(t, mux, "Oʻrtasi", "Nazira", "&album=Yozgi+tun&position=2")
+	publishOn(t, mux, "Boshqa", "Bobur", "&album=Yozgi+tun&position=1")
+	other := publishOn(t, mux, "Qishki", "Nazira", "&album=Qish&position=1")
+
+	id := albumOf(t, first)
+	a, got := album(t, mux, id)
+	if want := []string{first, second, third}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if a.Title != "Yozgi tun" || a.Kind != "album" || a.Artist.Name != "Nazira" || a.Tracks[2].Position != 3 {
+		t.Errorf("%+v", a)
+	}
+	if a, got := album(t, mux, albumOf(t, single)); a.Kind != "single" || !slices.Equal(got, []string{single}) {
+		t.Errorf("a single is an album of one: %+v", a)
+	}
+
+	nazira := performer(t, first)
+	var albums []string
+	for cursor := ""; ; {
+		res := get(t, mux, "/artists/"+nazira+"/albums?limit=1&cursor="+cursor)
+		var page struct {
+			Items      []albumView
+			NextCursor *string
+		}
+		_ = json.Unmarshal(res.Body.Bytes(), &page)
+		if res.Code != http.StatusOK || len(page.Items) != 1 {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		albums = append(albums, page.Items[0].ID)
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if want := []string{albumOf(t, other), id}; !slices.Equal(albums, want) {
+		t.Errorf("her albums: %v, want %v", albums, want)
+	}
+
+	// It is there for as long as something on it is.
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, second)
+	if _, got := album(t, mux, id); !slices.Equal(got, []string{first, third}) {
+		t.Errorf("with one withdrawn: %v", got)
+	}
+	sql(t, `update catalog.tracks set withdrawn_at = now() where album_id = $1`, id)
+	for _, path := range []string{"/albums/" + id, "/albums/" + uuid.NewString(), "/albums/nonsense",
+		"/artists/" + uuid.NewString() + "/albums", "/artists/nonsense/albums"} {
+		if res := get(t, mux, path); res.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d", path, res.Code)
+		}
+	}
+	if res := get(t, mux, "/artists/"+nazira+"/albums"); strings.Contains(res.Body.String(), id) {
+		t.Errorf("still listed: %s", res.Body)
+	}
+	if res := get(t, mux, "/artists/"+nazira+"/albums?cursor=nonsense"); res.Code != http.StatusUnprocessableEntity {
+		t.Errorf("a bad cursor: got %d", res.Code)
+	}
+}
+
+func TestTwoTracksCannotHaveOnePlaceOnAnAlbum(t *testing.T) {
+	mux, _ := newServer(t)
+	first := publishOn(t, mux, "Boshi", "Nazira", "&album=Yozgi+tun&position=1")
+	id := uuid.NewString()
+	sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name, album_title, album_position)
+		values ($1, $1, 'k', 'transcoding', 'Yana boshi', 'Nazira', 'Yozgi tun', 1)`, id)
+	res := post(t, mux, "/internal/uploads/"+id+"/published", fmt.Sprintf(`{"trackId":%q,"durationMs":9000,"renditions":[
+		{"bitrateKbps":128,"segmentSeconds":4,"playlistKey":"k","durationMs":9000}]}`, uuid.NewString()))
+	// The worker says why it failed in the words of this answer.
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "already has a track") {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	if _, got := album(t, mux, albumOf(t, first)); !slices.Equal(got, []string{first}) {
+		t.Errorf("the album has %v", got)
+	}
+}
+
 // Two workers finishing two tracks by somebody new. Made twice, an artist has
-// two pages with half of everything on each.
-func TestTracksFinishedAtOnceShareOneArtist(t *testing.T) {
+// two pages with half of everything on each, and so does an album.
+func TestTracksFinishedAtOnceShareOneArtistAndOneAlbum(t *testing.T) {
 	mux, _ := newServer(t)
 	for round := range 10 {
 		name := fmt.Sprintf("Somebody new %d", round)
 		var wg sync.WaitGroup
 		for i := range 6 {
 			id := uuid.NewString()
-			sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name)
-				values ($1, $1, 'k', 'transcoding', $2, $3)`, id, fmt.Sprintf("Track %d", i), name)
+			sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name, album_title, album_position)
+				values ($1, $1, 'k', 'transcoding', $2, $3, 'First', $4)`, id, fmt.Sprintf("Track %d", i), name, i+1)
 			body := fmt.Sprintf(`{"trackId":%q,"durationMs":9000,"renditions":[
 				{"bitrateKbps":128,"segmentSeconds":4,"playlistKey":"k","durationMs":9000}]}`, uuid.NewString())
 			wg.Add(1)
@@ -506,13 +624,14 @@ func TestTracksFinishedAtOnceShareOneArtist(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		var n int
+		var artists, albums int
 		if err := pool.QueryRow(context.Background(),
-			`select count(*) from catalog.artists where name = $1`, name).Scan(&n); err != nil {
+			`select count(distinct ar.id), count(al.id) from catalog.artists ar
+			   join catalog.albums al on al.artist_id = ar.id where ar.name = $1`, name).Scan(&artists, &albums); err != nil {
 			t.Fatal(err)
 		}
-		if n != 1 {
-			t.Fatalf("%s was made %d times", name, n)
+		if artists != 1 || albums != 1 {
+			t.Fatalf("%s was made %d times and the album %d", name, artists, albums)
 		}
 	}
 }

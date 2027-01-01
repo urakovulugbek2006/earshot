@@ -101,12 +101,14 @@ const anArtist = aTrack.album.artist;
 const asked: {
   listTracks: unknown[];
   artistTracks: unknown[];
+  artistAlbums: unknown[];
   playback: string[];
   tracksById: number[];
   search: unknown[];
 } = {
   listTracks: [],
   artistTracks: [],
+  artistAlbums: [],
   playback: [],
   tracksById: [],
   search: [],
@@ -132,6 +134,18 @@ const fakeCatalog: CatalogClient = {
     asked.artistTracks.push([artistId, query]);
     return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } };
   },
+  artistAlbums: async (artistId, query) => {
+    asked.artistAlbums.push([artistId, query]);
+    return { ok: true, status: 200, body: { items: [aTrack.album], nextCursor: 'next' } };
+  },
+  album: async (albumId) =>
+    albumId === aTrack.album.id
+      ? { ok: true, status: 200, body: { ...aTrack.album, tracks: [aTrack] } }
+      : {
+          ok: false,
+          status: 404,
+          problem: { type: 'x', title: 'No such album', status: 404, code: 'not_found' },
+        },
   artistsById: async (ids) => {
     if (catalogIsDown) return { ok: false, status: 503, problem: null };
     return { ok: true, status: 200, body: { items: ids.includes(anArtist.id) ? [anArtist] : [] } };
@@ -920,6 +934,26 @@ describe('the library', () => {
     assert.deepEqual(asked.artistTracks, [[anArtist.id, { limit: 5, cursor: 'abc' }]]);
     assert.equal(res.json().items[0].liked, true);
     assert.equal((await app.inject({ url: `${url}?limit=1000` })).statusCode, 422);
+  });
+
+  it("pages through an artist's albums, for anybody", async () => {
+    const url = `${API}/artists/${anArtist.id}/albums`;
+    const res = await app.inject({ url: `${url}?limit=5&cursor=abc` });
+    assert.deepEqual(asked.artistAlbums, [[anArtist.id, { limit: 5, cursor: 'abc' }]]);
+    assert.deepEqual(res.json(), { items: [aTrack.album], nextCursor: 'next' });
+    assert.equal((await app.inject({ url: `${url}?limit=1000` })).statusCode, 422);
+  });
+
+  it('shows an album to anybody, and what they like on it to whoever signed in', async () => {
+    shelf.liked = [aTrack.id];
+    const url = `${API}/albums/${aTrack.album.id}`;
+    const ask = async (h = {}) => (await app.inject({ url, headers: h })).json();
+    assert.deepEqual(await ask(), { ...aTrack.album, tracks: [aTrack] });
+    assert.deepEqual(await ask(headers), { ...aTrack.album, tracks: [{ ...aTrack, liked: true }] });
+    const stale = await app.inject({ url, headers: { authorization: 'Bearer stale' } });
+    assert.equal(stale.statusCode, 401);
+    const none = await app.inject({ url: `${API}/albums/${withdrawn}` });
+    assert.deepEqual([none.statusCode, none.json().code], [404, 'not_found']);
   });
 
   it('searches the catalogue and the library at once', async () => {

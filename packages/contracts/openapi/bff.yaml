@@ -291,6 +291,10 @@ paths:
       tags: [catalog]
       summary: An artist's albums, newest first
       operationId: listArtistAlbums
+      security: [{}, { accessToken: [] }]
+      description: |
+        Without their singles. A single is an album of one track, and that one
+        is already among the artist's tracks.
       parameters:
         - $ref: '#/components/parameters/ArtistId'
         - $ref: '#/components/parameters/Cursor'
@@ -300,19 +304,27 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/AlbumPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /albums/{albumId}:
     get:
       tags: [catalog]
       summary: One album, with its tracks in order
       operationId: getAlbum
+      security: [{}, { accessToken: [] }]
+      description: |
+        There for as long as something on it can be heard. A track that was
+        withdrawn is left out, and the others keep their numbers. With a token
+        the tracks say whether they are liked, as on `/tracks`.
       parameters: [{ $ref: '#/components/parameters/AlbumId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/AlbumDetail' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
 
   /tracks:

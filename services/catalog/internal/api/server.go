@@ -65,6 +65,8 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /artists", s.artistsByID)
 	mux.HandleFunc("GET /artists/{id}", s.getArtist)
 	mux.HandleFunc("GET /artists/{id}/tracks", s.artistTracks)
+	mux.HandleFunc("GET /artists/{id}/albums", s.artistAlbums)
+	mux.HandleFunc("GET /albums/{id}", s.getAlbum)
 	mux.HandleFunc("GET /tracks/{id}/playback", s.playbackTicket)
 
 	// The worker's side. Pull rather than push: catalog does not know where
@@ -130,6 +132,21 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Half of it is refused and not guessed at. A track on an album with no
+	// number would get one from whichever worker finished first.
+	var on *store.AlbumTrack
+	album, number := strings.TrimSpace(r.URL.Query().Get("album")), r.URL.Query().Get("position")
+	if album != "" || number != "" {
+		position, err := strconv.Atoi(number)
+		if err != nil || position < 1 || position > store.MostOnAlbum || album == "" || len(album) > 300 {
+			fail(w, http.StatusUnprocessableEntity, "validation_failed",
+				"A track on an album needs the album's title and its own number there",
+				fmt.Sprintf("pass ?album=…&position=…, from 1 to %d", store.MostOnAlbum))
+			return
+		}
+		on = &store.AlbumTrack{Title: album, Position: position}
+	}
+
 	// Cap before reading, not after. A body is only as large as you let it
 	// be, and Content-Length is a claim rather than a fact.
 	body := http.MaxBytesReader(w, r.Body, MaxUpload)
@@ -149,7 +166,7 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key, title, artist)
+	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key, title, artist, on)
 	if err != nil {
 		// The row is what makes the object findable. Without it the bytes
 		// are unreachable, so take them back out rather than leave them.
@@ -228,6 +245,11 @@ func (s *Server) published(w http.ResponseWriter, r *http.Request) {
 		// Either it does not exist or it is not being worked on. Publishing
 		// twice would make a second track from one set of bytes.
 		fail(w, http.StatusConflict, "not_found", "That upload is not in progress")
+		return
+	}
+	if errors.Is(err, store.ErrTaken) {
+		// The worker passes this on as the reason the upload failed.
+		fail(w, http.StatusConflict, "position_taken", "That album already has a track with that number")
 		return
 	}
 	if err != nil {
@@ -344,6 +366,22 @@ func (s *Server) artistTracks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pageOfTracks(w http.ResponseWriter, r *http.Request, artistID string) {
+	page(w, r, trackToJSON, func(cursor string, limit int) ([]store.Track, string, error) {
+		return s.store.ListTracks(r.Context(), artistID, cursor, limit)
+	})
+}
+
+func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
+	if s.artist(w, r) != nil {
+		page(w, r, albumToJSON, func(cursor string, limit int) ([]store.Album, string, error) {
+			return s.store.ListAlbums(r.Context(), r.PathValue("id"), cursor, limit)
+		})
+	}
+}
+
+// page answers with one page of whatever read gives.
+func page[T, J any](w http.ResponseWriter, r *http.Request, toJSON func(T) J,
+	read func(cursor string, limit int) ([]T, string, error)) {
 	limit := 20
 	if v := r.URL.Query().Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -355,20 +393,20 @@ func (s *Server) pageOfTracks(w http.ResponseWriter, r *http.Request, artistID s
 		limit = n
 	}
 
-	tracks, next, err := s.store.ListTracks(r.Context(), artistID, r.URL.Query().Get("cursor"), limit)
+	found, next, err := read(r.URL.Query().Get("cursor"), limit)
 	if errors.Is(err, store.ErrBadCursor) {
 		// A cursor the client mangled is its mistake, not a server fault.
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "That cursor is not one of ours")
 		return
 	}
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "internal", "Could not list tracks")
+		fail(w, http.StatusInternalServerError, "internal", "Could not read that list")
 		return
 	}
 
-	items := make([]trackJSON, 0, len(tracks))
-	for _, t := range tracks {
-		items = append(items, trackToJSON(t))
+	items := make([]J, 0, len(found))
+	for _, f := range found {
+		items = append(items, toJSON(f))
 	}
 	// nextCursor is required by the contract and null on the last page, so
 	// the client has one thing to check rather than two.
@@ -477,6 +515,35 @@ func (s *Server) getArtist(w http.ResponseWriter, r *http.Request) {
 	if a := s.artist(w, r); a != nil {
 		writeJSON(w, http.StatusOK, artistJSON(*a))
 	}
+}
+
+func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if isBadUUID(id) {
+		fail(w, http.StatusNotFound, "not_found", "No such album")
+		return
+	}
+	found, err := s.store.AlbumsByID(r.Context(), []string{id})
+	if err == nil && len(found) == 0 {
+		fail(w, http.StatusNotFound, "not_found", "No such album")
+		return
+	}
+	var tracks []store.Track
+	if err == nil {
+		tracks, err = s.store.AlbumTracks(r.Context(), id)
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read that album")
+		return
+	}
+	out := struct {
+		albumJSON
+		Tracks []trackJSON `json:"tracks"`
+	}{albumToJSON(found[0]), make([]trackJSON, 0, len(tracks))}
+	for _, t := range tracks {
+		out.Tracks = append(out.Tracks, trackToJSON(t))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) getTrack(w http.ResponseWriter, r *http.Request) {

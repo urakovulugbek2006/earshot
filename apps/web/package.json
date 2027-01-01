@@ -14,6 +14,7 @@
     "e2e:library": "node e2e/library.mjs",
     "e2e:queue": "node e2e/queue.mjs",
     "e2e:search": "node e2e/search.mjs",
+    "e2e:album": "node e2e/album.mjs",
     "e2e:room": "node e2e/room.mjs"
   },
   "dependencies": {

@@ -30,6 +30,9 @@ type Album struct {
 	Title  string
 	Kind   string
 	Artist Artist
+
+	// Read only where a page of them has to say where it ended.
+	createdAt time.Time
 }
 
 type Artist struct {
@@ -172,19 +175,56 @@ func (s *Store) ArtistsByID(ctx context.Context, ids []string) ([]Artist, error)
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Artist])
 }
 
-func (s *Store) AlbumsByID(ctx context.Context, ids []string) ([]Album, error) {
-	rows, err := s.pool.Query(ctx,
-		`select al.id::text, al.title, al.kind, ar.id::text, ar.name
-		   from catalog.albums al join catalog.artists ar on ar.id = al.artist_id
-		  where al.id = any($1::uuid[]) and `+AlbumIsHeard, ids)
+const albumSelect = `
+	select al.id::text, al.title, al.kind, ar.id::text, ar.name, al.created_at
+	  from catalog.albums al join catalog.artists ar on ar.id = al.artist_id
+	 where ` + AlbumIsHeard
+
+func (s *Store) albums(ctx context.Context, where string, args ...any) ([]Album, error) {
+	rows, err := s.pool.Query(ctx, albumSelect+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Album, error) {
 		var a Album
-		err := r.Scan(&a.ID, &a.Title, &a.Kind, &a.Artist.ID, &a.Artist.Name)
+		err := r.Scan(&a.ID, &a.Title, &a.Kind, &a.Artist.ID, &a.Artist.Name, &a.createdAt)
 		return a, err
 	})
+}
+
+func (s *Store) AlbumsByID(ctx context.Context, ids []string) ([]Album, error) {
+	return s.albums(ctx, ` and al.id = any($1::uuid[])`, ids)
+}
+
+// ListAlbums is an artist's albums, newest first. Not their singles: those are
+// albums of one, and each is already on the list of their tracks.
+func (s *Store) ListAlbums(ctx context.Context, artistID, cursor string, limit int) ([]Album, string, error) {
+	where, args := ` and al.artist_id = $1 and al.kind <> 'single'`, []any{artistID, limit + 1}
+	if cursor != "" {
+		at, id, err := decodeCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		where += ` and (al.created_at, al.id) < ($3, $4)`
+		args = append(args, at, id)
+	}
+	found, err := s.albums(ctx, where+` order by al.created_at desc, al.id desc limit $2`, args...)
+	if err != nil || len(found) <= limit {
+		return found, "", err
+	}
+	last := found[limit-1]
+	return found[:limit], encodeCursor(last.createdAt, last.ID), nil
+}
+
+// AlbumTracks is what can be heard of an album, in its order.
+func (s *Store) AlbumTracks(ctx context.Context, albumID string) ([]Track, error) {
+	rows, err := s.pool.Query(ctx,
+		trackSelect+` and t.album_id = $1 order by t.position, (ta.role = 'primary') desc`, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTracks(rows)
 }
 
 // Renditions are what a playback ticket is built from (ADR-0021).

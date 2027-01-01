@@ -137,7 +137,7 @@ export default function Listen() {
             )}
           </Panel>
         ) : (
-          <SearchResults search={search} onLookFor={lookFor} row={row} />
+          <SearchResults search={search} row={row} />
         )}
       </div>
     </main>

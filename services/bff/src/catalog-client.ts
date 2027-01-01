@@ -36,6 +36,9 @@ export type Track = {
   liked?: boolean;
 };
 
+/** Its tracks in the order they are on it. Those that were withdrawn are not there. */
+export type AlbumDetail = Album & { tracks: Track[] };
+export type AlbumPage = { items: Album[]; nextCursor: string | null };
 export type TrackPage = { items: Track[]; nextCursor: string | null };
 
 export type SearchKind = 'track' | 'artist' | 'album' | 'playlist';
@@ -56,6 +59,9 @@ export interface CatalogClient {
   artist(artistId: string): Promise<Answer<Artist>>;
   /** Newest first, and those they are only featured on too. */
   artistTracks(artistId: string, query: { cursor?: string; limit?: number }): Promise<Answer<TrackPage>>;
+  /** Newest first, and without their singles. */
+  artistAlbums(artistId: string, query: { cursor?: string; limit?: number }): Promise<Answer<AlbumPage>>;
+  album(albumId: string): Promise<Answer<AlbumDetail>>;
   /** The ones among these with something to hear, up to a hundred, in any order. */
   artistsById(artistIds: string[]): Promise<Answer<{ items: Artist[] }>>;
   search(query: SearchQuery): Promise<Answer<CatalogFound>>;
@@ -77,12 +83,12 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
       : { ok: false, status: res.status, problem: body };
   };
 
-  const paged = (path: string, { cursor, limit }: { cursor?: string; limit?: number }) => {
+  const paged = <T = TrackPage>(path: string, { cursor, limit }: { cursor?: string; limit?: number }) => {
     const q = new URLSearchParams();
     if (cursor) q.set('cursor', cursor);
     if (limit !== undefined) q.set('limit', String(limit));
     const query = q.toString();
-    return call<TrackPage>(`${path}${query ? `?${query}` : ''}`);
+    return call<T>(`${path}${query ? `?${query}` : ''}`);
   };
 
   return {
@@ -90,6 +96,9 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
     artist: (artistId) => call<Artist>(`/artists/${encodeURIComponent(artistId)}`),
     artistTracks: (artistId, query) =>
       paged(`/artists/${encodeURIComponent(artistId)}/tracks`, query),
+    artistAlbums: (artistId, query) =>
+      paged<AlbumPage>(`/artists/${encodeURIComponent(artistId)}/albums`, query),
+    album: (albumId) => call<AlbumDetail>(`/albums/${encodeURIComponent(albumId)}`),
     artistsById: (artistIds) => call(`/artists?ids=${encodeURIComponent(artistIds.join(','))}`),
     tracksById: (trackIds) => call<TrackPage>(`/tracks?ids=${encodeURIComponent(trackIds.join(','))}`),
     search: ({ q, kind, limit }) => {

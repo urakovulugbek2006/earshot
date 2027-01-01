@@ -141,10 +141,8 @@ func TestATrackIsFoundTheWayPeopleTypeIt(t *testing.T) {
 
 func TestAlbumsAreFoundAndSinglesAreNotFoundTwice(t *testing.T) {
 	mux, relay := newSearch(t)
-	track := publishTrack(t, mux, "Tong", "Nazira")
+	publishOn(t, mux, "Tong", "Nazira", "&album=Tong+otguncha&position=1")
 	publishTrack(t, mux, "Tong", "Nazira")
-	sql(t, `update catalog.albums set title = 'Tong otguncha', kind = 'album'
-	         where id = (select album_id from catalog.tracks where id = $1)`, track)
 	caughtUp(t, relay)
 	if got := find(t, mux, "tong", ""); len(got.Tracks) != 2 || len(got.Albums) != 1 || got.Albums[0].Title != "Tong otguncha" {
 		t.Fatalf("%+v", got)
