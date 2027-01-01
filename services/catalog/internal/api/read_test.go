@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -387,6 +389,130 @@ func TestTracksCanBeAskedForByIDAndTheMissingAreLeftOut(t *testing.T) {
 	for _, bad := range []string{"nonsense", strings.Repeat(kept+",", 100) + kept} {
 		if res := get(t, mux, "/tracks?ids="+bad); res.Code != http.StatusUnprocessableEntity {
 			t.Errorf("got %d", res.Code)
+		}
+	}
+}
+
+type artistView struct{ ID, Name string }
+
+// performer is the id of whoever a published track says made it.
+func performer(t *testing.T, trackID string) (id string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`select artist_id from catalog.track_artists where track_id = $1 and role = 'primary'`, trackID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAnArtistsTracksAreTheirsNewestFirstAPageAtATime(t *testing.T) {
+	mux, _ := newServer(t)
+	old := publishTrack(t, mux, "Old", "Nazira")
+	featured := publishTrack(t, mux, "Somebody else's", "Bobur")
+	publishTrack(t, mux, "Not hers", "Bobur")
+	recent := publishTrack(t, mux, "Recent", "nazira")
+	gone := publishTrack(t, mux, "Gone", "Nazira")
+	nazira := performer(t, old)
+	sql(t, `insert into catalog.track_artists (track_id, artist_id, role) values ($1, $2, 'featured')`, featured, nazira)
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, gone)
+
+	var got []string
+	for cursor := ""; ; {
+		res := get(t, mux, "/artists/"+nazira+"/tracks?limit=1&cursor="+cursor)
+		var page trackPage
+		_ = json.Unmarshal(res.Body.Bytes(), &page)
+		if res.Code != http.StatusOK || len(page.Items) != 1 {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		got = append(got, page.Items[0].ID)
+		if page.Items[0].ID == featured && len(page.Items[0].Artists) != 2 {
+			t.Errorf("the one she is featured on forgot whose it is: %v", page.Items[0].Artists)
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if want := []string{recent, featured, old}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestAnArtistIsThereForAsLongAsSomethingOfTheirsIs(t *testing.T) {
+	mux, _ := newServer(t)
+	track := publishTrack(t, mux, "Qurultoy", "Nazira")
+	id := performer(t, track)
+	other := performer(t, publishTrack(t, mux, "Other", "Bobur"))
+
+	res := get(t, mux, "/artists/"+id)
+	var a artistView
+	_ = json.Unmarshal(res.Body.Bytes(), &a)
+	if res.Code != http.StatusOK || a != (artistView{id, "Nazira"}) {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	among := func() (names []string) {
+		res := get(t, mux, "/artists?ids="+strings.Join([]string{id, other, uuid.NewString()}, ","))
+		var page struct{ Items []artistView }
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || res.Code != http.StatusOK {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		for _, a := range page.Items {
+			names = append(names, a.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got := among(); !slices.Equal(got, []string{"Bobur", "Nazira"}) {
+		t.Fatalf("among: %v", got)
+	}
+
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, track)
+	if got := among(); !slices.Equal(got, []string{"Bobur"}) {
+		t.Errorf("among, once her only track is withdrawn: %v", got)
+	}
+	for _, path := range []string{id, id + "/tracks", uuid.NewString(), uuid.NewString() + "/tracks", "nonsense", "nonsense/tracks"} {
+		if res := get(t, mux, "/artists/"+path); res.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d", path, res.Code)
+		}
+	}
+	for _, bad := range []string{"", "?ids=", "?ids=nonsense", "?ids=" + strings.Repeat(id+",", 100) + id} {
+		if res := get(t, mux, "/artists"+bad); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%.20s: got %d", bad, res.Code)
+		}
+	}
+}
+
+// Two workers finishing two tracks by somebody new. Made twice, an artist has
+// two pages with half of everything on each.
+func TestTracksFinishedAtOnceShareOneArtist(t *testing.T) {
+	mux, _ := newServer(t)
+	for round := range 10 {
+		name := fmt.Sprintf("Somebody new %d", round)
+		var wg sync.WaitGroup
+		for i := range 6 {
+			id := uuid.NewString()
+			sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name)
+				values ($1, $1, 'k', 'transcoding', $2, $3)`, id, fmt.Sprintf("Track %d", i), name)
+			body := fmt.Sprintf(`{"trackId":%q,"durationMs":9000,"renditions":[
+				{"bitrateKbps":128,"segmentSeconds":4,"playlistKey":"k","durationMs":9000}]}`, uuid.NewString())
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/uploads/"+id+"/published", strings.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Errorf("publish: %d %s", rec.Code, rec.Body)
+				}
+			}()
+		}
+		wg.Wait()
+		var n int
+		if err := pool.QueryRow(context.Background(),
+			`select count(*) from catalog.artists where name = $1`, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("%s was made %d times", name, n)
 		}
 	}
 }

@@ -75,6 +75,10 @@ export interface LibraryClient {
   likedAmong(userId: string, trackIds: string[]): Promise<Answer<{ trackIds: string[] }>>;
   like(userId: string, trackId: string): Promise<Answer<null>>;
   unlike(userId: string, trackId: string): Promise<Answer<null>>;
+  follows(userId: string, page: PageQuery): Promise<Answer<Page<string>>>;
+  followedAmong(userId: string, artistIds: string[]): Promise<Answer<{ artistIds: string[] }>>;
+  follow(userId: string, artistId: string): Promise<Answer<null>>;
+  unfollow(userId: string, artistId: string): Promise<Answer<null>>;
 }
 
 export function caller(baseUrl: string, timeoutMs: number) {
@@ -114,6 +118,7 @@ export function httpLibraryClient(baseUrl: string, timeoutMs = 2000): LibraryCli
     return `${path}?${q}`;
   };
   const likeOf = (trackId: string) => `/likes/${encodeURIComponent(trackId)}`;
+  const followOf = (artistId: string) => `/follows/${encodeURIComponent(artistId)}`;
 
   return {
     playlists: (userId, page) => call(paged('/playlists', page), userId),
@@ -134,6 +139,11 @@ export function httpLibraryClient(baseUrl: string, timeoutMs = 2000): LibraryCli
       call(`/likes/among?ids=${encodeURIComponent(ids.join(','))}`, userId),
     like: (userId, trackId) => call(likeOf(trackId), userId, { method: 'PUT' }),
     unlike: (userId, trackId) => call(likeOf(trackId), userId, { method: 'DELETE' }),
+    follows: (userId, page) => call(paged('/follows', page), userId),
+    followedAmong: (userId, ids) =>
+      call(`/follows/among?ids=${encodeURIComponent(ids.join(','))}`, userId),
+    follow: (userId, artistId) => call(followOf(artistId), userId, { method: 'PUT' }),
+    unfollow: (userId, artistId) => call(followOf(artistId), userId, { method: 'DELETE' }),
   };
 }
 

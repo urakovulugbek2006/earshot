@@ -19,7 +19,7 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
-import type { CatalogClient, CatalogFound, SearchQuery, Track } from './catalog-client.ts';
+import type { CatalogClient, CatalogFound, SearchQuery, Track, TrackPage } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 import { registerLibrary } from './library.ts';
 import { registerPlayback } from './playback.ts';
@@ -262,31 +262,51 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return tracks.map((t) => ({ ...t, liked: liked.has(t.id) }));
   };
 
-  app.get(
-    '/api/v1/tracks',
-    {
-      preValidation: whoIfAnyone,
-      schema: {
-        querystring: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            cursor: { type: 'string', maxLength: 200 },
-            limit: { type: 'integer', minimum: 1, maximum: 100 },
+  const tracksAPageAtATime = (
+    path: string,
+    ask: (req: FastifyRequest, page: { cursor?: string; limit?: number }) => Promise<Answer<TrackPage>>
+  ) =>
+    app.get(
+      path,
+      {
+        preValidation: whoIfAnyone,
+        schema: {
+          querystring: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              cursor: { type: 'string', maxLength: 200 },
+              limit: { type: 'integer', minimum: 1, maximum: 100 },
+            },
           },
         },
       },
-    },
-    async (req, reply) => {
-      const { cursor, limit } = req.query as { cursor?: string; limit?: number };
-      const answer = await deps.catalog.listTracks({
-        ...(cursor === undefined ? {} : { cursor }),
-        ...(limit === undefined ? {} : { limit }),
-      });
-      if (!answer.ok) return passThrough(reply, answer);
-      return { ...answer.body, items: await markLiked(req, answer.body.items) };
-    }
+      async (req, reply) => {
+        const answer = await ask(req, { ...(req.query as { cursor?: string; limit?: number }) });
+        if (!answer.ok) return passThrough(reply, answer);
+        return { ...answer.body, items: await markLiked(req, answer.body.items) };
+      }
+    );
+
+  tracksAPageAtATime('/api/v1/tracks', (_, page) => deps.catalog.listTracks(page));
+  tracksAPageAtATime('/api/v1/artists/:artistId/tracks', (req, page) =>
+    deps.catalog.artistTracks((req.params as { artistId: string }).artistId, page)
   );
+
+  app.get('/api/v1/artists/:artistId', { preValidation: whoIfAnyone }, async (req, reply) => {
+    const { artistId } = req.params as { artistId: string };
+    const userId = req.earshotUser;
+    const [artist, followed] = await Promise.all([
+      deps.catalog.artist(artistId),
+      // As with likes: no answer, and nothing is said about it.
+      userId === undefined ? null : deps.library.followedAmong(userId, [artistId]).catch(() => null),
+    ]);
+    if (!artist.ok) return passThrough(reply, artist);
+    return {
+      ...artist.body,
+      ...(followed?.ok ? { followed: followed.body.artistIds.includes(artist.body.id) } : {}),
+    };
+  });
 
   app.get(
     '/api/v1/search',
@@ -351,7 +371,13 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   });
 
   const join = makeJoin(deps.catalog, markLiked);
-  registerLibrary(app, { library: deps.library, join, requireSession, forward });
+  registerLibrary(app, {
+    library: deps.library,
+    catalog: deps.catalog,
+    join,
+    requireSession,
+    forward,
+  });
   registerPlayback(app, { playback: deps.playback, join, requireSession, forward });
 
   /* ── rooms ─────────────────────────────────────────────────────────── */

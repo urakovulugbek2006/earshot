@@ -48,11 +48,6 @@ type Item struct {
 	AddedAt time.Time
 }
 
-type Like struct {
-	TrackID string
-	At      time.Time
-}
-
 type Store struct{ pool *pgxpool.Pool }
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
@@ -278,47 +273,68 @@ func place(ctx context.Context, tx pgx.Tx, id string, after, before *string) (st
 	return key, err
 }
 
-// ── likes ───────────────────────────────────────────────────────────────
+// ── likes and follows ───────────────────────────────────────────────────
 
-// Like is idempotent, and a second one does not move the track to the top:
-// the list is by when it was first liked.
-func (s *Store) Like(ctx context.Context, user, trackID string) error {
-	_, err := s.pool.Exec(ctx,
-		`insert into social.track_likes (user_id, track_id) values ($1, $2) on conflict do nothing`, user, trackID)
+// Kept is the ids of one kind of thing somebody keeps: the tracks they like,
+// the artists they follow.
+type Kept struct {
+	pool          *pgxpool.Pool
+	table, column string
+}
+
+func (s *Store) Likes() Kept   { return Kept{s.pool, "social.track_likes", "track_id"} }
+func (s *Store) Follows() Kept { return Kept{s.pool, "social.artist_follows", "artist_id"} }
+
+// Add is idempotent, and a second one does not move the thing to the top: the
+// list is by when it was first kept.
+func (k Kept) Add(ctx context.Context, user, id string) error {
+	_, err := k.pool.Exec(ctx,
+		`insert into `+k.table+` (user_id, `+k.column+`) values ($1, $2) on conflict do nothing`, user, id)
 	return err
 }
 
-func (s *Store) Unlike(ctx context.Context, user, trackID string) error {
-	_, err := s.pool.Exec(ctx,
-		`delete from social.track_likes where user_id = $1 and track_id = $2`, user, trackID)
+func (k Kept) Remove(ctx context.Context, user, id string) error {
+	_, err := k.pool.Exec(ctx, `delete from `+k.table+` where user_id = $1 and `+k.column+` = $2`, user, id)
 	return err
 }
 
-func (s *Store) Likes(ctx context.Context, user, cursor string, limit int) ([]Like, string, error) {
+// List is a page of them, the last kept first.
+func (k Kept) List(ctx context.Context, user, cursor string, limit int) ([]string, string, error) {
 	at, id, err := readCursor(cursor)
 	if err != nil {
 		return nil, "", err
 	}
-	rows, err := s.pool.Query(ctx,
-		`select track_id, created_at from social.track_likes
-		  where user_id = $1 and ($2::timestamptz is null or (created_at, track_id) < ($2, $3::uuid))
-		  order by created_at desc, track_id desc limit $4`, user, at, id, limit+1)
+	rows, err := k.pool.Query(ctx,
+		`select `+k.column+`::text, created_at from `+k.table+`
+		  where user_id = $1 and ($2::timestamptz is null or (created_at, `+k.column+`) < ($2, $3::uuid))
+		  order by created_at desc, `+k.column+` desc limit $4`, user, at, id, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
-	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Like])
-	if err != nil || len(out) <= limit {
-		return out, "", err
+	type entry struct {
+		ID string
+		At time.Time
 	}
-	last := out[limit-1]
-	return out[:limit], writeCursor(last.At, last.TrackID), nil
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[entry])
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(found) > limit {
+		found = found[:limit]
+		next = writeCursor(found[limit-1].At, found[limit-1].ID)
+	}
+	ids := make([]string, len(found))
+	for i, e := range found {
+		ids[i] = e.ID
+	}
+	return ids, next, nil
 }
 
-// LikedAmong is which of these tracks somebody likes.
-func (s *Store) LikedAmong(ctx context.Context, user string, trackIDs []string) ([]string, error) {
-	rows, err := s.pool.Query(ctx,
-		`select track_id::text from social.track_likes where user_id = $1 and track_id = any($2::uuid[])`,
-		user, trackIDs)
+// Among is which of these somebody keeps.
+func (k Kept) Among(ctx context.Context, user string, ids []string) ([]string, error) {
+	rows, err := k.pool.Query(ctx,
+		`select `+k.column+`::text from `+k.table+` where user_id = $1 and `+k.column+` = any($2::uuid[])`, user, ids)
 	if err != nil {
 		return nil, err
 	}

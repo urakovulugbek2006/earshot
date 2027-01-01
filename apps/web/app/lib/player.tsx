@@ -17,6 +17,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 
 import { Button, Num, StatusChip } from '@earshot/ui';
 
+import { ArtistLinks } from './artist-links';
 import { mmss, nextPlayable, queueFrom, type Item, type Track } from './library';
 import { RequestFailed, useSession } from './session';
 
@@ -319,6 +320,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const { tracks, at } = queueFrom(all, from);
     const track = tracks[at];
     if (track === undefined) return;
+    if (session.status === 'anonymous') return void start(track, '');
     void start(
       track,
       inLine(async () => {
@@ -554,7 +556,7 @@ function Strip({
             {track.title}
           </p>
           <p className="truncate text-[11px] text-muted">
-            {track.artists.map((a) => a.name).join(', ')}
+            <ArtistLinks of={track} />
           </p>
         </div>
         {status === 'playing' ? (

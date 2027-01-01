@@ -1,5 +1,5 @@
 /**
- * Liking, and a playlist from being made to being deleted, in a real browser
+ * Liking, following, and a playlist from being made to being deleted, in a real browser
  * and with somebody else looking on.
  *
  * Usage: the whole stack must be up and two tracks with different names
@@ -120,7 +120,53 @@ try {
   await owner.waitForFunction(() => document.querySelector('audio').currentTime > 0.5);
   check(true, `then ${two}, without anybody pressing anything`);
 
-  console.log('7. private until it is not');
+  console.log('7. an artist is followed from their page');
+  // Everything of theirs, one to a page, and "Play all" means all. Asked for
+  // that way here because nobody has published twenty-one tracks.
+  await owner.route('**/api/v1/artists/*/tracks?limit=20*', (route) =>
+    route.continue({ url: route.request().url().replace('limit=20', 'limit=1') })
+  );
+  const playlistAt = owner.url();
+  const maker = owner.getByRole('listitem').filter({ hasText: one }).getByRole('link').first();
+  const name = await maker.textContent();
+  await maker.click();
+  await owner.waitForURL(/\/artists\//);
+  await owner.getByRole('heading', { name, exact: true }).waitFor();
+  const shown = await order(owner, 1);
+  await button(owner, 'Show more').click();
+  const more = await order(owner, 2);
+  check(shown.length === 1 && more.length === 2 && more[0] === shown[0], 'their tracks, a page at a time');
+  const press = async () => {
+    const saved = owner.waitForResponse((r) => r.url().endsWith('/follow'));
+    await button(owner, `Follow ${name}`).click();
+    return (await saved).status() === 204;
+  };
+  check(await press(), `followed ${name}`);
+  await owner.reload();
+  await owner.locator('[aria-pressed=true]', { hasText: 'Following' }).waitFor();
+  check(true, 'and still after a reload');
+  await shot('33-artist');
+  await order(owner, 1);
+  const lined = owner.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/queue'));
+  await button(owner, 'Play all').click();
+  const { trackIds } = (await lined).postDataJSON();
+  check(trackIds.length >= 2, `"Play all" takes those not shown yet too (${trackIds.length})`);
+  await owner.getByText('playing', { exact: true }).waitFor();
+  await owner.getByRole('link', { name: 'Library' }).click();
+  const followed = owner
+    .locator('section', { has: owner.getByText('Following', { exact: true }) })
+    .getByRole('link', { name, exact: true });
+  await followed.click();
+  await owner.getByRole('heading', { name, exact: true }).waitFor();
+  check(true, 'the library leads back to them');
+  check(await press(), 'let go of');
+  await owner.getByRole('link', { name: 'Library' }).click();
+  await owner.getByText('Nobody yet.').waitFor();
+  check((await followed.count()) === 0, 'and gone from the library');
+  await owner.goto(playlistAt);
+  await button(owner, 'Save').waitFor();
+
+  console.log('8. private until it is not');
   const other = await newPerson('other');
   await other.goto(owner.url());
   await other.getByText('no such playlist').waitFor();
@@ -135,7 +181,7 @@ try {
   check((await other.getByRole('button', { name: /^(Move|Remove|Save|Delete)/ }).count()) === 0,
     'and are offered nothing that would change it');
 
-  console.log('8. taken apart');
+  console.log('9. taken apart');
   await button(owner, `Remove ${one}`).click();
   await owner.getByText('1 track', { exact: true }).waitFor();
   await button(owner, 'Delete').click();

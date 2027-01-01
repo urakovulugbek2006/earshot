@@ -45,7 +45,8 @@ services/
   catalog/    Go    uploads, tracks, playback tickets            :4003
   media-worker/ Go  mediad (media origin :4002) + transcode worker
   social/     Go    rooms, the sync socket, metrics        :4004 / :9404
-                    playlists and likes (internal/library, no ties to rooms)
+                    playlists, likes, follows (internal/library, no ties
+                    to rooms)
   playback/   Go    the queue, where you are in it, recently played :4005
 packages/
   tokens/           design/tokens.json -> CSS custom properties
@@ -74,7 +75,8 @@ go test -race ./services/social/... ./pkg/...
 cd apps/web
 pnpm e2e                 # signing in
 pnpm e2e:listen          # playing a track
-pnpm e2e:library         # likes and playlists; needs two tracks, named differently
+pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
+                         # artist, named differently
 pnpm e2e:queue           # a queue, carried on with on another device
 pnpm e2e:search          # needs MEILI_URL, and the same two tracks
 pnpm e2e:room            # two browsers in one room
@@ -134,7 +136,6 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
-playlists; search; the queue, cross-device resume and recently played. Not
-built: following artists, genres, shuffle and repeat, and the production
-deployment. The current edge of
-the work is at the end of `docs/04-listening-rooms-design.md`.
+playlists; artist pages and following; search; the queue, cross-device resume
+and recently played. Not built: album pages, genres, listen counts, shuffle and
+repeat, and the production deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.

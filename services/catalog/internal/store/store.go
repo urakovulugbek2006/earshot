@@ -264,9 +264,14 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 		return "", err
 	}
 
-	// One artist per name among uploads. `on conflict` would need a unique
-	// index that does not exist on (source, name), so this is a lookup and
-	// an insert inside the transaction that already holds the upload.
+	// One artist per name among uploads, and two albums of theirs may be
+	// finishing in two workers at once. Without the lock neither sees the
+	// other's artist and both make one: two pages, with half the tracks and
+	// half the followers on each.
+	if _, err = tx.Exec(ctx,
+		`select pg_advisory_xact_lock(hashtextextended('catalog.artists:' || lower($1), 0))`, artistName); err != nil {
+		return "", err
+	}
 	var artistID string
 	err = tx.QueryRow(ctx,
 		`select id from catalog.artists where source = 'upload' and lower(name) = lower($1)`,

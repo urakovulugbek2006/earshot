@@ -62,6 +62,9 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /tracks", s.listTracks)
 	mux.HandleFunc("GET /search", s.find)
 	mux.HandleFunc("GET /tracks/{id}", s.getTrack)
+	mux.HandleFunc("GET /artists", s.artistsByID)
+	mux.HandleFunc("GET /artists/{id}", s.getArtist)
+	mux.HandleFunc("GET /artists/{id}/tracks", s.artistTracks)
 	mux.HandleFunc("GET /tracks/{id}/playback", s.playbackTicket)
 
 	// The worker's side. Pull rather than push: catalog does not know where
@@ -331,6 +334,16 @@ func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
 		s.tracksByID(w, r, strings.Split(ids, ","))
 		return
 	}
+	s.pageOfTracks(w, r, "")
+}
+
+func (s *Server) artistTracks(w http.ResponseWriter, r *http.Request) {
+	if s.artist(w, r) != nil {
+		s.pageOfTracks(w, r, r.PathValue("id"))
+	}
+}
+
+func (s *Server) pageOfTracks(w http.ResponseWriter, r *http.Request, artistID string) {
 	limit := 20
 	if v := r.URL.Query().Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -342,7 +355,7 @@ func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
-	tracks, next, err := s.store.ListTracks(r.Context(), r.URL.Query().Get("cursor"), limit)
+	tracks, next, err := s.store.ListTracks(r.Context(), artistID, r.URL.Query().Get("cursor"), limit)
 	if errors.Is(err, store.ErrBadCursor) {
 		// A cursor the client mangled is its mistake, not a server fault.
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "That cursor is not one of ours")
@@ -420,6 +433,50 @@ func (s *Server) tracksByID(w http.ResponseWriter, r *http.Request, ids []string
 		items = append(items, trackToJSON(t))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil})
+}
+
+// artistsByID is tracksByID's twin, for the artists somebody follows.
+func (s *Server) artistsByID(w http.ResponseWriter, r *http.Request) {
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	if len(ids) > 100 || slices.ContainsFunc(ids, isBadUUID) {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "ids is up to 100 artist ids")
+		return
+	}
+	artists, err := s.store.ArtistsByID(r.Context(), ids)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read those artists")
+		return
+	}
+	items := make([]artistJSON, 0, len(artists))
+	for _, a := range artists {
+		items = append(items, artistJSON(a))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil})
+}
+
+// artist is the one in the path, or nil once the caller has been told why not.
+func (s *Server) artist(w http.ResponseWriter, r *http.Request) *store.Artist {
+	id := r.PathValue("id")
+	if isBadUUID(id) {
+		fail(w, http.StatusNotFound, "not_found", "No such artist")
+		return nil
+	}
+	found, err := s.store.ArtistsByID(r.Context(), []string{id})
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read that artist")
+		return nil
+	}
+	if len(found) == 0 {
+		fail(w, http.StatusNotFound, "not_found", "No such artist")
+		return nil
+	}
+	return &found[0]
+}
+
+func (s *Server) getArtist(w http.ResponseWriter, r *http.Request) {
+	if a := s.artist(w, r); a != nil {
+		writeJSON(w, http.StatusOK, artistJSON(*a))
+	}
 }
 
 func (s *Server) getTrack(w http.ResponseWriter, r *http.Request) {

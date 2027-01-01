@@ -66,14 +66,15 @@ const trackSelect = `
 	  join catalog.artists ar on ar.id = ta.artist_id
 	 where t.published_at is not null and t.withdrawn_at is null`
 
-// ListTracks returns published tracks, newest first.
+// ListTracks returns published tracks, newest first: everybody's, or those of
+// one artist if there is one to ask about.
 //
 // Keyset pagination, not OFFSET. Offset re-counts the rows it skips on every
 // page, so page 50 costs fifty times page 1, and a track published while
 // somebody is paging shifts every later page by one -- they see a duplicate
 // and miss another. A cursor says "everything after this exact row", which
 // is stable and costs the same at any depth (tracks_newest_idx, 0003).
-func (s *Store) ListTracks(ctx context.Context, cursor string, limit int) ([]Track, string, error) {
+func (s *Store) ListTracks(ctx context.Context, artistID, cursor string, limit int) ([]Track, string, error) {
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
@@ -89,6 +90,13 @@ func (s *Store) ListTracks(ctx context.Context, cursor string, limit int) ([]Tra
 		// the tie and nothing is skipped or shown twice.
 		where = " and (t.published_at, t.id) < ($2, $3)"
 		args = append(args, at, id)
+	}
+	if artistID != "" {
+		// Whatever the role. Somebody featured on a track is on it, and their
+		// page is where a listener looks for it.
+		args = append(args, artistID)
+		where += fmt.Sprintf(
+			" and exists (select 1 from catalog.track_artists m where m.track_id = t.id and m.artist_id = $%d)", len(args))
 	}
 
 	// The join multiplies rows by performer, so the limit cannot be applied

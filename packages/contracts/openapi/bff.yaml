@@ -250,13 +250,41 @@ paths:
       tags: [catalog]
       summary: One artist
       operationId: getArtist
+      security: [{}, { accessToken: [] }]
+      description: |
+        There for as long as something of theirs can be heard. With a token it
+        says whether the listener follows them.
       parameters: [{ $ref: '#/components/parameters/ArtistId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/Artist' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+
+  /artists/{artistId}/tracks:
+    get:
+      tags: [catalog]
+      summary: An artist's tracks, newest first
+      operationId: listArtistTracks
+      security: [{}, { accessToken: [] }]
+      description: |
+        Everything they can be heard on, including what they are only featured
+        on. With a token the tracks say whether they are liked, as on
+        `/tracks`.
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /artists/{artistId}/albums:
     get:
@@ -517,6 +545,22 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/LikePage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /me/following:
+    get:
+      tags: [library]
+      summary: The artists the listener follows, latest first
+      operationId: listFollowing
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/FollowPage' } }
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
 
@@ -1013,7 +1057,11 @@ components:
         name: { type: string }
         bio: { type: ['string', 'null'] }
         imageUrl: { type: ['string', 'null'], format: uri }
-        followed: { type: boolean, description: Present only when signed in. }
+        followed:
+          type: boolean
+          description: |
+            Only from `/artists/{artistId}` and `/me/following`, and only when
+            signed in and the library answered.
 
     TrackArtist:
       type: object
@@ -1214,6 +1262,24 @@ components:
                 description: Null for a track that has been withdrawn.
                 oneOf:
                   - $ref: '#/components/schemas/Track'
+                  - type: 'null'
+        nextCursor: { type: ['string', 'null'] }
+
+    FollowPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [artistId, artist]
+            properties:
+              artistId: { type: string, format: uuid }
+              artist:
+                description: Null for an artist with nothing left to hear.
+                oneOf:
+                  - $ref: '#/components/schemas/Artist'
                   - type: 'null'
         nextCursor: { type: ['string', 'null'] }
 

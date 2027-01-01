@@ -330,6 +330,9 @@ Signed in, a track on `/listen` can be liked or added to a playlist, and
 says otherwise; "everyone" and "anyone with the link" are the same thing until
 there is somewhere to browse other people's, and both still need an account.
 
+An artist's name leads to their page, which anybody can open and whoever is
+signed in can follow them from.
+
 Six browser suites, and they test different things:
 
 ```bash
@@ -337,14 +340,14 @@ pnpm --filter @earshot/web build
 (cd apps/web && pnpm exec next start --port 3000 &)
 pnpm --filter @earshot/web e2e          # signing in
 pnpm --filter @earshot/web e2e:listen   # playing a track
-pnpm --filter @earshot/web e2e:library  # likes, and a playlist's whole life
+pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole life
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
 All but the first need a published track to exist. `e2e:library`, `e2e:search`
-and `e2e:queue` need two with different names, since one thing has no order, and
+and `e2e:queue` need two with different names by the same artist, since one thing has no order, and
 the last two suites need a long one. `e2e:queue` goes a minute into it, and
 `e2e:room` wants four: it plays continuously while it waits for the guest to
 notice a degraded link, which can take a couple of minutes, so seed it with

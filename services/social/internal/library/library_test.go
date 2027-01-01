@@ -289,34 +289,82 @@ func TestMyPlaylistsAreMineLastTouchedFirstAPageAtATime(t *testing.T) {
 	u.do(t, 422, "GET", "/playlists?limit=1000", "", nil)
 }
 
-func TestLikingTwiceIsLikingOnce(t *testing.T) {
+func TestKeepingTwiceIsKeepingOnce(t *testing.T) {
+	t.Run("likes", func(t *testing.T) { keepingTwice(t, "/likes", "trackIds") })
+	t.Run("follows", func(t *testing.T) { keepingTwice(t, "/follows", "artistIds") })
+}
+
+// Two tables behind the same code. An id kept in one must not turn up in the
+// other.
+func TestALikeIsNotAFollow(t *testing.T) {
+	u, id := newUser(), uuid.NewString()
+	u.do(t, 204, "PUT", "/likes/"+id, "", nil)
+	var page struct{ Items []string }
+	u.do(t, 200, "GET", "/follows", "", &page)
+	if len(page.Items) != 0 {
+		t.Fatalf("follows: %v", page.Items)
+	}
+}
+
+func TestWhatIsKeptComesAPageAtATimeLatestFirst(t *testing.T) {
+	u := newUser()
+	var want, got []string
+	for range 5 {
+		id := uuid.NewString()
+		u.do(t, 204, "PUT", "/follows/"+id, "", nil)
+		want = slices.Insert(want, 0, id)
+	}
+	// Kept in the same instant, as an import would do it.
+	if _, err := pool.Exec(context.Background(),
+		`update social.artist_follows set created_at = now() where user_id = $1`, string(u)); err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(want, func(a, b string) int { return strings.Compare(b, a) })
+	for cursor := ""; ; {
+		var page struct {
+			Items      []string
+			NextCursor *string
+		}
+		u.do(t, 200, "GET", "/follows?limit=2&cursor="+cursor, "", &page)
+		got = append(got, page.Items...)
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func keepingTwice(t *testing.T, path, field string) {
 	u, other := newUser(), newUser()
 	first, second := uuid.NewString(), uuid.NewString()
 	for _, track := range []string{first, second, first} {
-		u.do(t, 204, "PUT", "/likes/"+track, "", nil)
+		u.do(t, 204, "PUT", path+"/"+track, "", nil)
 	}
-	other.do(t, 204, "PUT", "/likes/"+first, "", nil)
+	other.do(t, 204, "PUT", path+"/"+first, "", nil)
 	list := func(u user) []string {
 		var page struct{ Items []string }
-		u.do(t, 200, "GET", "/likes", "", &page)
+		u.do(t, 200, "GET", path, "", &page)
 		return page.Items
 	}
 	if got := list(u); !slices.Equal(got, []string{second, first}) {
-		t.Fatalf("liked: %v", got)
+		t.Fatalf("kept: %v", got)
 	}
-	var among struct{ TrackIDs []string }
-	u.do(t, 200, "GET", "/likes/among?ids="+first+","+uuid.NewString(), "", &among)
-	if !slices.Equal(among.TrackIDs, []string{first}) {
-		t.Fatalf("among: %v", among.TrackIDs)
+	var among map[string][]string
+	u.do(t, 200, "GET", path+"/among?ids="+first+","+uuid.NewString(), "", &among)
+	if !slices.Equal(among[field], []string{first}) {
+		t.Fatalf("among: %v", among[field])
 	}
 	for range 2 {
-		u.do(t, 204, "DELETE", "/likes/"+first, "", nil)
+		u.do(t, 204, "DELETE", path+"/"+first, "", nil)
 	}
 	if got := list(u); !slices.Equal(got, []string{second}) {
-		t.Fatalf("after unliking: %v", got)
+		t.Fatalf("after letting one go: %v", got)
 	}
 	if got := list(other); !slices.Equal(got, []string{first}) {
-		t.Fatalf("somebody else's like went too: %v", got)
+		t.Fatalf("somebody else's went too: %v", got)
 	}
-	u.do(t, 404, "PUT", "/likes/7", "", nil)
+	u.do(t, 404, "PUT", path+"/7", "", nil)
 }

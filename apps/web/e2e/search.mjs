@@ -67,12 +67,17 @@ try {
 
   console.log('2. an artist leads to what they made');
   await box.fill('nazra');
-  await panel('Artists').getByRole('button', { name: 'Nazira' }).first().click();
+  await panel('Artists').getByRole('link', { name: 'Nazira' }).click();
+  await page.getByRole('heading', { name: 'Nazira' }).waitFor();
   await button('Play Uzoq kecha').first().waitFor();
-  check((await box.inputValue()) === 'Nazira', 'looking for Nazira now');
-  await page.reload();
-  await button('Play Uzoq kecha').first().waitFor();
-  check((await box.inputValue()) === 'Nazira', 'and still after a reload');
+  check((await button('Play Qurultoy').count()) > 0, 'a page with everything of theirs');
+  check((await button('Follow Nazira').count()) === 0, 'and nothing to follow them with, to a stranger');
+  await page.goBack();
+  await panel('Artists').getByRole('link', { name: 'Nazira' }).waitFor();
+  check((await box.inputValue()) === 'nazra', 'going back goes back to what was looked for');
+  await page.goto(`${BASE}/artists/00000000-0000-4000-8000-000000000000`);
+  await page.getByText('There is no such artist').waitFor();
+  check(true, 'one that is not there is said not to be');
 
   console.log('3. what is found can be used');
   await page.goto(BASE, { waitUntil: 'networkidle' });

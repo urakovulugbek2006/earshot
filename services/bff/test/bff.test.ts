@@ -96,8 +96,17 @@ const aTrack: Track = {
   artists: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Nazira', role: 'primary' }],
 };
 
-const asked: { listTracks: unknown[]; playback: string[]; tracksById: number[]; search: unknown[] } = {
+const anArtist = aTrack.album.artist;
+
+const asked: {
+  listTracks: unknown[];
+  artistTracks: unknown[];
+  playback: string[];
+  tracksById: number[];
+  search: unknown[];
+} = {
   listTracks: [],
+  artistTracks: [],
   playback: [],
   tracksById: [],
   search: [],
@@ -110,6 +119,22 @@ const fakeCatalog: CatalogClient = {
   listTracks: async (query) => {
     asked.listTracks.push(query);
     return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } as TrackPage };
+  },
+  artist: async (artistId) =>
+    artistId === anArtist.id
+      ? { ok: true, status: 200, body: anArtist }
+      : {
+          ok: false,
+          status: 404,
+          problem: { type: 'x', title: 'No such artist', status: 404, code: 'not_found' },
+        },
+  artistTracks: async (artistId, query) => {
+    asked.artistTracks.push([artistId, query]);
+    return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } };
+  },
+  artistsById: async (ids) => {
+    if (catalogIsDown) return { ok: false, status: 503, problem: null };
+    return { ok: true, status: 200, body: { items: ids.includes(anArtist.id) ? [anArtist] : [] } };
   },
   search: async (query) => {
     asked.search.push(query);
@@ -221,7 +246,14 @@ const fakeSocial: SocialClient = {
  * The other half of social-svc, the same way: every call is written down, and
  * what it answers is whatever the test put in `shelf`.
  */
-const shelf: { calls: unknown[][]; tracks: string[]; liked: string[]; down: boolean } = {
+const shelf: {
+  calls: unknown[][];
+  tracks: string[];
+  liked: string[];
+  follows: string[];
+  down: boolean;
+} = {
+  follows: [],
   calls: [],
   tracks: [],
   liked: [],
@@ -264,6 +296,10 @@ const fakeLibrary: LibraryClient = {
   likedAmong: answered('likedAmong', 200, () => ({ trackIds: shelf.liked })),
   like: answered('like', 204, () => null),
   unlike: answered('unlike', 204, () => null),
+  follows: answered('follows', 200, () => ({ items: shelf.follows, nextCursor: null })),
+  followedAmong: answered('followedAmong', 200, () => ({ artistIds: shelf.follows })),
+  follow: answered('follow', 204, () => null),
+  unfollow: answered('unfollow', 204, () => null),
 };
 
 /** And playback-svc. */
@@ -714,7 +750,7 @@ describe('the library', () => {
   });
 
   beforeEach(() => {
-    Object.assign(shelf, { calls: [], tracks: [], liked: [], down: false });
+    Object.assign(shelf, { calls: [], tracks: [], liked: [], follows: [], down: false });
     asked.tracksById.length = 0;
     asked.search.length = 0;
     catalogIsDown = false;
@@ -733,6 +769,9 @@ describe('the library', () => {
       ['DELETE', item],
       ['PUT', `${API}/tracks/${aTrack.id}/like`],
       ['DELETE', `${API}/tracks/${aTrack.id}/like`],
+      ['GET', `${API}/me/following`],
+      ['PUT', `${API}/artists/${anArtist.id}/follow`],
+      ['DELETE', `${API}/artists/${anArtist.id}/follow`],
     ] as const) {
       const res = await app.inject({ method, url, payload: {} });
       assert.equal(res.statusCode, 401, `${method} ${url}`);
@@ -820,6 +859,61 @@ describe('the library', () => {
       const stale = await app.inject({ url, headers: { authorization: 'Bearer stale' } });
       assert.equal(stale.statusCode, 401);
     }
+  });
+
+  it('says who is followed to whoever asks by name, and a stranger nothing', async () => {
+    const url = `${API}/artists/${anArtist.id}`;
+    const ask = async (h = {}) => (await app.inject({ url, headers: h })).json();
+    assert.deepEqual(await ask(), anArtist);
+    assert.deepEqual(await ask(headers), { ...anArtist, followed: false });
+    shelf.follows = [anArtist.id];
+    assert.deepEqual(await ask(headers), { ...anArtist, followed: true });
+    const stale = await app.inject({ url, headers: { authorization: 'Bearer stale' } });
+    assert.equal(stale.statusCode, 401);
+    // And an artist does not go down with the library.
+    shelf.down = true;
+    assert.deepEqual(await ask(headers), anArtist);
+  });
+
+  it('lists who somebody follows, with a gap for one with nothing left to hear', async () => {
+    shelf.follows = [withdrawn, anArtist.id];
+    const res = await app.inject({ url: `${API}/me/following`, headers });
+    assert.deepEqual(res.json(), {
+      items: [
+        { artistId: withdrawn, artist: null },
+        { artistId: anArtist.id, artist: { ...anArtist, followed: true } },
+      ],
+      nextCursor: null,
+    });
+    catalogIsDown = true;
+    assert.equal((await app.inject({ url: `${API}/me/following`, headers })).statusCode, 503);
+    // Following nobody is not a question for the catalogue.
+    shelf.follows = [];
+    const nobody = await app.inject({ url: `${API}/me/following`, headers });
+    assert.deepEqual(nobody.json(), { items: [], nextCursor: null });
+  });
+
+  it('follows only an artist there is, and lets go of any', async () => {
+    const put = (id: string) =>
+      app.inject({ method: 'PUT', url: `${API}/artists/${id}/follow`, headers });
+    assert.equal((await put(withdrawn)).statusCode, 404);
+    assert.deepEqual(shelf.calls, []);
+    assert.equal((await put(anArtist.id)).statusCode, 204);
+    const url = `${API}/artists/${withdrawn}/follow`;
+    assert.equal((await app.inject({ method: 'DELETE', url, headers })).statusCode, 204);
+    assert.deepEqual(shelf.calls, [
+      ['follow', userId, anArtist.id],
+      ['unfollow', userId, withdrawn],
+    ]);
+  });
+
+  it("pages through an artist's tracks, which say what is liked", async () => {
+    shelf.liked = [aTrack.id];
+    const url = `${API}/artists/${anArtist.id}/tracks`;
+    const res = await app.inject({ url: `${url}?limit=5&cursor=abc`, headers });
+    assert.deepEqual(asked.artistTracks, [[anArtist.id, { limit: 5, cursor: 'abc' }]]);
+    assert.equal(res.json().items[0].liked, true);
+    assert.equal((await app.inject({ url: `${url}?limit=1000` })).statusCode, 422);
   });
 
   it('searches the catalogue and the library at once', async () => {

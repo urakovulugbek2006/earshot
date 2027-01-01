@@ -1,5 +1,5 @@
 /** Tracks, playlists, and the arithmetic of moving one thing among others. */
-export type Artist = { id: string; name: string };
+export type Artist = { id: string; name: string; followed?: boolean };
 export type Track = {
   id: string;
   title: string;
@@ -55,11 +55,14 @@ export function nextPlayable<T extends { track: Track | null }>(
   return items.slice(at + 1).find(isPlayable);
 }
 
+/** What playback-svc takes. */
+export const MOST_IN_QUEUE = 500;
+
 /**
  * Up to as many tracks as a queue holds, with the one at `at` among them. What
  * follows it matters more than what came before.
  */
-export function queueFrom<T>(tracks: readonly T[], at: number, most = 500): { tracks: T[]; at: number } {
+export function queueFrom<T>(tracks: readonly T[], at: number, most = MOST_IN_QUEUE): { tracks: T[]; at: number } {
   const from = Math.max(0, Math.min(at, tracks.length - most));
   return { tracks: tracks.slice(from, from + most), at: at - from };
 }

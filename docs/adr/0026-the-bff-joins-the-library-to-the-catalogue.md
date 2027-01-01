@@ -36,6 +36,8 @@ and neither service may look in the other's tables.
 - **Whether a track exists is asked before it is saved.** `social-svc` cannot
   tell a track id from a random one, so liking or adding checks with the
   catalogue first.
+- **Artists somebody follows go the same way**: ids from `social-svc`, names
+  from the catalogue, null for one with nothing left to hear.
 - **On `/tracks`, a token that has expired is refused**, although no token is
   needed there. Ignored, it would show somebody that they like nothing.
 

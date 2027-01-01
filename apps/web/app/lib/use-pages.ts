@@ -5,8 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Page } from './library';
 import { useSession } from './session';
 
-/** A list that comes a page at a time, with the first one fetched already. */
-export function usePages<T>(path: string) {
+/**
+ * A list that comes a page at a time, with the first one fetched already. An
+ * open one is shown to people who have not signed in as well.
+ */
+export function usePages<T>(path: string, { open = false } = {}) {
   const { state, authedFetch } = useSession();
   const [items, setItems] = useState<T[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -34,10 +37,12 @@ export function usePages<T>(path: string) {
     [authedFetch, path]
   );
 
-  const signedIn = state.status === 'signed-in';
+  // For an open list too, not before it is known who is asking: the answer says
+  // what they have liked.
+  const ready = state.status === 'signed-in' || (open && state.status === 'anonymous');
   useEffect(() => {
-    if (signedIn) void load(null);
-  }, [signedIn, load]);
+    if (ready) void load(null);
+  }, [ready, load]);
 
   return { items, failed, more: cursor === null ? null : () => void load(cursor) };
 }

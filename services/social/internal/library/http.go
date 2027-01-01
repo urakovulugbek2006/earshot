@@ -37,7 +37,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 			}
 			// Every id in every path here is a uuid, and one that is not names
 			// nothing.
-			for _, name := range []string{"id", "item", "track"} {
+			for _, name := range []string{"id", "item"} {
 				if v := r.PathValue(name); v != "" && !web.IsUUID(v) {
 					web.Fail(w, http.StatusNotFound, "not_found", "No such thing")
 					return
@@ -58,10 +58,16 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	route("PATCH /playlists/{id}/items/{item}", h.moveItem)
 	route("DELETE /playlists/{id}/items/{item}", h.removeItem)
 
-	route("GET /likes", h.likes)
-	route("GET /likes/among", h.likedAmong)
-	route("PUT /likes/{track}", h.like)
-	route("DELETE /likes/{track}", h.unlike)
+	for _, kind := range []struct {
+		path, field string
+		kept        Kept
+	}{{"/likes", "trackIds", h.store.Likes()}, {"/follows", "artistIds", h.store.Follows()}} {
+		add, remove, list, among := kind.kept.handlers(kind.field)
+		route("GET "+kind.path, list)
+		route("GET "+kind.path+"/among", among)
+		route("PUT "+kind.path+"/{id}", add)
+		route("DELETE "+kind.path+"/{id}", remove)
+	}
 }
 
 func answer(w http.ResponseWriter, err error) {
@@ -304,42 +310,40 @@ func (h *Handler) removeItem(w http.ResponseWriter, r *http.Request, user string
 	return web.Done(w, h.store.Remove(r.Context(), r.PathValue("id"), user, r.PathValue("item")))
 }
 
-func (h *Handler) like(w http.ResponseWriter, r *http.Request, user string) error {
-	return web.Done(w, h.store.Like(r.Context(), user, r.PathValue("track")))
-}
-
-func (h *Handler) unlike(w http.ResponseWriter, r *http.Request, user string) error {
-	return web.Done(w, h.store.Unlike(r.Context(), user, r.PathValue("track")))
-}
-
-func (h *Handler) likes(w http.ResponseWriter, r *http.Request, user string) error {
-	limit, err := web.Limit(r)
-	if err != nil {
-		return err
+// handlers for one kind of thing that is kept. `field` is what the answer to
+// "which of these" calls the ids.
+func (k Kept) handlers(field string) (add, remove, list, among func(http.ResponseWriter, *http.Request, string) error) {
+	add = func(w http.ResponseWriter, r *http.Request, user string) error {
+		return web.Done(w, k.Add(r.Context(), user, r.PathValue("id")))
 	}
-	found, next, err := h.store.Likes(r.Context(), user, r.URL.Query().Get("cursor"), limit)
-	if err != nil {
-		return err
+	remove = func(w http.ResponseWriter, r *http.Request, user string) error {
+		return web.Done(w, k.Remove(r.Context(), user, r.PathValue("id")))
 	}
-	ids := make([]string, len(found))
-	for i, l := range found {
-		ids[i] = l.TrackID
+	list = func(w http.ResponseWriter, r *http.Request, user string) error {
+		limit, err := web.Limit(r)
+		if err != nil {
+			return err
+		}
+		ids, next, err := k.List(r.Context(), user, r.URL.Query().Get("cursor"), limit)
+		if err != nil {
+			return err
+		}
+		writePage(w, ids, next)
+		return nil
 	}
-	writePage(w, ids, next)
-	return nil
-}
-
-func (h *Handler) likedAmong(w http.ResponseWriter, r *http.Request, user string) error {
-	ids := strings.Split(r.URL.Query().Get("ids"), ",")
-	if len(ids) > 100 || slices.ContainsFunc(ids, func(id string) bool { return !web.IsUUID(id) }) {
-		return web.Invalid("ids is up to 100 track ids")
+	among = func(w http.ResponseWriter, r *http.Request, user string) error {
+		ids := strings.Split(r.URL.Query().Get("ids"), ",")
+		if len(ids) > 100 || slices.ContainsFunc(ids, func(id string) bool { return !web.IsUUID(id) }) {
+			return web.Invalid("ids is up to 100 ids")
+		}
+		kept, err := k.Among(r.Context(), user, ids)
+		if err != nil {
+			return err
+		}
+		web.JSON(w, http.StatusOK, map[string]any{field: kept})
+		return nil
 	}
-	liked, err := h.store.LikedAmong(r.Context(), user, ids)
-	if err != nil {
-		return err
-	}
-	web.JSON(w, http.StatusOK, map[string]any{"trackIds": liked})
-	return nil
+	return add, remove, list, among
 }
 
 func writePage[T any](w http.ResponseWriter, items []T, next string) {

@@ -1,11 +1,11 @@
 'use client';
 
-import Link from 'next/link';
 import type { ReactNode } from 'react';
 
 import { Button, Label, Panel } from '@earshot/ui';
 
 import type { Track } from './library';
+import { LinkRow } from './link-row';
 import type { Search } from './use-search';
 
 const count = (n: number, what: string) => (n === 1 ? `1 ${what}` : `${n} ${what}s`);
@@ -16,7 +16,7 @@ export function SearchResults({
   row,
 }: {
   search: Exclude<Search, { status: 'idle' }>;
-  /** An artist and an album have no page yet, so theirs is what they made. */
+  /** An album has no page yet, so what it leads to is a search for it. */
   onLookFor: (text: string) => void;
   row: (track: Track) => ReactNode;
 }) {
@@ -56,13 +56,11 @@ export function SearchResults({
       )}
       {artists.length > 0 && (
         <Panel title="Artists">
-          <div className="flex flex-wrap gap-2 p-4">
+          <ul>
             {artists.map((a) => (
-              <Button key={a.id} size="sm" onClick={() => onLookFor(a.name)}>
-                <span className="max-w-60 truncate">{a.name}</span>
-              </Button>
+              <LinkRow key={a.id} href={`/artists/${a.id}`} title={a.name} />
             ))}
-          </div>
+          </ul>
         </Panel>
       )}
       {tracks.length > 0 && (
@@ -87,14 +85,11 @@ export function SearchResults({
         <Panel title="Playlists">
           <ul>
             {playlists.map((p) => (
-              <li key={p.id} className="border-t border-hair first:border-t-0">
-                <Link href={`/playlists/${p.id}`} className="flex items-center gap-3 px-4 py-3">
-                  <span className="min-w-0 flex-1 truncate text-[12.5px]">{p.title}</span>
-                  <span className="font-mono text-[11px] text-muted">
-                    {count(p.trackCount, 'track')}
-                  </span>
-                </Link>
-              </li>
+              <LinkRow key={p.id} href={`/playlists/${p.id}`} title={p.title}>
+                <span className="font-mono text-[11px] text-muted">
+                  {count(p.trackCount, 'track')}
+                </span>
+              </LinkRow>
             ))}
           </ul>
         </Panel>
