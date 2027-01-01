@@ -5,7 +5,7 @@
  * border-hair, bg-accent — which resolves through design/tokens.json. That is
  * why five palette changes cost one file each (ADR-0015).
  */
-import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes } from 'react';
+import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes } from 'react';
 
 /* ── Num ──────────────────────────────────────────────────────────────────
    Every number in the product: BPM, key, timecode, milliseconds, LUFS,
@@ -180,6 +180,30 @@ export function Field({
         {...rest}
       />
       {hint ? <p className="mt-1.5 text-[11px] leading-snug text-muted">{hint}</p> : null}
+    </div>
+  );
+}
+
+/** One of a few, in the browser's own control: on a phone that is the better one. */
+export function Select({
+  id,
+  label,
+  className = '',
+  children,
+  ...rest
+}: SelectHTMLAttributes<HTMLSelectElement> & { id: string; label: string }) {
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="mb-1.5 block">
+        <Label>{label}</Label>
+      </label>
+      <select
+        id={id}
+        className="w-full rounded-sm border border-hair bg-base px-3 py-2.5 text-[13px] text-primary"
+        {...rest}
+      >
+        {children}
+      </select>
     </div>
   );
 }

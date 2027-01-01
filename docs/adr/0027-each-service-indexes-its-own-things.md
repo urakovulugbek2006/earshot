@@ -73,7 +73,8 @@ first letter as two.
 - Both services hold the engine's master key. In production each should have one
   that opens only its own indexes.
 - The contract lost `genre`: nothing in the catalogue has one, and a filter that
-  is accepted and ignored is worse than none.
+  is accepted and ignored is worse than none. *It is back, and does something, in
+  [ADR-0031](0031-a-genre-is-in-the-uploaders-words.md).*
 
 **What would change this decision:** a second reader of the same events. When
 analytics or recommendations want `TrackPublished`, the relay publishes to Kafka

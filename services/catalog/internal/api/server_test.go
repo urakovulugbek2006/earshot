@@ -64,7 +64,8 @@ func newServer(t *testing.T) (*http.ServeMux, storage.Store) {
 	// tracks behind made one test count rows from the test before it and
 	// report a double publish that never happened.
 	if _, err := pool.Exec(ctx, `truncate catalog.uploads, catalog.outbox_events,
-	                                      catalog.artists, catalog.albums, catalog.tracks cascade`); err != nil {
+	                                      catalog.artists, catalog.albums, catalog.tracks,
+	                                      catalog.tags cascade`); err != nil {
 		t.Fatal(err)
 	}
 	media, err := storage.NewFilesystem(t.TempDir())

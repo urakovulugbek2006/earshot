@@ -2,7 +2,7 @@
  * Finding things, in a real browser and with a real engine behind it.
  *
  * Usage: the whole stack must be up with MEILI_URL set, and "Qurultoy" and
- * "Uzoq kecha", both by Nazira, published. See docs/10-local-setup.md.
+ * "Uzoq kecha", both by Nazira and only the second of them Folk, published. See docs/10-local-setup.md.
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
@@ -79,7 +79,31 @@ try {
   await page.getByText('There is no such artist').waitFor();
   check(true, 'one that is not there is said not to be');
 
-  console.log('3. what is found can be used');
+  console.log('3. only what is of one genre');
+  const genre = page.getByLabel('Genre');
+  await page.goto(`${BASE}/listen`);
+  await genre.selectOption({ label: 'Folk' });
+  const list = panel('Catalogue').locator('li');
+  await list.filter({ hasText: 'Uzoq kecha' }).first().waitFor();
+  check((await list.filter({ hasText: 'Qurultoy' }).count()) === 0, 'the catalogue keeps to it');
+  await shot('41-genre');
+  await box.fill('nazira');
+  await panel('Tracks').getByRole('button', { name: 'Play Uzoq kecha' }).first().waitFor();
+  check((await button('Play Qurultoy').count()) === 0, 'and so does a search');
+  await panel('Artists').getByRole('link', { name: 'Nazira' }).click();
+  await page.getByRole('heading', { name: 'Nazira' }).waitFor();
+  await page.goBack();
+  await panel('Tracks').getByRole('button', { name: 'Play Uzoq kecha' }).first().waitFor();
+  check(
+    (await genre.locator('option:checked').textContent()) === 'Folk' &&
+      (await button('Play Qurultoy').count()) === 0,
+    'which is still so after going back'
+  );
+  await genre.selectOption({ label: 'Any' });
+  await button('Play Qurultoy').first().waitFor();
+  check(true, 'until it is any genre again');
+
+  console.log('4. what is found can be used');
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await button('Create an account').click();
   await page.getByLabel('Email').fill(`search-${Date.now()}@example.com`);
@@ -97,7 +121,7 @@ try {
   await panel('Catalogue').locator('[aria-pressed=true]').first().waitFor();
   check(true, 'and the catalogue knows it');
 
-  console.log('4. a playlist is found once it is public, and not after');
+  console.log('5. a playlist is found once it is public, and not after');
   // Found by a name nobody else has, whatever else is in the index. One word:
   // part of two would find whatever else has that part.
   const name = `Tun${Date.now().toString(36)}`;

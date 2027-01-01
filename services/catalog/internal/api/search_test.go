@@ -168,7 +168,7 @@ func TestAWithdrawnTrackIsGoneBeforeTheIndexHears(t *testing.T) {
 	        values ('track', $1, 'TrackWithdrawn', '{}')`, track)
 	caughtUp(t, relay)
 	ids, err := relay.Client.Search(context.Background(),
-		meili.Query{Index: "tracks_v1", Text: "kechki", Limit: 5}, meili.Query{Index: "artists_v1", Text: "yulduz", Limit: 5})
+		meili.Query{Index: "tracks_v2", Text: "kechki", Limit: 5}, meili.Query{Index: "artists_v2", Text: "yulduz", Limit: 5})
 	if err != nil || len(ids[0])+len(ids[1]) != 0 {
 		t.Fatalf("the index still has %v (%v)", ids, err)
 	}
@@ -226,7 +226,7 @@ func TestAnEventWaitsUntilTheEngineHasReallyTakenIt(t *testing.T) {
 	publishTrack(t, mux, "Bir marta", "Nazira")
 	project := relay.Project
 	relay.Project = func(context.Context, []string) ([]meili.Change, error) {
-		return []meili.Change{{Index: "tracks_v1", Put: []meili.Doc{{"id": "not allowed!"}}}}, nil
+		return []meili.Change{{Index: "tracks_v2", Put: []meili.Doc{{"id": "not allowed!"}}}}, nil
 	}
 	if _, err := relay.Step(context.Background()); err == nil || !strings.Contains(err.Error(), "not allowed!") {
 		t.Fatalf("the engine refused a document and it was reported as %v", err)

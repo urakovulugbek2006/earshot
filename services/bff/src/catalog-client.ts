@@ -25,6 +25,8 @@ export type Album = {
   artist: Artist;
 };
 
+export type Genre = { id: string; name: string };
+
 export type Track = {
   id: string;
   title: string;
@@ -44,7 +46,7 @@ export type AlbumPage = { items: Album[]; nextCursor: string | null };
 export type TrackPage = { items: Track[]; nextCursor: string | null };
 
 export type SearchKind = 'track' | 'artist' | 'album' | 'playlist';
-export type SearchQuery = { q: string; kind?: SearchKind | undefined; limit?: number | undefined };
+export type SearchQuery = { q: string; kind?: SearchKind | undefined; genre?: string | undefined; limit?: number | undefined };
 export type CatalogFound = { tracks: Track[]; artists: Artist[]; albums: Album[] };
 
 export type PlaybackTicket = {
@@ -55,7 +57,9 @@ export type PlaybackTicket = {
 };
 
 export interface CatalogClient {
-  listTracks(query: { cursor?: string; limit?: number }): Promise<Answer<TrackPage>>;
+  /** The ones with something to hear, those with the most of it first. */
+  genres(): Promise<Answer<{ items: Genre[] }>>;
+  listTracks(query: { cursor?: string; limit?: number; genre?: string }): Promise<Answer<TrackPage>>;
   /** The published ones among these, up to a hundred at a time, in any order. */
   tracksById(trackIds: string[]): Promise<Answer<TrackPage>>;
   artist(artistId: string): Promise<Answer<Artist>>;
@@ -85,15 +89,20 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
       : { ok: false, status: res.status, problem: body };
   };
 
-  const paged = <T = TrackPage>(path: string, { cursor, limit }: { cursor?: string; limit?: number }) => {
+  const paged = <T = TrackPage>(
+    path: string,
+    { cursor, limit, genre }: { cursor?: string; limit?: number; genre?: string }
+  ) => {
     const q = new URLSearchParams();
     if (cursor) q.set('cursor', cursor);
     if (limit !== undefined) q.set('limit', String(limit));
+    if (genre) q.set('genre', genre);
     const query = q.toString();
     return call<T>(`${path}${query ? `?${query}` : ''}`);
   };
 
   return {
+    genres: () => call('/genres'),
     listTracks: (query) => paged('/tracks', query),
     artist: (artistId) => call<Artist>(`/artists/${encodeURIComponent(artistId)}`),
     artistTracks: (artistId, query) =>
@@ -103,9 +112,10 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
     album: (albumId) => call<AlbumDetail>(`/albums/${encodeURIComponent(albumId)}`),
     artistsById: (artistIds) => call(`/artists?ids=${encodeURIComponent(artistIds.join(','))}`),
     tracksById: (trackIds) => call<TrackPage>(`/tracks?ids=${encodeURIComponent(trackIds.join(','))}`),
-    search: ({ q, kind, limit }) => {
+    search: ({ q, kind, genre, limit }) => {
       const query = new URLSearchParams({ q });
       if (kind !== undefined) query.set('kind', kind);
+      if (genre !== undefined) query.set('genre', genre);
       if (limit !== undefined) query.set('limit', String(limit));
       return call<CatalogFound>(`/search?${query}`);
     },

@@ -37,3 +37,4 @@ Format: Context → Options → Decision → Consequences.
 | [0028](0028-one-device-plays-at-a-time.md) | One device plays at a time, and `playback-svc` says which | Proposed |
 | [0029](0029-shuffle-is-a-second-order.md) | Shuffle is a second order beside the first, and `playback-svc` makes it | Proposed |
 | [0030](0030-a-play-is-thirty-seconds-heard.md) | A play is thirty seconds heard, and it is counted from events | Proposed |
+| [0031](0031-a-genre-is-in-the-uploaders-words.md) | A genre is in the uploader's words | Proposed |

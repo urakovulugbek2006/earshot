@@ -227,6 +227,7 @@ paths:
           schema:
             type: string
             enum: [track, artist, album, playlist]
+        - $ref: '#/components/parameters/Genre'
         - name: limit
           in: query
           description: Of each kind.
@@ -345,6 +346,7 @@ paths:
         that is seconds behind is the wrong thing to hand someone who has
         just uploaded a file and wants to hear it.
       parameters:
+        - $ref: '#/components/parameters/Genre'
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
@@ -354,6 +356,26 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+
+  /genres:
+    get:
+      tags: [catalog]
+      summary: What there is to narrow a list of tracks or a search to
+      operationId: listGenres
+      security: []
+      description: |
+        The ones with something to hear, those with the most tracks first, and
+        no more than a hundred. Uploaders name them, so there is no fixed list.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Genre' } }
 
   /tracks/{trackId}:
     get:
@@ -994,6 +1016,13 @@ components:
       in: query
       description: Opaque. Pass back what the previous page returned as `nextCursor`.
       schema: { type: string }
+    Genre:
+      name: genre
+      in: query
+      description: |
+        Only this one. Of artists and albums, those with a track of it;
+        playlists have none, so they are left out of a search.
+      schema: { type: string, format: uuid }
     Limit:
       name: limit
       in: query
@@ -1099,6 +1128,13 @@ components:
           description: |
             Only from `/artists/{artistId}` and `/me/following`, and only when
             signed in and the library answered.
+
+    Genre:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
 
     TrackArtist:
       type: object
@@ -1429,7 +1465,8 @@ components:
           items: { $ref: '#/components/schemas/Playlist' }
           description: |
             Public ones. Absent when signed out, because opening one needs an
-            account, and when the library did not answer.
+            account, when a genre was asked for, and when the library did not
+            answer.
 
     AlbumPage:
       type: object

@@ -314,8 +314,10 @@ curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
 
 A second or two later it is at <http://localhost:3000/listen>, and pressing
 Play streams it. A file is a single unless it says which album it is on and
-where, with `&album=Yozgi+tun&position=2` after the artist. Browsing that page needs no account; playing does, because
-a ticket is bandwidth and bandwidth is a bill.
+where, with `&album=Yozgi+tun&position=2` after the artist. `&genre=Folk` says
+what genre it is, up to five times over, and the page can then be narrowed to it.
+Browsing that page needs no account; playing does, because a ticket is bandwidth
+and bandwidth is a bill.
 
 ### Listening together
 
@@ -358,7 +360,8 @@ pnpm --filter @earshot/web e2e:room     # two people playing the same track
 
 All but the first need a published track to exist. `e2e:library`, `e2e:search`
 and `e2e:queue` need two with different names by the same artist, since one
-thing has no order. `e2e:album` needs the album it names at its top: Yulduzlar
+thing has no order. `e2e:search` needs "Uzoq kecha" to be Folk and "Qurultoy"
+not to be. `e2e:album` needs the album it names at its top: Yulduzlar
 uploaded as its second track, and then Shabada as its first, both by Bobur.
 `e2e:queue`, `e2e:plays` and `e2e:room` need a long track, and the last two need
 nobody else to be playing it, since both look at how often it was played. So run

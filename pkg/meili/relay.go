@@ -23,6 +23,8 @@ type Relay struct {
 	// Indexes and the fields each is searched by. A change to what goes into
 	// one is a change to its name: the new one is missing, and so is filled.
 	Indexes map[string][]string
+	// Filters are the fields a query can be narrowed by, in every index.
+	Filters []string
 	// All is a query for the id of everything that belongs in the indexes.
 	All string
 	// Project says what these things look like now. Whatever should no longer
@@ -128,7 +130,7 @@ func (r *Relay) ensure(ctx context.Context) error {
 		return err
 	}
 	for _, name := range missing {
-		if err := r.Client.create(ctx, name, r.Indexes[name]); err != nil {
+		if err := r.Client.create(ctx, name, r.Indexes[name], r.Filters); err != nil {
 			return err
 		}
 	}

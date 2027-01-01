@@ -40,7 +40,9 @@ type Doc map[string]any
 // Query asks one index. Text is folded here, so that no caller can forget.
 type Query struct {
 	Index, Text string
-	Limit       int
+	// Filter is in the engine's own language. Nothing anybody typed goes in it.
+	Filter string
+	Limit  int
 }
 
 // Search returns the ids found by each query, best first.
@@ -55,6 +57,9 @@ func (c *Client) Search(ctx context.Context, queries ...Query) ([][]string, erro
 		}
 		ask[i] = map[string]any{"indexUid": c.Prefix + q.Index, "q": text, "limit": q.Limit,
 			"attributesToRetrieve": []string{"id"}}
+		if q.Filter != "" {
+			ask[i]["filter"] = q.Filter
+		}
 	}
 	// Somebody is looking at the screen. An answer after this is no answer.
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -90,13 +95,14 @@ func (c *Client) exists(ctx context.Context, index string) (bool, error) {
 }
 
 // create makes an index that is searched by these fields, the first of them
-// counting for most.
+// counting for most, and can be narrowed by the filters.
 //
 // By way of its settings, which makes the index if there is none. Made first
 // and set up second, one whose setting up failed would look finished.
-func (c *Client) create(ctx context.Context, index string, fields []string) error {
+func (c *Client) create(ctx context.Context, index string, fields, filters []string) error {
 	return c.write(ctx, http.MethodPatch, index, "/settings", map[string]any{
 		"searchableAttributes": fields,
+		"filterableAttributes": filters,
 		"displayedAttributes":  []string{"id"},
 		// Counted on the word as typed. The engine's own 5 and 9 forgive
 		// "qurltoi" nothing, and that is a name of eight letters with two

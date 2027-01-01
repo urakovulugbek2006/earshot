@@ -2,6 +2,7 @@ import {
   Button,
   DataTable,
   Field,
+  Select,
   Label,
   Meter,
   Num,
@@ -169,6 +170,10 @@ function Gallery() {
                 mono
                 hint="Detected automatically. Edit if wrong."
               />
+              <Select id="g-genre" label="Genre" defaultValue="folk">
+                <option value="folk">Folk</option>
+                <option value="jazz">Jazz</option>
+              </Select>
             </div>
           </Panel>
 

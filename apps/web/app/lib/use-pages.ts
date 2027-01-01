@@ -22,7 +22,7 @@ export function usePages<T>(path: string, { open = false } = {}) {
       busy.current = true;
       try {
         const query = after === null ? '' : `&cursor=${encodeURIComponent(after)}`;
-        const res = await authedFetch(`${path}?limit=20${query}`);
+        const res = await authedFetch(`${path}${path.includes('?') ? '&' : '?'}limit=20${query}`);
         if (!res.ok) throw new Error(String(res.status));
         const page = (await res.json()) as Page<T>;
         setItems((had) => (after === null ? page.items : [...(had ?? []), ...page.items]));

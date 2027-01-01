@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -60,6 +61,7 @@ func (s *Server) Routes() *http.ServeMux {
 	// The read path. Nothing here is per-user: the BFF authenticates and
 	// shapes, catalog answers what the catalogue contains.
 	mux.HandleFunc("GET /tracks", s.listTracks)
+	mux.HandleFunc("GET /genres", s.genres)
 	mux.HandleFunc("GET /search", s.find)
 	mux.HandleFunc("GET /tracks/{id}", s.getTrack)
 	mux.HandleFunc("GET /artists", s.artistsByID)
@@ -147,6 +149,20 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		on = &store.AlbumTrack{Title: album, Position: position}
 	}
 
+	genres := r.URL.Query()["genre"]
+	for i := range genres {
+		genres[i] = strings.Join(strings.Fields(genres[i]), " ")
+	}
+	if len(genres) > store.MostGenres || slices.ContainsFunc(genres, func(g string) bool {
+		n := utf8.RuneCountInString(g)
+		return n < 1 || n > 60
+	}) {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed",
+			fmt.Sprintf("A track has up to %d genres, each with a name", store.MostGenres),
+			"pass ?genre=… once for each")
+		return
+	}
+
 	// Cap before reading, not after. A body is only as large as you let it
 	// be, and Content-Length is a claim rather than a fact.
 	body := http.MaxBytesReader(w, r.Body, MaxUpload)
@@ -166,7 +182,7 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key, title, artist, on)
+	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader, key, title, artist, on, genres)
 	if err != nil {
 		// The row is what makes the object findable. Without it the bytes
 		// are unreachable, so take them back out rather than leave them.
@@ -309,6 +325,11 @@ type artistJSON struct {
 	Name string `json:"name"`
 }
 
+type genreJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type trackArtistJSON struct {
 	artistJSON
 	Role string `json:"role"`
@@ -356,18 +377,26 @@ func (s *Server) listTracks(w http.ResponseWriter, r *http.Request) {
 		s.tracksByID(w, r, strings.Split(ids, ","))
 		return
 	}
-	s.pageOfTracks(w, r, "")
+	genre, ok := genreAsked(w, r)
+	if !ok {
+		return
+	}
+	among := store.Among{}
+	if genre != uuid.Nil {
+		among.GenreID = genre.String()
+	}
+	s.pageOfTracks(w, r, among)
 }
 
 func (s *Server) artistTracks(w http.ResponseWriter, r *http.Request) {
 	if s.artist(w, r) != nil {
-		s.pageOfTracks(w, r, r.PathValue("id"))
+		s.pageOfTracks(w, r, store.Among{ArtistID: r.PathValue("id")})
 	}
 }
 
-func (s *Server) pageOfTracks(w http.ResponseWriter, r *http.Request, artistID string) {
+func (s *Server) pageOfTracks(w http.ResponseWriter, r *http.Request, among store.Among) {
 	page(w, r, trackToJSON, func(cursor string, limit int) ([]store.Track, string, error) {
-		return s.store.ListTracks(r.Context(), artistID, cursor, limit)
+		return s.store.ListTracks(r.Context(), among, cursor, limit)
 	})
 }
 
@@ -417,6 +446,33 @@ func page[T, J any](w http.ResponseWriter, r *http.Request, toJSON func(T) J,
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": cursor})
 }
 
+// genreAsked is the one to keep to, or nothing if none was said.
+func genreAsked(w http.ResponseWriter, r *http.Request) (genre uuid.UUID, ok bool) {
+	said := r.URL.Query().Get("genre")
+	if said == "" {
+		return uuid.Nil, true
+	}
+	genre, err := uuid.Parse(said)
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", "genre is the id of one")
+		return uuid.Nil, false
+	}
+	return genre, true
+}
+
+func (s *Server) genres(w http.ResponseWriter, r *http.Request) {
+	found, err := s.store.Genres(r.Context())
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not read the genres")
+		return
+	}
+	items := make([]genreJSON, 0, len(found))
+	for _, g := range found {
+		items = append(items, genreJSON(g))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) find(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, text, kind := 20, q.Get("q"), q.Get("kind")
@@ -428,11 +484,15 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "Search for what?")
 		return
 	}
+	genre, ok := genreAsked(w, r)
+	if !ok {
+		return
+	}
 	if s.Search == nil {
 		fail(w, http.StatusServiceUnavailable, "search_unavailable", "Search is not running here")
 		return
 	}
-	found, err := s.Search.Find(r.Context(), text, kind, limit)
+	found, err := s.Search.Find(r.Context(), text, kind, genre, limit)
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "search_unavailable", "Search is not answering")
 		return

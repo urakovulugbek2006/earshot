@@ -157,7 +157,9 @@ generated from `duration_ms` and `segment_seconds`.
 
 **`tags`** and **`track_tags`** — `tags(id, name, kind)` with
 `kind` checked against `genre`, `mood`; unique `(kind, name)`.
-`track_tags(track_id, tag_id)` with both as the primary key.
+`track_tags(track_id, tag_id)` with both as the primary key. A genre is made by
+the first track published as one ([ADR-0031](adr/0031-a-genre-is-in-the-uploaders-words.md));
+nothing makes a mood yet.
 
 **`uploads`**
 
@@ -168,6 +170,7 @@ generated from `duration_ms` and `segment_seconds`.
 | `original_key` | text | no | |
 | `title`, `artist_name` | text | yes | as the uploader said them, checked at the endpoint |
 | `album_title`, `album_position` | text, integer | yes | both or neither, by check. Neither is a single |
+| `genres` | text[] | no | as the uploader said them, up to five, by check. Empty by default |
 | `status` | text | no | check: `received`, `transcoding`, `published`, `failed` |
 | `failure_reason` | text | yes | required when `status = 'failed'`, by check |
 | `track_id` | uuid | yes | set when publishing succeeds |
@@ -346,6 +349,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/identity/migrations/0002_oauth_and_action_tokens.sql` | OAuth identities, single-use action tokens, `email_verified_at`, the outbox |
 | `services/catalog/migrations/0001_catalog.sql` | artists, albums, tracks, track_artists, tags, renditions, uploads, the outbox |
 | `services/catalog/migrations/0004_albums_from_uploads.sql` | which album an upload is for, and where on it |
+| `services/catalog/migrations/0005_genres_from_uploads.sql` | what genres an upload is |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |

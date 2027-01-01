@@ -9,7 +9,7 @@ export type Found = {
   tracks: Track[];
   artists: Artist[];
   albums: { id: string; title: string; artist: Artist }[];
-  /** Absent when signed out, or when the library did not answer. */
+  /** Absent when signed out, for a genre, or when the library did not answer. */
   playlists?: Playlist[];
 };
 
@@ -22,7 +22,7 @@ export type Search =
 /** Long enough that a word typed at speed is one question and not six. */
 const PAUSE_MS = 150;
 
-export function useSearch(typed: string): Search {
+export function useSearch(typed: string, genre: string | null): Search {
   const { state, authedFetch } = useSession();
   const [search, setSearch] = useState<Search>({ status: 'idle' });
   const text = typed.trim();
@@ -41,7 +41,7 @@ export function useSearch(typed: string): Search {
     // earlier word from arriving over a later one.
     const asking = new AbortController();
     const timer = setTimeout(async () => {
-      const path = `/search?q=${encodeURIComponent(text)}`;
+      const path = `/search?q=${encodeURIComponent(text)}${genre === null ? '' : `&genre=${genre}`}`;
       const init = { signal: asking.signal };
       try {
         const res = await (state.status === 'signed-in'
@@ -58,7 +58,7 @@ export function useSearch(typed: string): Search {
       clearTimeout(timer);
       asking.abort();
     };
-  }, [text, state.status, authedFetch]);
+  }, [text, genre, state.status, authedFetch]);
 
   return search;
 }

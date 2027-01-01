@@ -1,5 +1,6 @@
 /** Tracks, playlists, and the arithmetic of moving one thing among others. */
 export type Artist = { id: string; name: string; followed?: boolean };
+export type Genre = { id: string; name: string };
 export type Album = {
   id: string;
   title: string;

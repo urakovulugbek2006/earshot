@@ -45,6 +45,11 @@ type TrackArtist struct {
 	Role string
 }
 
+type Genre struct {
+	ID   string
+	Name string
+}
+
 // What anybody may see and hear. An artist or an album is there for as long as
 // something of theirs is.
 const (
@@ -69,15 +74,17 @@ const trackSelect = `
 	  join catalog.artists ar on ar.id = ta.artist_id
 	 where t.published_at is not null and t.withdrawn_at is null`
 
-// ListTracks returns published tracks, newest first: everybody's, or those of
-// one artist if there is one to ask about.
+// Among narrows a list of tracks. Empty is no narrowing.
+type Among struct{ ArtistID, GenreID string }
+
+// ListTracks returns published tracks, newest first.
 //
 // Keyset pagination, not OFFSET. Offset re-counts the rows it skips on every
 // page, so page 50 costs fifty times page 1, and a track published while
 // somebody is paging shifts every later page by one -- they see a duplicate
 // and miss another. A cursor says "everything after this exact row", which
 // is stable and costs the same at any depth (tracks_newest_idx, 0003).
-func (s *Store) ListTracks(ctx context.Context, artistID, cursor string, limit int) ([]Track, string, error) {
+func (s *Store) ListTracks(ctx context.Context, among Among, cursor string, limit int) ([]Track, string, error) {
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
@@ -94,12 +101,17 @@ func (s *Store) ListTracks(ctx context.Context, artistID, cursor string, limit i
 		where = " and (t.published_at, t.id) < ($2, $3)"
 		args = append(args, at, id)
 	}
-	if artistID != "" {
+	if among.ArtistID != "" {
 		// Whatever the role. Somebody featured on a track is on it, and their
 		// page is where a listener looks for it.
-		args = append(args, artistID)
+		args = append(args, among.ArtistID)
 		where += fmt.Sprintf(
 			" and exists (select 1 from catalog.track_artists m where m.track_id = t.id and m.artist_id = $%d)", len(args))
+	}
+	if among.GenreID != "" {
+		args = append(args, among.GenreID)
+		where += fmt.Sprintf(
+			" and exists (select 1 from catalog.track_tags g where g.track_id = t.id and g.tag_id = $%d)", len(args))
 	}
 
 	// The join multiplies rows by performer, so the limit cannot be applied
@@ -173,6 +185,25 @@ func (s *Store) ArtistsByID(ctx context.Context, ids []string) ([]Artist, error)
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Artist])
+}
+
+// MostListed is how many genres there are to choose from. Uploaders make them
+// up, so there is no end to them, and the ones past this have a track or two.
+const MostListed = 100
+
+// Genres are the ones with something to hear, those with the most of it first.
+func (s *Store) Genres(ctx context.Context) ([]Genre, error) {
+	rows, err := s.pool.Query(ctx, `
+		select g.id::text, g.name
+		  from catalog.tags g
+		  join catalog.track_tags tt on tt.tag_id = g.id
+		  join catalog.tracks t on t.id = tt.track_id
+		 where g.kind = 'genre' and `+Playable+`
+		 group by g.id order by count(*) desc, lower(g.name) limit $1`, MostListed)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Genre])
 }
 
 const albumSelect = `

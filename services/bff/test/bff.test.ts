@@ -118,7 +118,13 @@ const asked: {
 const withdrawn = '99999999-9999-4999-8999-999999999999';
 let catalogIsDown = false;
 
+const folk = { id: '77777777-7777-4777-8777-777777777777', name: 'Folk' };
+
 const fakeCatalog: CatalogClient = {
+  genres: async () =>
+    catalogIsDown
+      ? { ok: false, status: 503, problem: null }
+      : { ok: true, status: 200, body: { items: [folk] } },
   listTracks: async (query) => {
     asked.listTracks.push(query);
     return { ok: true, status: 200, body: { items: [aTrack], nextCursor: null } as TrackPage };
@@ -622,6 +628,22 @@ describe('the catalogue', () => {
     }
   });
 
+  it('says which genres there are, and keeps to one', async () => {
+    const genres = await app.inject({ url: '/api/v1/genres' });
+    assert.deepEqual(genres.json(), { items: [folk] });
+    asked.listTracks.length = 0;
+    const ok = await app.inject({ url: `/api/v1/tracks?genre=${folk.id}&limit=5` });
+    assert.equal(ok.statusCode, 200);
+    assert.deepEqual(asked.listTracks, [{ genre: folk.id, limit: 5 }]);
+    for (const url of ['/api/v1/tracks?genre=Folk', '/api/v1/search?q=x&genre=Folk']) {
+      assert.equal((await app.inject({ url })).statusCode, 422, url);
+    }
+    catalogIsDown = true;
+    const down = await app.inject({ url: '/api/v1/genres' });
+    catalogIsDown = false;
+    assert.equal(down.statusCode, 503);
+  });
+
   it('passes a 404 through with its code intact', async () => {
     const res = await app.inject({
       method: 'GET',
@@ -1007,6 +1029,13 @@ describe('the library', () => {
     shelf.calls = [];
     const artists = await app.inject({ url: `${API}/search?q=tun&kind=artist`, headers });
     assert.ok(!('playlists' in artists.json()));
+    assert.ok(!shelf.calls.some(([what]) => what === 'searchPlaylists'));
+  });
+
+  it('looks for no playlists of a genre, which they do not have', async () => {
+    const res = await app.inject({ url: `${API}/search?q=tun&genre=${folk.id}`, headers });
+    assert.deepEqual(structuredClone(asked.search), [{ q: 'tun', genre: folk.id }]);
+    assert.ok(!('playlists' in res.json()));
     assert.ok(!shelf.calls.some(([what]) => what === 'searchPlaylists'));
   });
 

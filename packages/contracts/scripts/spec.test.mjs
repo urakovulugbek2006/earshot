@@ -19,6 +19,7 @@ const operations = Object.entries(spec.paths).flatMap(([path, item]) =>
 
 /** The handful of operations a signed-out browser is allowed to reach. */
 const PUBLIC = new Set([
+  'get /genres',
   'post /auth/register',
   'post /auth/login',
   'post /auth/refresh',

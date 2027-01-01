@@ -280,9 +280,10 @@ export function makeApp(deps: BffDeps): FastifyInstance {
 
   type AskForPage<P> = (
     req: FastifyRequest,
-    page: { cursor?: string; limit?: number }
+    page: { cursor?: string; limit?: number; genre?: string }
   ) => Promise<Answer<P>>;
-  const aPageAtATime = <P extends object>(path: string, ask: AskForPage<P>) =>
+  const genre = { type: 'string', format: 'uuid' };
+  const aPageAtATime = <P extends object>(path: string, ask: AskForPage<P>, more = {}) =>
     app.get(
       path,
       {
@@ -294,24 +295,33 @@ export function makeApp(deps: BffDeps): FastifyInstance {
             properties: {
               cursor: { type: 'string', maxLength: 200 },
               limit: { type: 'integer', minimum: 1, maximum: 100 },
+              ...more,
             },
           },
         },
       },
       async (req, reply) => {
-        const answer = await ask(req, { ...(req.query as { cursor?: string; limit?: number }) });
+        const answer = await ask(req, { ...(req.query as Parameters<typeof ask>[1]) });
         return answer.ok ? answer.body : passThrough(reply, answer);
       }
     );
-  const tracksAPageAtATime = (path: string, ask: AskForPage<TrackPage>, mark = markLiked) =>
-    aPageAtATime(path, async (req, page) => {
-      const answer = await ask(req, page);
-      if (!answer.ok) return answer;
-      const items = await mark(req, answer.body.items);
-      return { ...answer, body: { ...answer.body, items } };
-    });
+  const tracksAPageAtATime = (path: string, ask: AskForPage<TrackPage>, mark = markLiked, more = {}) =>
+    aPageAtATime(
+      path,
+      async (req, page) => {
+        const answer = await ask(req, page);
+        if (!answer.ok) return answer;
+        const items = await mark(req, answer.body.items);
+        return { ...answer, body: { ...answer.body, items } };
+      },
+      more
+    );
 
-  tracksAPageAtATime('/api/v1/tracks', (_, page) => deps.catalog.listTracks(page));
+  tracksAPageAtATime('/api/v1/tracks', (_, page) => deps.catalog.listTracks(page), markLiked, { genre });
+  app.get('/api/v1/genres', async (_, reply) => {
+    const answer = await deps.catalog.genres();
+    return answer.ok ? answer.body : passThrough(reply, answer);
+  });
   tracksAPageAtATime(
     '/api/v1/artists/:artistId/tracks',
     (req, page) => deps.catalog.artistTracks((req.params as { artistId: string }).artistId, page),
@@ -355,6 +365,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
           properties: {
             q: { type: 'string', minLength: 1, maxLength: 200 },
             kind: { type: 'string', enum: ['track', 'artist', 'album', 'playlist'] },
+            genre,
             limit: { type: 'integer', minimum: 1, maximum: 100 },
           },
         },
@@ -367,7 +378,9 @@ export function makeApp(deps: BffDeps): FastifyInstance {
         status: 200,
         body: { tracks: [], artists: [], albums: [] },
       };
-      const wantsPlaylists = query.kind === undefined || query.kind === 'playlist';
+      // A playlist is of no genre, so none of them is what was asked for.
+      const wantsPlaylists =
+        query.genre === undefined && (query.kind === undefined || query.kind === 'playlist');
       const [found, playlists] = await Promise.all([
         query.kind === 'playlist' ? nothing : deps.catalog.search(query),
         // Left out, and not empty, when there is no telling: an empty list

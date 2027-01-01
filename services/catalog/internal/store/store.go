@@ -50,6 +50,10 @@ type AlbumTrack struct {
 	Position int
 }
 
+// MostGenres is how many one track can have. One that is everything is found
+// under everything, and then a genre says nothing.
+const MostGenres = 5
+
 // MostOnAlbum keeps an album to what the BFF can ask about in one question. A
 // bigger box set than that is several albums.
 const MostOnAlbum = 100
@@ -64,7 +68,7 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // whole point of ADR-0007: there is no window where the upload exists and
 // nobody has been told about it, and none where an event names a row that
 // was rolled back.
-func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, title, artistName string, on *AlbumTrack) (Upload, error) {
+func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, title, artistName string, on *AlbumTrack, genres []string) (Upload, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Upload{}, err
@@ -81,12 +85,12 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 	// an object whose name does not match its row is an hour lost by
 	// whoever has to work out which upload a stray file belongs to.
 	err = tx.QueryRow(ctx,
-		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, status)
-		      values ($1, $2, $3, $4, $5, $6, $7, 'received')
+		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, genres, status)
+		      values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), 'received')
 		   returning id, uploaded_by, original_key, coalesce(title, ''),
 		             coalesce(artist_name, ''), status, failure_reason,
 		             track_id, created_at, updated_at`,
-		id, uploadedBy, originalKey, title, artistName, album, position,
+		id, uploadedBy, originalKey, title, artistName, album, position, genres,
 	).Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title, &u.ArtistName, &u.Status,
 		&u.FailureReason, &u.TrackID, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
@@ -274,10 +278,11 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 	var title, artistName string
 	var album *string
 	position := 1
+	var genres []string
 	err = tx.QueryRow(ctx,
-		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1)
+		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1), genres
 		   from catalog.uploads
-		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position)
+		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position, &genres)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -352,6 +357,21 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 		`insert into catalog.track_artists (track_id, artist_id, role) values ($1, $2, 'primary')`,
 		trackID, artistID); err != nil {
 		return "", fmt.Errorf("naming the performer: %w", err)
+	}
+
+	// In one order, whatever order they were said in. Two workers making the
+	// same two genres the other way round would each wait for the other.
+	if _, err = tx.Exec(ctx,
+		`insert into catalog.tags (kind, name) select 'genre', g from unnest($1::text[]) g order by lower(g), g
+		 on conflict (kind, lower(name)) do nothing`, genres); err != nil {
+		return "", fmt.Errorf("making the genres: %w", err)
+	}
+	if _, err = tx.Exec(ctx,
+		`insert into catalog.track_tags (track_id, tag_id)
+		 select $1, id from catalog.tags
+		  where kind = 'genre' and lower(name) in (select lower(g) from unnest($2::text[]) g)`,
+		trackID, genres); err != nil {
+		return "", fmt.Errorf("saying what genre it is: %w", err)
 	}
 
 	for _, r := range p.Renditions {
