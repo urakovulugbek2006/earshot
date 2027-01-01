@@ -16,6 +16,7 @@ import (
 
 	"github.com/urakovulugbek2006/earshot/pkg/meili"
 	"github.com/urakovulugbek2006/earshot/pkg/metrics"
+	"github.com/urakovulugbek2006/earshot/pkg/plays"
 
 	"github.com/urakovulugbek2006/earshot/services/social/internal/api"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/library"
@@ -93,6 +94,11 @@ func main() {
 		go library.Relay(libraryPool, shelves.Search).Run(ctx, reg)
 	}
 	shelves.Mount(routes)
+	// Without analytics-svc nothing is counted yet. What there would have been
+	// to count waits in the outbox.
+	if url := os.Getenv("ANALYTICS_URL"); url != "" {
+		go (&plays.Relay{Pool: libraryPool, Table: store.Outbox, URL: url}).Run(ctx, reg)
+	}
 
 	addr := ":" + env("PORT", "4004")
 	srv := &http.Server{

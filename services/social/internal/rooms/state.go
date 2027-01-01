@@ -58,6 +58,10 @@ type State struct {
 	// On the server's own monotonic clock -- the one clients estimate with
 	// the ping handshake. It may be in the future: that is the lead.
 	StartedAtMs int64 `json:"startedAtMs"`
+	// When this track was put on. It tells one playing of a track from the next
+	// on every pod, which the version does not: that goes up at every pause and
+	// starts again when the room is forgotten. No client needs it.
+	LoadedAtMs int64 `json:"-"`
 }
 
 // Room is one live room. It holds what never changes (who owns it, who may
@@ -269,6 +273,7 @@ func step(cur State, cmd Command, nowMs int64) (State, bool, error) {
 		next.Status = Paused
 		next.PositionMs = max(cmd.PositionMs, 0)
 		next.StartedAtMs = nowMs
+		next.LoadedAtMs = nowMs
 
 	case "play":
 		if next.TrackID == "" {

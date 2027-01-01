@@ -84,7 +84,8 @@ export interface LibraryClient {
 export function caller(baseUrl: string, timeoutMs: number) {
   return async <T>(
     path: string,
-    userId: string,
+    /** Left out where it makes no difference who is asking. */
+    userId?: string,
     init?: { method?: string; body?: unknown }
   ): Promise<Answer<T>> => {
     const res = await fetch(new URL(path, baseUrl), {
@@ -93,7 +94,7 @@ export function caller(baseUrl: string, timeoutMs: number) {
         'content-type': 'application/json',
         // The identity, forwarded. Not a permission: the service decides
         // what this person may do.
-        'x-earshot-user': userId,
+        ...(userId === undefined ? {} : { 'x-earshot-user': userId }),
       },
       ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       signal: AbortSignal.timeout(timeoutMs),

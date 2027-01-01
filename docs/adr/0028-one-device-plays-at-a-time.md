@@ -70,7 +70,8 @@ since week 0, behind the BFF like the rest.
 - Fractional keys moved from the library to `pkg/order`, since two services keep
   ordered lists now and neither may import the other.
 - The service writes nothing to its outbox yet. `TrackPlayed`, for analytics, is
-  week 7, and will be counted differently: this list forgets repeats.
+  week 7, and will be counted differently: this list forgets repeats. *Since
+  built, in [ADR-0030](0030-a-play-is-thirty-seconds-heard.md).*
 
 **What would change this decision:** wanting the hand-over to be instant, or the
 phone to be a remote control for the laptop. Both need the server to speak

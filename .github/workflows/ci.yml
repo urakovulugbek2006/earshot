@@ -147,8 +147,25 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      # Plays are counted in it, and that one sent twice is one play is its doing.
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        env:
+          CLICKHOUSE_USER: earshot
+          CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports: ['8123:8123']
+        options: >-
+          --health-cmd "wget -q -O - http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       MEILI_URL: http://localhost:7700
+      CLICKHOUSE_URL: http://localhost:8123
+      CLICKHOUSE_USER: earshot
+      CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+      CLICKHOUSE_DB: earshot_analytics
       MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
@@ -163,6 +180,7 @@ jobs:
       # however many of them it happened to open.
       SOCIAL_URL: http://127.0.0.1:4014
       PLAYBACK_URL: http://127.0.0.1:4005
+      ANALYTICS_URL: http://127.0.0.1:4006
       ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
       REDIS_URL: redis://localhost:6379/0
     steps:
@@ -209,6 +227,7 @@ jobs:
           go run ./services/catalog/cmd/catalogd &
           go run ./services/media-worker/cmd/mediad &
           go run ./services/playback/cmd/playbackd &
+          go run ./services/analytics/cmd/analyticsd &
           go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
           # Two social services over one Redis, behind a balancer that hands
           # each new connection to the next. The browser suite cannot tell it
@@ -221,7 +240,7 @@ jobs:
           done
           node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4005/health localhost:4014/health localhost:4015/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4005/health localhost:4006/health localhost:4014/health localhost:4015/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -314,6 +333,13 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
+      # One after the other, since both look at how often the long track was
+      # played.
+      - name: count a play
+        run: pnpm --filter @earshot/web e2e:plays
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
       # Two browser contexts in one room, and the only test in the project
       # that can answer the product's actual question: do two people hear
       # the same second at the same time. Chrome again, for the codec.
@@ -401,8 +427,25 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      # Plays are counted in it, and that one sent twice is one play is its doing.
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        env:
+          CLICKHOUSE_USER: earshot
+          CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports: ['8123:8123']
+        options: >-
+          --health-cmd "wget -q -O - http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       MEILI_URL: http://localhost:7700
+      CLICKHOUSE_URL: http://localhost:8123
+      CLICKHOUSE_USER: earshot
+      CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+      CLICKHOUSE_DB: earshot_analytics
       MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       # Without it the multi-pod tests would skip -- and in CI they fail

@@ -11,11 +11,13 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/urakovulugbek2006/earshot/pkg/order"
+	"github.com/urakovulugbek2006/earshot/pkg/plays"
 )
 
 var (
@@ -72,6 +74,9 @@ var (
 	lined    = order.List{Table: "playback.queue_items", Of: "queue_id", Key: "sort_key"}
 	shuffled = order.List{Table: "playback.queue_items", Of: "queue_id", Key: "play_key"}
 )
+
+// Outbox is where this service says what has happened (ADR-0007).
+const Outbox = "playback.outbox_events"
 
 type Store struct{ pool *pgxpool.Pool }
 
@@ -397,16 +402,20 @@ func (s *Store) Report(ctx context.Context, user string, r Report) error {
 		if err != nil {
 			return err
 		}
+		soFar, err := listened(ctx, tx, user, r)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx,
 			`insert into playback.play_states as s
-			        (user_id, queue_item_id, position_ms, is_playing, device_id, updated_at)
-			 values ($1, $2, $3, $4, $5, clock_timestamp())
+			        (user_id, queue_item_id, position_ms, is_playing, device_id, updated_at, track_id, heard_ms)
+			 values ($1, $2, $3, $4, $5, clock_timestamp(), $7, $8)
 			 on conflict (user_id) do update
 			    set queue_item_id = excluded.queue_item_id, position_ms = excluded.position_ms,
 			        is_playing = excluded.is_playing, device_id = excluded.device_id,
-			        updated_at = excluded.updated_at
+			        updated_at = excluded.updated_at, track_id = excluded.track_id, heard_ms = excluded.heard_ms
 			  where $6 or s.device_id = excluded.device_id`,
-			user, r.ItemID, r.PositionMs, r.Playing, r.DeviceID, r.Take)
+			user, r.ItemID, r.PositionMs, r.Playing, r.DeviceID, r.Take, track, soFar.Milliseconds())
 		if err != nil {
 			return err
 		}
@@ -418,6 +427,45 @@ func (s *Store) Report(ctx context.Context, user string, r Report) error {
 		}
 		return nil
 	})
+}
+
+// listened adds the time since the last report to the listen that was going on,
+// notes a play if that made it one, and says how much has been heard of the one
+// that goes on from here.
+//
+// The time is this server's. The position is not looked at: a player can say
+// any, and somebody who goes back to hear a part again has heard no less. If
+// the report is then refused, all of this is undone with it.
+func listened(ctx context.Context, tx pgx.Tx, user string, r Report) (time.Duration, error) {
+	var item, track *string
+	var heardMs, sinceMs int64
+	err := tx.QueryRow(ctx,
+		`select queue_item_id, track_id, heard_ms,
+		        case when is_playing and clock_timestamp() - updated_at < $2::interval
+		             then extract(epoch from clock_timestamp() - updated_at) * 1000 else 0 end::bigint
+		   from playback.play_states where user_id = $1 for update`,
+		user, silence).Scan(&item, &track, &heardMs, &sinceMs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	before := time.Duration(heardMs) * time.Millisecond
+	heard := before + time.Duration(sinceMs)*time.Millisecond
+	if before < plays.After && heard >= plays.After && track != nil {
+		if err := plays.Note(ctx, tx, Outbox, plays.Event{
+			ID: uuid.NewString(), UserID: user, TrackID: *track, HeardAt: time.Now(),
+		}); err != nil {
+			return 0, err
+		}
+	}
+	if r.Finished || item == nil || *item != r.ItemID {
+		return 0, nil
+	}
+	// No more than it takes, or a track left on repeat by seeking would one day
+	// not fit in the column.
+	return min(heard, plays.After), nil
 }
 
 // ── what they played lately ─────────────────────────────────────────────

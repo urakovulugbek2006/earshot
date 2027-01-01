@@ -31,7 +31,7 @@ type RedisConfig struct {
 
 // RedisBackplane is the Backplane for more than one pod.
 //
-//	earshot:room:{id}:state     HASH  version trackId status positionMs startedAtMs controller
+//	earshot:room:{id}:state     HASH  version trackId status positionMs startedAtMs loadedAtMs controller
 //	earshot:room:{id}:presence  HASH  "{pod}|{user}" -> "{since}|{away}"
 //	earshot:pod:{pod}           STRING, with a TTL: "this pod is alive"
 //	earshot:pods                ZSET  {pod} scored by when it last said so
@@ -293,7 +293,7 @@ local v = redis.call('HGET', KEYS[1], 'version')
 if not v then return -1 end
 if tonumber(v) ~= tonumber(ARGV[1]) then return 0 end
 redis.call('HSET', KEYS[1], 'version', ARGV[2], 'trackId', ARGV[3], 'status', ARGV[4],
-           'positionMs', ARGV[5], 'startedAtMs', ARGV[6])
+           'positionMs', ARGV[5], 'startedAtMs', ARGV[6], 'loadedAtMs', ARGV[10])
 redis.call('PEXPIRE', KEYS[1], ARGV[7])
 if ARGV[9] ~= '' then redis.call('PUBLISH', ARGV[8], ARGV[9]) end
 return 1`)
@@ -351,7 +351,7 @@ func (r *RedisBackplane) LoadRoom(ctx context.Context, roomID string) (Snapshot,
 	return Snapshot{
 		State: State{
 			Version: num("version"), TrackID: h["trackId"], Status: Status(h["status"]),
-			PositionMs: num("positionMs"), StartedAtMs: num("startedAtMs"),
+			PositionMs: num("positionMs"), StartedAtMs: num("startedAtMs"), LoadedAtMs: num("loadedAtMs"),
 		},
 		Controller: h["controller"],
 	}, nil
@@ -360,7 +360,7 @@ func (r *RedisBackplane) LoadRoom(ctx context.Context, roomID string) (Snapshot,
 func (r *RedisBackplane) SwapState(ctx context.Context, roomID string, expect int64, next State, msg []byte, ttl time.Duration) (bool, error) {
 	res, err := swapScript.Run(ctx, r.rdb, []string{r.stateKey(roomID)},
 		expect, next.Version, next.TrackID, string(next.Status), next.PositionMs, next.StartedAtMs,
-		ms(ttl), r.channel(roomID), string(msg)).Int()
+		ms(ttl), r.channel(roomID), string(msg), next.LoadedAtMs).Int()
 	if err != nil {
 		return false, err
 	}

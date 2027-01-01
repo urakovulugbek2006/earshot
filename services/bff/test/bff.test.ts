@@ -26,6 +26,7 @@ import {
 
 import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
+import type { AnalyticsClient } from '../src/analytics-client.ts';
 import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
 import type { PlaybackClient } from '../src/playback-client.ts';
@@ -365,6 +366,20 @@ const fakePlayback: PlaybackClient = {
   recent: lining('recent', 200, () => ({ trackIds: lined.tracks })),
 };
 
+/** Likewise analytics, which is the one that may be down without anybody minding. */
+const counted: { plays: Record<string, number>; asked: string[][]; down: boolean } = {
+  plays: {},
+  asked: [],
+  down: false,
+};
+const fakeAnalytics: AnalyticsClient = {
+  plays: async (trackIds) => {
+    counted.asked.push(trackIds);
+    if (counted.down) throw new Error('ECONNREFUSED');
+    return { ok: true, status: 200, body: { plays: counted.plays } };
+  },
+};
+
 before(async () => {
   db = new PGlite();
   const sql = db as unknown as Sql;
@@ -386,6 +401,7 @@ before(async () => {
     social: fakeSocial,
     library: fakeLibrary,
     playback: fakePlayback,
+    analytics: fakeAnalytics,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
   });
@@ -936,6 +952,25 @@ describe('the library', () => {
     assert.equal((await app.inject({ url: `${url}?limit=1000` })).statusCode, 422);
   });
 
+  it("says how often an artist's and an album's tracks were played, if it can be known", async () => {
+    Object.assign(counted, { plays: { [aTrack.id]: 12 }, asked: [], down: false });
+    const artist = `${API}/artists/${anArtist.id}/tracks`;
+    const album = `${API}/albums/${aTrack.album.id}`;
+    const ask = async (h = {}) => [
+      (await app.inject({ url: artist, headers: h })).json().items[0],
+      (await app.inject({ url: album, headers: h })).json().tracks[0],
+    ];
+    // The same for a stranger, and beside what somebody likes.
+    assert.deepEqual(await ask(), [{ ...aTrack, plays: 12 }, { ...aTrack, plays: 12 }]);
+    for (const t of await ask(headers)) assert.deepEqual([t.plays, t.liked], [12, false]);
+    assert.deepEqual(counted.asked, Array(4).fill([aTrack.id]));
+    counted.plays = {};
+    assert.deepEqual((await ask()).map((t) => t.plays), [0, 0]);
+    // Not known is not none.
+    counted.down = true;
+    assert.deepEqual(await ask(), [aTrack, aTrack]);
+  });
+
   it("pages through an artist's albums, for anybody", async () => {
     const url = `${API}/artists/${anArtist.id}/albums`;
     const res = await app.inject({ url: `${url}?limit=5&cursor=abc` });
@@ -945,6 +980,7 @@ describe('the library', () => {
   });
 
   it('shows an album to anybody, and what they like on it to whoever signed in', async () => {
+    counted.down = true;
     shelf.liked = [aTrack.id];
     const url = `${API}/albums/${aTrack.album.id}`;
     const ask = async (h = {}) => (await app.inject({ url, headers: h })).json();

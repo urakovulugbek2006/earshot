@@ -34,6 +34,8 @@ export type Track = {
   artists: TrackArtist[];
   /** Not catalog's. Put there by the BFF, for whoever is asking. */
   liked?: boolean;
+  /** Not catalog's either, and the same for everybody. */
+  plays?: number;
 };
 
 /** Its tracks in the order they are on it. Those that were withdrawn are not there. */

@@ -299,9 +299,11 @@ primary key — which is also what makes liking twice a no-op rather than a bug.
 ### `analytics`
 
 One table, and it is **in ClickHouse, not Postgres**:
-`play_events(event_id, user_id, track_id, room_id?, rendition_id, started_at, ms_played, completed)`,
-ordered by `(started_at, track_id)`. The `analytics` Postgres schema holds
-only its outbox consumer offsets.
+`play_events(event_id, track_id, user_id, room_id?, heard_at)`, ordered by
+`(track_id, event_id)`, because a track is what is asked about and an event that
+arrives twice has to be found ([ADR-0030](adr/0030-a-play-is-thirty-seconds-heard.md)).
+`analyticsd` makes it when it starts. There is no `analytics` schema in Postgres:
+what has not been sent yet is in the outbox of whoever saw it.
 
 ---
 
@@ -347,6 +349,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |
+| `services/playback/migrations/0004_plays.sql` | how much of the current listen has been heard |
 | `services/social/migrations/0001_social.sql` | rooms, chat, playlists, likes, follows, the outbox |
 
 The runner moved to `packages/migrate`, because four services cannot each own

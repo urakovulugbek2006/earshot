@@ -42,7 +42,7 @@ Ranked by what hurts most, which is not the same as what is most likely.
 | 2 | **Credentials and sessions** | Account takeover. Compounding: a stolen session becomes a stolen upload permission | Credential stuffers, phishers |
 | 3 | **Signed media URLs** | Leeching — someone embeds our bandwidth in their site. Cheap to exploit, directly costs money | Anyone with a link |
 | 4 | **Room state** | Griefing. One person hijacks the queue of a room of 40 people. Not a breach; still the reason people leave | Trolls |
-| 5 | **Play events** | Inflated counts. Matters the moment play counts are shown publicly, and matters enormously if royalties are ever attached | Artists gaming the chart |
+| 5 | **Play events** | Inflated counts. They are shown publicly now, so it matters: a play is thirty seconds of the server's time and not the player's word ([ADR-0030](adr/0030-a-play-is-thirty-seconds-heard.md)), and matters enormously if royalties are ever attached | Artists gaming the chart |
 
 Note what is *not* on the list: there is no payment data, no PII beyond an email
 address, no private messages. That is a scope decision from

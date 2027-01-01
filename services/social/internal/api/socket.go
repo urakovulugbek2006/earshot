@@ -11,7 +11,9 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/urakovulugbek2006/earshot/pkg/plays"
 	"github.com/urakovulugbek2006/earshot/pkg/ticket"
+	"github.com/urakovulugbek2006/earshot/pkg/web"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
 )
@@ -206,6 +208,8 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	defer close(chatter)
 	go s.chat(roomID, userID, conn, chatter)
 
+	listen := rooms.Listen{After: s.PlayAfter}
+
 	for {
 		// A browser that is gone sends no close frame, so silence is the
 		// only signal. Twice the heartbeat interval, then the connection
@@ -245,6 +249,17 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 			if msg.ReadyMs != nil {
 				metrics.ObserveReady(*msg.ReadyMs)
+			}
+			// A client measures its drift only while it is making a sound.
+			now := room.State()
+			if listen.Heard(now, msg.DriftMs != nil, s.hub.NowMs()) && web.IsUUID(now.TrackID) {
+				// Not noted is tried again at the next one.
+				if s.store.NotePlay(ctx, plays.Event{
+					ID: rooms.PlayID(roomID, userID, now), UserID: userID, TrackID: now.TrackID,
+					RoomID: roomID, HeardAt: s.Now(),
+				}) == nil {
+					listen.Noted()
+				}
 			}
 
 		case "chat", "unsay":

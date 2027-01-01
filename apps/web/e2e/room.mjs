@@ -149,6 +149,11 @@ try {
   const { items: published } = await (await fetch(`${BASE}/api/v1/tracks?limit=50`)).json();
   const long = published.reduce((a, b) => (b.durationMs > a.durationMs ? b : a));
   check(long.durationMs >= 240_000, `${long.title} is long enough to last`);
+  const playsOf = async ({ id, artists }) => {
+    const res = await fetch(`${BASE}/api/v1/artists/${artists[0].id}/tracks?limit=100`);
+    return (await res.json()).items.find((t) => t.id === id).plays;
+  };
+  const playsBefore = await playsOf(long);
   await host.page.getByRole('button', { name: `Load ${long.title}`, exact: true }).click();
   await host.page.getByRole('button', { name: 'Play' }).click();
   await allowSound(host.page);
@@ -408,6 +413,15 @@ try {
   await guest.page.waitForTimeout(4000);
   const g = await read(guest.page);
   check(!g.paused, 'and what they press actually plays');
+
+  // Everything above was one playing of one track, with the guest cut off in
+  // the middle of it and a pause near the end.
+  let plays = 0;
+  for (let i = 0; i < 20 && plays < playsBefore + 2; i++) {
+    plays = await playsOf(long);
+    await guest.page.waitForTimeout(500);
+  }
+  check(plays === playsBefore + 2, `it counts as one play each (${plays - playsBefore})`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await host.page.screenshot({ path: `${SHOTS}/29-failure-host.png`, scale: 'css' }).catch(() => {});

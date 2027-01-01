@@ -83,6 +83,9 @@ function TrackTitle({ track, onItsAlbum }: { track: Track; onItsAlbum: boolean }
               <QuietLink href={`/albums/${track.album.id}`}>{track.album.title}</QuietLink>
             </>
           )}
+          {/* None is not worth saying, and of a short track it says nothing. */}
+          {!!track.plays &&
+            ` · ${track.plays.toLocaleString('en')} ${track.plays === 1 ? 'play' : 'plays'}`}
         </p>
       </div>
       <span className="font-mono text-[11px] text-muted">{mmss(track.durationMs)}</span>

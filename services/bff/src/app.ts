@@ -19,6 +19,7 @@ import cookie from '@fastify/cookie';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
+import type { AnalyticsClient } from './analytics-client.ts';
 import type { CatalogClient, CatalogFound, SearchQuery, Track, TrackPage } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 import { registerLibrary } from './library.ts';
@@ -45,6 +46,7 @@ export type BffDeps = {
   social: SocialClient;
   library: LibraryClient;
   playback: PlaybackClient;
+  analytics: AnalyticsClient;
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
@@ -262,6 +264,20 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return tracks.map((t) => ({ ...t, liked: liked.has(t.id) }));
   };
 
+  /** Where people come to see whose tracks they are, and so not in every list. */
+  const markPlayed = async (tracks: Track[]): Promise<Track[]> => {
+    if (tracks.length === 0) return tracks;
+    const answer = await deps.analytics.plays(tracks.map((t) => t.id)).catch(() => null);
+    // As with likes. Saying none would be saying something.
+    if (!answer?.ok) return tracks;
+    const { plays } = answer.body;
+    return tracks.map((t) => ({ ...t, plays: plays[t.id] ?? 0 }));
+  };
+  const markBoth = async (req: FastifyRequest, tracks: Track[]): Promise<Track[]> => {
+    const [liked, played] = await Promise.all([markLiked(req, tracks), markPlayed(tracks)]);
+    return liked.map((t, i) => ({ ...played[i], ...t }));
+  };
+
   type AskForPage<P> = (
     req: FastifyRequest,
     page: { cursor?: string; limit?: number }
@@ -287,17 +303,19 @@ export function makeApp(deps: BffDeps): FastifyInstance {
         return answer.ok ? answer.body : passThrough(reply, answer);
       }
     );
-  const tracksAPageAtATime = (path: string, ask: AskForPage<TrackPage>) =>
+  const tracksAPageAtATime = (path: string, ask: AskForPage<TrackPage>, mark = markLiked) =>
     aPageAtATime(path, async (req, page) => {
       const answer = await ask(req, page);
       if (!answer.ok) return answer;
-      const items = await markLiked(req, answer.body.items);
+      const items = await mark(req, answer.body.items);
       return { ...answer, body: { ...answer.body, items } };
     });
 
   tracksAPageAtATime('/api/v1/tracks', (_, page) => deps.catalog.listTracks(page));
-  tracksAPageAtATime('/api/v1/artists/:artistId/tracks', (req, page) =>
-    deps.catalog.artistTracks((req.params as { artistId: string }).artistId, page)
+  tracksAPageAtATime(
+    '/api/v1/artists/:artistId/tracks',
+    (req, page) => deps.catalog.artistTracks((req.params as { artistId: string }).artistId, page),
+    markBoth
   );
 
   aPageAtATime('/api/v1/artists/:artistId/albums', (req, page) =>
@@ -307,7 +325,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   app.get('/api/v1/albums/:albumId', { preValidation: whoIfAnyone }, async (req, reply) => {
     const album = await deps.catalog.album((req.params as { albumId: string }).albumId);
     if (!album.ok) return passThrough(reply, album);
-    return { ...album.body, tracks: await markLiked(req, album.body.tracks) };
+    return { ...album.body, tracks: await markBoth(req, album.body.tracks) };
   });
 
   app.get('/api/v1/artists/:artistId', { preValidation: whoIfAnyone }, async (req, reply) => {

@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/urakovulugbek2006/earshot/pkg/metrics"
+	"github.com/urakovulugbek2006/earshot/pkg/plays"
 	"github.com/urakovulugbek2006/earshot/services/playback/internal/queue"
 )
 
@@ -37,6 +39,22 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	queue.New(pool).Mount(mux)
+
+	// Without analytics-svc nothing is counted yet. What there would have been
+	// to count waits in the outbox.
+	if url := os.Getenv("ANALYTICS_URL"); url != "" {
+		reg := metrics.NewRegistry()
+		go (&plays.Relay{Pool: pool, Table: queue.Outbox, URL: url}).Run(ctx, reg)
+		addr := os.Getenv("PLAYBACK_METRICS_ADDR")
+		if addr == "" {
+			addr = "127.0.0.1:9405"
+		}
+		go func() {
+			if err := metrics.Serve(ctx, addr, reg); err != nil {
+				fmt.Fprintln(os.Stderr, "playbackd: metrics:", err)
+			}
+		}()
+	}
 
 	port := os.Getenv("PORT")
 	if port == "" {

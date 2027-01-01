@@ -37,6 +37,9 @@ type Server struct {
 	// Origins the browser may connect from. Empty means same-origin only,
 	// which is right for tests and wrong for a browser on another host.
 	AllowedOrigins []string
+	// How much of a track is a play. plays.After, except in tests, which would
+	// otherwise have to listen for half a minute.
+	PlayAfter time.Duration
 }
 
 func New(s *store.Store, hub *rooms.Hub) *Server {

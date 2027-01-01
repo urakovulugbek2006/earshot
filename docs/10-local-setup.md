@@ -63,7 +63,8 @@ sudo -u postgres psql -c "create role earshot login password 'earshot_dev_only' 
 sudo -u postgres createdb -O earshot earshot
 ```
 
-That covers everything needed up to week 5.
+That covers everything needed up to week 5, and ClickHouse is for the play
+counts alone.
 
 Redpanda and ClickHouse publish apt repositories, so they install without
 Docker too. Docker is still the better choice locally: five services with
@@ -178,15 +179,21 @@ go run ./services/media-worker/cmd/mediad # :4002 — the media origin
 go run ./services/media-worker/cmd/worker -loop   # transcodes whatever arrives
 go run ./services/social/cmd/sociald      # :4004 — rooms, and the sync socket
 go run ./services/playback/cmd/playbackd  # :4005 — the queue, and where you are in it
+go run ./services/analytics/cmd/analyticsd # :4006 — how often things were played
 ```
 
 The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`,
-`SOCIAL_URL` and `PLAYBACK_URL` as well as `IDENTITY_URL`, and catalogd needs
+`SOCIAL_URL`, `PLAYBACK_URL` and `ANALYTICS_URL` as well as `IDENTITY_URL`, and
+catalogd needs
 `MEDIA_SIGNING_SECRET` — the same value mediad verifies with, because catalog
 mints the playback tickets
 ([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). sociald needs
 `ROOM_TICKET_SECRET`, which nothing else needs: it both mints and checks that
 ticket. All of these are in `.env.example`.
+
+analyticsd needs ClickHouse and makes its own table in it. Nothing else does, and
+everything else runs without analyticsd: pages say nothing about plays, and what
+was played in the meantime is counted when it is back.
 
 `:4004` is the one exception to "only the BFF is public". The browser opens
 the sync socket on it directly, because a WebSocket proxied through the BFF
@@ -334,7 +341,7 @@ there is somewhere to browse other people's, and both still need an account.
 An artist's name leads to their page, which anybody can open and whoever is
 signed in can follow them from.
 
-Seven browser suites, and they test different things:
+Eight browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
@@ -345,6 +352,7 @@ pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:album    # an album, in its own order
+pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
@@ -352,7 +360,9 @@ All but the first need a published track to exist. `e2e:library`, `e2e:search`
 and `e2e:queue` need two with different names by the same artist, since one
 thing has no order. `e2e:album` needs the album it names at its top: Yulduzlar
 uploaded as its second track, and then Shabada as its first, both by Bobur.
-`e2e:queue` and `e2e:room` need a long track. The first goes a minute into it, and
+`e2e:queue`, `e2e:plays` and `e2e:room` need a long track, and the last two need
+nobody else to be playing it, since both look at how often it was played. So run
+them one after the other. `e2e:queue` goes a minute into it, and
 `e2e:room` wants four: it plays continuously while it waits for the guest to
 notice a degraded link, which can take a couple of minutes, so seed it with
 something like `duration=240` rather than the 14-second file above. It launches

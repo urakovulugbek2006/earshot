@@ -3,6 +3,7 @@
  * The BFF, listening. The only process in the system with a public port.
  */
 import { makeVerifier } from '../access-token.ts';
+import { httpAnalyticsClient } from '../analytics-client.ts';
 import { httpCatalogClient } from '../catalog-client.ts';
 import { httpIdentityClient } from '../identity-client.ts';
 import { httpPlaybackClient } from '../playback-client.ts';
@@ -24,6 +25,7 @@ const app = makeApp({
   social: httpSocialClient(need('SOCIAL_URL')),
   library: httpLibraryClient(need('SOCIAL_URL')),
   playback: httpPlaybackClient(need('PLAYBACK_URL')),
+  analytics: httpAnalyticsClient(need('ANALYTICS_URL')),
   verifyAccessToken: makeVerifier(need('ACCESS_TOKEN_SECRET')),
   // Secure cookies need TLS; development runs on plain http and the browser
   // would silently drop them.

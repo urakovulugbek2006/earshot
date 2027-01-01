@@ -114,7 +114,7 @@ func TestBackplaneStateIsCompareAndSet(t *testing.T) {
 			t.Fatalf("a new room is %+v (%v)", snap, err)
 		}
 
-		next := rooms.State{Version: 2, TrackID: "t", Status: rooms.Playing, PositionMs: 1234, StartedAtMs: 1_700_000_000_123}
+		next := rooms.State{Version: 2, TrackID: "t", Status: rooms.Playing, PositionMs: 1234, StartedAtMs: 1_700_000_000_123, LoadedAtMs: 1_700_000_000_001}
 		if won, err := bp.SwapState(ctx, room, 1, next, nil, time.Minute); err != nil || !won {
 			t.Fatalf("the first swap lost: %v %v", won, err)
 		}

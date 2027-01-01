@@ -15,6 +15,8 @@ export type Track = {
   artists: (Artist & { role: string })[];
   /** Absent when signed out, or when the library did not answer. */
   liked?: boolean;
+  /** On an artist's page and an album's, when it is known. */
+  plays?: number;
 };
 export type Page<T> = { items: T[]; nextCursor: string | null };
 

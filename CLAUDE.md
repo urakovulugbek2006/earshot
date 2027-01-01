@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 29 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 30 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -48,12 +48,14 @@ services/
                     playlists, likes, follows (internal/library, no ties
                     to rooms)
   playback/   Go    the queue, where you are in it, recently played :4005
+  analytics/  Go    plays, in ClickHouse, and how many there are    :4006
 packages/
   tokens/           design/tokens.json -> CSS custom properties
   ui/               component library
   contracts/        OpenAPI -> generated types
   migrate/          the migration runner
-pkg/                shared Go: sign, storage, ticket, metrics, meili, order, web
+pkg/                shared Go: sign, storage, ticket, metrics, meili, order, web,
+                    outbox, plays
 docs/               architecture, ADRs, designs
 ```
 
@@ -69,7 +71,8 @@ pnpm lint                # turbo: all packages
 pnpm typecheck
 pnpm test                # node --test + check-css; builds the web app first
 go test ./...            # needs DATABASE_URL and a real ffmpeg on PATH;
-                         # without REDIS_URL and MEILI_URL some tests skip
+                         # without REDIS_URL, MEILI_URL and
+                         CLICKHOUSE_URL some tests skip
 go test -race ./services/social/... ./pkg/...
 
 cd apps/web
@@ -79,6 +82,8 @@ pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
                          # artist, named differently
 pnpm e2e:queue           # a queue, carried on with on another device
 pnpm e2e:album           # needs the album that docs/10 tells how to upload
+pnpm e2e:plays           # how often a track was played; nobody else may be
+                         # playing it, so not at the same time as e2e:room
 pnpm e2e:search          # needs MEILI_URL, and the same two tracks
 pnpm e2e:room            # two browsers in one room
 ```
@@ -139,5 +144,5 @@ publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
 playlists; artist pages and following; search; the queue, shuffle, repeat,
 cross-device resume and recently played; album pages, with an upload saying
-which album it is on. Not built: genres, listen counts, and the production
-deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.
+which album it is on; and how often a track was played, alone or in a room. Not
+built: genres, and the production deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.

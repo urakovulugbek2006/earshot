@@ -272,7 +272,7 @@ paths:
       description: |
         Everything they can be heard on, including what they are only featured
         on. With a token the tracks say whether they are liked, as on
-        `/tracks`.
+        `/tracks`. They say how often they were played with or without one.
       parameters:
         - $ref: '#/components/parameters/ArtistId'
         - $ref: '#/components/parameters/Cursor'
@@ -317,7 +317,8 @@ paths:
       description: |
         There for as long as something on it can be heard. A track that was
         withdrawn is left out, and the others keep their numbers. With a token
-        the tracks say whether they are liked, as on `/tracks`.
+        the tracks say whether they are liked, as on `/tracks`. They say how
+        often they were played with or without one.
       parameters: [{ $ref: '#/components/parameters/AlbumId' }]
       responses:
         '200':
@@ -1152,6 +1153,14 @@ components:
           type: array
           items: { type: string }
         liked: { type: boolean, description: Present only when signed in. }
+        plays:
+          type: integer
+          minimum: 0
+          description: |
+            On an artist's tracks and on an album. A play is thirty seconds
+            heard, alone or in a room, so a track shorter than that has none.
+            A few seconds behind, and left out when it is not known, which is
+            not the same as 0.
 
     PlaybackTicket:
       type: object

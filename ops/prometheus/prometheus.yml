@@ -21,3 +21,7 @@ scrape_configs:
   - job_name: catalogd
     static_configs:
       - targets: ["host.docker.internal:9403"]
+  # And for PLAYBACK_METRICS_ADDR=0.0.0.0:9405.
+  - job_name: playbackd
+    static_configs:
+      - targets: ["host.docker.internal:9405"]

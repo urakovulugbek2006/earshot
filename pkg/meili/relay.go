@@ -2,13 +2,12 @@ package meili
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/urakovulugbek2006/earshot/pkg/outbox"
 )
 
 // Relay reads a service's own outbox and keeps its indexes up to date.
@@ -37,8 +36,6 @@ type Change struct {
 	Remove []string
 }
 
-const batch = 200
-
 // Step does what there is to do, up to a batch, and says how many events it
 // dealt with. Nothing is marked as sent until the index has it.
 func (r *Relay) Step(ctx context.Context) (int, error) {
@@ -64,7 +61,7 @@ func (r *Relay) Step(ctx context.Context) (int, error) {
 	}
 
 	rows, err := tx.Query(ctx, `select id::text, aggregate_id::text from `+r.Outbox+`
-		where published_at is null and aggregate_type = $1 order by occurred_at limit $2`, r.Aggregate, batch)
+		where published_at is null and aggregate_type = $1 order by occurred_at limit $2`, r.Aggregate, outbox.Batch)
 	if err != nil {
 		return 0, err
 	}
@@ -138,42 +135,7 @@ func (r *Relay) ensure(ctx context.Context) error {
 	return nil
 }
 
-// Run keeps at it until ctx ends. A search engine that is down is a stale
-// search and not a stopped service, so nothing here is fatal; what says that
-// it is happening is the age of the oldest event nobody has dealt with.
+// Run keeps at it until ctx ends.
 func (r *Relay) Run(ctx context.Context, reg prometheus.Registerer) {
-	age := promauto.With(reg).NewGaugeVec(prometheus.GaugeOpts{
-		Name: "earshot_outbox_unpublished_age_seconds",
-		Help: "How long the oldest event nobody has dealt with has waited. Growing means projections are going stale (ADR-0007).",
-	}, []string{"aggregate"}).WithLabelValues(r.Aggregate)
-
-	last := ""
-	for {
-		n, err := r.Step(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		said := ""
-		if err != nil {
-			said = err.Error()
-		}
-		if said != last {
-			// Once when it starts and once when it stops, not every second.
-			fmt.Fprintf(os.Stderr, "search index of %ss: %s\n", r.Aggregate, map[bool]string{true: "caught up", false: said}[err == nil])
-			last = said
-		}
-		var seconds float64
-		if r.Pool.QueryRow(ctx, `select coalesce(extract(epoch from clock_timestamp() - min(occurred_at)), 0)::float8
-			from `+r.Outbox+` where published_at is null and aggregate_type = $1`, r.Aggregate).Scan(&seconds) == nil {
-			age.Set(seconds)
-		}
-		if n == batch {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	outbox.Follow(ctx, r.Pool, r.Outbox, r.Aggregate, reg, r.Step)
 }

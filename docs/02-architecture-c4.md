@@ -125,7 +125,7 @@ graph TB
 | `playback-svc` | Queue, now-playing, signed media URLs | Catalog metadata, room state | Go — latency-sensitive, lots of Redis I/O |
 | `social-svc` | Rooms, playback clock, presence, chat, **and the library: playlists, likes, follows** ([ADR-0018](adr/0018-social-owns-the-library.md)) | Track metadata, user credentials | Go — tens of thousands of idle WS connections, goroutines are the right model |
 | `media-worker` | Transcoding, derived media artifacts | Serving media | Go — ffmpeg orchestration + easy concurrency |
-| `analytics-svc` | Event ingestion, aggregates | Any write path the user sees | Go — simple consumer |
+| `analytics-svc` | Plays, and how many there are ([ADR-0030](adr/0030-a-play-is-thirty-seconds-heard.md)) | Any write path the user sees | Go — simple consumer |
 
 ### Rules we will not break
 
