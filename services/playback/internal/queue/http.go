@@ -37,6 +37,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	}
 	route("GET /queue", h.get)
 	route("PUT /queue", h.replace)
+	route("PATCH /queue", h.setMode)
 	route("DELETE /queue", h.clear)
 	route("POST /queue/items", h.add)
 	route("PATCH /queue/items/{item}", h.move)
@@ -72,8 +73,10 @@ type itemJSON struct {
 }
 
 type queueJSON struct {
-	ID    string     `json:"id"`
-	Items []itemJSON `json:"items"`
+	ID       string     `json:"id"`
+	Shuffled bool       `json:"shuffled"`
+	Repeat   string     `json:"repeat"`
+	Items    []itemJSON `json:"items"`
 }
 
 type stateJSON struct {
@@ -90,12 +93,12 @@ func toItem(i Item) itemJSON {
 	return itemJSON{i.ID, i.SortKey, i.TrackID, i.AddedBy, stamp(i.AddedAt)}
 }
 
-func toQueue(id string, found []Item) queueJSON {
-	q := queueJSON{ID: id, Items: make([]itemJSON, len(found))}
-	for i, it := range found {
-		q.Items[i] = toItem(it)
+func toQueue(q Queue) queueJSON {
+	out := queueJSON{q.ID, q.Mode.Shuffled, q.Mode.Repeat, make([]itemJSON, len(q.Items))}
+	for i, it := range q.Items {
+		out.Items[i] = toItem(it)
 	}
-	return q
+	return out
 }
 
 func toState(s State) stateJSON {
@@ -108,17 +111,32 @@ func toState(s State) stateJSON {
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request, user string) error {
-	id, found, err := h.store.Get(r.Context(), user)
+	q, err := h.store.Get(r.Context(), user)
 	if err != nil {
 		return err
 	}
-	web.JSON(w, http.StatusOK, toQueue(id, found))
+	web.JSON(w, http.StatusOK, toQueue(q))
 	return nil
+}
+
+// byArtist is tracks in groups, each group one artist's.
+type byArtist [][]string
+
+func (groups byArtist) artists() Artists {
+	by := Artists{}
+	for _, tracks := range groups {
+		for _, track := range tracks {
+			by[track] = tracks[0]
+		}
+	}
+	return by
 }
 
 func (h *Handler) replace(w http.ResponseWriter, r *http.Request, user string) error {
 	var body struct {
 		TrackIDs []string `json:"trackIds"`
+		First    *int     `json:"first"`
+		ByArtist byArtist `json:"byArtist"`
 	}
 	if err := web.Read(w, r, &body); err != nil {
 		return err
@@ -127,12 +145,47 @@ func (h *Handler) replace(w http.ResponseWriter, r *http.Request, user string) e
 		slices.ContainsFunc(body.TrackIDs, func(id string) bool { return !web.IsUUID(id) }) {
 		return web.Invalid(fmt.Sprintf("A queue is 1 to %d tracks", MaxItems))
 	}
-	id, now, err := h.store.Replace(r.Context(), user, body.TrackIDs)
+	first := -1
+	if body.First != nil {
+		if first = *body.First; first < 0 || first >= len(body.TrackIDs) {
+			return web.Invalid("The first is one of them")
+		}
+	}
+	now, err := h.store.Replace(r.Context(), user, body.TrackIDs, first, body.ByArtist.artists())
 	if err != nil {
 		return err
 	}
-	web.JSON(w, http.StatusOK, toQueue(id, now))
+	web.JSON(w, http.StatusOK, toQueue(now))
 	return nil
+}
+
+func (h *Handler) setMode(w http.ResponseWriter, r *http.Request, user string) error {
+	var body struct {
+		Shuffled *bool    `json:"shuffled"`
+		Repeat   *string  `json:"repeat"`
+		First    string   `json:"first"`
+		ByArtist byArtist `json:"byArtist"`
+	}
+	if err := web.Read(w, r, &body); err != nil {
+		return err
+	}
+	if body.Shuffled == nil && body.Repeat == nil {
+		return web.Invalid("Shuffled, or repeated?")
+	}
+	if body.Repeat != nil {
+		if !slices.Contains([]string{"off", "all", "one"}, *body.Repeat) {
+			return web.Invalid("Repeat is off, all or one")
+		}
+		if err := h.store.SetRepeat(r.Context(), user, *body.Repeat); err != nil {
+			return err
+		}
+	}
+	if body.Shuffled != nil {
+		if err := h.store.SetShuffled(r.Context(), user, *body.Shuffled, body.First, body.ByArtist.artists()); err != nil {
+			return err
+		}
+	}
+	return h.get(w, r, user)
 }
 
 func (h *Handler) clear(w http.ResponseWriter, r *http.Request, user string) error {

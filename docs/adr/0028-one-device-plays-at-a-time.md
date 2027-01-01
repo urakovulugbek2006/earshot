@@ -63,7 +63,8 @@ since week 0, behind the BFF like the rest.
 
 - For up to ten seconds after play is pressed on the phone, the laptop plays too.
 - Shuffle and repeat are not built. Repeat is a flag here. Shuffle is an order,
-  and has to say whether it is one written into the queue or beside it.
+  and has to say whether it is one written into the queue or beside it. *Since
+  decided in [ADR-0029](0029-shuffle-is-a-second-order.md): beside it.*
 - `playback.queues` can belong to a room and `play_states` cannot. The shared
   queue of a room is still to be decided, and this does not decide it.
 - Fractional keys moved from the library to `pkg/order`, since two services keep

@@ -166,6 +166,10 @@ func TestWhatIsNotARequest(t *testing.T) {
 		{"PUT", "/queue", obj{"trackIds": []string{}}},
 		{"PUT", "/queue", obj{"trackIds": []string{"x"}}},
 		{"PUT", "/queue", obj{"trackIds": tracks(MaxItems + 1)}},
+		{"PUT", "/queue", obj{"trackIds": tracks(2), "first": 2}},
+		{"PUT", "/queue", obj{"trackIds": tracks(2), "first": -1}},
+		{"PATCH", "/queue", obj{}},
+		{"PATCH", "/queue", obj{"repeat": "twice"}},
 		{"POST", "/queue/items", obj{"trackId": "x"}},
 		{"POST", "/queue/items", obj{"trackId": id[0], "after": "x"}},
 		{"PATCH", "/queue/items/" + item, obj{}},
@@ -211,6 +215,103 @@ func TestAFullQueueForgetsWhatWasPlayedAndNothingElse(t *testing.T) {
 	same(t, u.queued(t), append(slices.Clone(id[1:]), id[0])...)
 	// What is playing is not the past yet.
 	u.do(t, 422, "POST", "/queue/items", obj{"trackId": id[0]}, nil)
+}
+
+func (u user) queue(t *testing.T, method string, body any) (q queueJSON, ids []string) {
+	t.Helper()
+	u.do(t, 200, method, "/queue", body, &q)
+	for _, i := range q.Items {
+		ids = append(ids, i.TrackID)
+	}
+	return q, ids
+}
+
+func TestShuffleIsAnOrderBesideTheOneThingsWereLinedUpIn(t *testing.T) {
+	u, id := newUser(), tracks(20)
+	was := u.fill(t, id...)
+	byArtist := [][]string{id[:10], id[10:]}
+	q, now := u.queue(t, "PATCH", obj{"shuffled": true, "first": was[7].ID, "byArtist": byArtist})
+	if !q.Shuffled || now[0] != id[7] || slices.Equal(now, id) {
+		t.Fatalf("shuffled: %v, and it starts %v", q.Shuffled, now[:3])
+	}
+	for i := 1; i < len(now); i++ {
+		if slices.Contains(id[:10], now[i]) == slices.Contains(id[:10], now[i-1]) {
+			t.Fatalf("two by one artist at %d, and there are as many by the other", i)
+		}
+	}
+	same(t, u.queued(t), now...)
+	// The other device asks for what it already is.
+	_, again := u.queue(t, "PATCH", obj{"shuffled": true, "first": was[3].ID})
+	same(t, again, now...)
+
+	// Moved here, added to both, taken out of both.
+	u.do(t, 200, "PATCH", "/queue/items/"+q.Items[19].ID, obj{"before": q.Items[0].ID}, nil)
+	u.do(t, 204, "DELETE", "/queue/items/"+q.Items[5].ID, nil, nil)
+	next, last := tracks(1)[0], tracks(1)[0]
+	u.do(t, 201, "POST", "/queue/items", obj{"trackId": next, "after": was[7].ID}, nil)
+	u.do(t, 201, "POST", "/queue/items", obj{"trackId": last}, nil)
+	want := append([]string{now[19], now[0], next}, now[1:19]...)
+	want = append(slices.DeleteFunc(want, func(t string) bool { return t == now[5] }), last)
+	same(t, u.queued(t), want...)
+
+	q, lined := u.queue(t, "PATCH", obj{"shuffled": false})
+	want = append(slices.Insert(slices.Clone(id), 8, next), last)
+	want = slices.DeleteFunc(want, func(t string) bool { return t == now[5] })
+	same(t, lined, want...)
+	if q.Shuffled {
+		t.Error("still shuffled")
+	}
+}
+
+func TestAQueueMadeWhileShuffledIsShuffled(t *testing.T) {
+	u, id := newUser(), tracks(30)
+	if q, _ := u.queue(t, "PATCH", obj{"shuffled": true}); !q.Shuffled || q.Repeat != "off" {
+		t.Fatalf("an empty one is %+v", q)
+	}
+	q, now := u.queue(t, "PUT", obj{"trackIds": id, "first": 12, "byArtist": [][]string{id[:15], id[15:]}})
+	if !q.Shuffled || now[0] != id[12] || slices.Equal(now[1:5], id[:4]) {
+		t.Fatalf("%v, %v", q.Shuffled, now)
+	}
+	for i := 1; i < len(now); i++ {
+		if slices.Contains(id[:15], now[i]) == slices.Contains(id[:15], now[i-1]) {
+			t.Fatalf("two by one artist at %d", i)
+		}
+	}
+	_, lined := u.queue(t, "PATCH", obj{"shuffled": false})
+	same(t, lined, id...)
+	// The order it is played in is the one asked for, if it is not shuffled.
+	_, now = u.queue(t, "PUT", obj{"trackIds": id, "first": 12})
+	same(t, now, id...)
+}
+
+func TestRepeatAndShuffleAreKeptApart(t *testing.T) {
+	u := newUser()
+	u.queue(t, "PATCH", obj{"repeat": "all"})
+	u.queue(t, "PATCH", obj{"shuffled": true})
+	if q, _ := u.queue(t, "GET", nil); q.Repeat != "all" || !q.Shuffled {
+		t.Errorf("%+v", q)
+	}
+	u.queue(t, "PATCH", obj{"repeat": "one"})
+	// Neither goes with what was in the queue.
+	u.fill(t, tracks(2)...)
+	u.do(t, 204, "DELETE", "/queue", nil, nil)
+	if q, _ := u.queue(t, "GET", nil); q.Repeat != "one" || !q.Shuffled {
+		t.Errorf("%+v", q)
+	}
+	if q, _ := newUser().queue(t, "GET", nil); q.Repeat != "off" || q.Shuffled {
+		t.Errorf("somebody new has %+v", q)
+	}
+}
+
+func TestAFullShuffledQueueForgetsWhatWasPlayedFirst(t *testing.T) {
+	u, id := newUser(), tracks(MaxItems)
+	u.queue(t, "PATCH", obj{"shuffled": true})
+	// As much as anybody can ask for at once has to fit in one request.
+	q, now := u.queue(t, "PUT", obj{"trackIds": id, "first": MaxItems - 1, "byArtist": [][]string{id[:250], id[250:]}})
+	u.do(t, 422, "POST", "/queue/items", obj{"trackId": id[0]}, nil)
+	u.do(t, 204, "PUT", "/state", obj{"deviceId": uuid.NewString(), "itemId": q.Items[2].ID, "take": true}, nil)
+	u.do(t, 201, "POST", "/queue/items", obj{"trackId": id[0]}, nil)
+	same(t, u.queued(t), append(now[1:], id[0])...)
 }
 
 func TestClearingLeavesWhatIsPlaying(t *testing.T) {
@@ -341,9 +442,12 @@ func TestTwoDevicesReportingWhileTheQueueChanges(t *testing.T) {
 			device := uuid.NewString()
 			for i := range 25 {
 				var rec *httptest.ResponseRecorder
-				if w == 0 {
+				switch w {
+				case 0:
 					rec = u.send("PUT", "/queue", obj{"trackIds": tracks(10)})
-				} else {
+				case 1:
+					rec = u.send("PATCH", "/queue", obj{"shuffled": i%2 == 0})
+				default:
 					var q queueJSON
 					_ = json.Unmarshal(u.send("GET", "/queue", nil).Body.Bytes(), &q)
 					rec = u.send("PUT", "/state", obj{"deviceId": device, "itemId": q.Items[i%10].ID,
@@ -356,4 +460,11 @@ func TestTwoDevicesReportingWhileTheQueueChanges(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// Either all of it has a place in the shuffled order or none of it has.
+	var half int
+	if err := pool.QueryRow(ctx, `select count(*) from playback.queue_items i
+		join playback.queues q on q.id = i.queue_id
+		where q.user_id = $1 and q.shuffled <> (i.play_key is not null)`, string(u)).Scan(&half); err != nil || half > 0 {
+		t.Errorf("%d items are in the wrong order, %v", half, err)
+	}
 }

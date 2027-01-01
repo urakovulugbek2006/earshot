@@ -25,10 +25,10 @@ export default function PlaylistPage() {
 
   const { playAll } = usePlayer();
   const playable = items.filter(isPlayable);
-  const playFrom = (itemId: string) =>
+  const playFrom = (itemId: string | null) =>
     playAll(
       playable.map((i) => i.track),
-      playable.findIndex((i) => i.id === itemId)
+      itemId === null ? null : playable.findIndex((i) => i.id === itemId)
     );
 
   const load = useCallback(async () => {
@@ -136,7 +136,7 @@ export default function PlaylistPage() {
                     <Button
                       variant="accent"
                       size="sm"
-                      onClick={() => playFrom((playable[0] as Item).id)}
+                      onClick={() => playFrom(null)}
                     >
                       Play all
                     </Button>

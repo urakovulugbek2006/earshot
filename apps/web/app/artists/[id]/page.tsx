@@ -97,7 +97,7 @@ function Tracks({ path }: { path: string }) {
   /** All of them, and not as many as happen to be on the page. */
   async function playThemAll() {
     setFailed(false);
-    if (tracks.more === null) return playAll(tracks.items ?? [], 0);
+    if (tracks.more === null) return playAll(tracks.items ?? [], null);
     setBusy(true);
     try {
       const all: Track[] = [];
@@ -110,7 +110,7 @@ function Tracks({ path }: { path: string }) {
         all.push(...page.items);
         cursor = page.nextCursor;
       } while (cursor !== null && all.length < MOST_IN_QUEUE);
-      playAll(all, 0);
+      playAll(all, null);
     } catch {
       setFailed(true);
     } finally {

@@ -15,8 +15,8 @@ var ErrNoNeighbour = errors.New("order: neither neighbour is in the list")
 // every few items put in the same gap, and the columns stop at 100.
 const MaxKeyLength = 40
 
-// List is a table whose rows are kept in order by sort_key, many lists to a
-// table. Its column has to be collated "C" and unique within a list.
+// List is a table whose rows are kept in order by a key, many lists to a table.
+// The key's column has to be collated "C" and unique within a list.
 //
 // The caller holds a lock on the list while it uses a key it was given: two
 // that asked at once would be given the same one.
@@ -24,6 +24,8 @@ type List struct {
 	Table string
 	// Of is the column that says which list a row is in.
 	Of string
+	// Key is the column with the key in it.
+	Key string
 }
 
 // Place is a free key right after one row, or right before the other. With
@@ -38,7 +40,7 @@ func (l List) Place(ctx context.Context, tx pgx.Tx, id string, after, before *st
 			return "", nil
 		}
 		err = tx.QueryRow(ctx,
-			`select sort_key from `+l.Table+` where `+l.Of+` = $1 and id = $2`, id, *row).Scan(&key)
+			`select `+l.Key+` from `+l.Table+` where `+l.Of+` = $1 and id = $2`, id, *row).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
@@ -61,12 +63,12 @@ func (l List) Place(ctx context.Context, tx pgx.Tx, id string, after, before *st
 		switch {
 		case lo != "":
 			err = tx.QueryRow(ctx,
-				`select coalesce(min(sort_key), '') from `+l.Table+`
-				  where `+l.Of+` = $1 and sort_key > $2`, id, lo).Scan(&hi)
+				`select coalesce(min(`+l.Key+`), '') from `+l.Table+`
+				  where `+l.Of+` = $1 and `+l.Key+` > $2`, id, lo).Scan(&hi)
 		default:
 			err = tx.QueryRow(ctx,
-				`select coalesce(max(sort_key), '') from `+l.Table+`
-				  where `+l.Of+` = $1 and ($2 = '' or sort_key < $2)`, id, hi).Scan(&lo)
+				`select coalesce(max(`+l.Key+`), '') from `+l.Table+`
+				  where `+l.Of+` = $1 and ($2 = '' or `+l.Key+` < $2)`, id, hi).Scan(&lo)
 		}
 		return Between(lo, hi), err
 	}
@@ -83,7 +85,7 @@ func (l List) Place(ctx context.Context, tx pgx.Tx, id string, after, before *st
 // respace gives every row of a list a fresh short key, in the same order.
 func (l List) respace(ctx context.Context, tx pgx.Tx, id string) error {
 	rows, err := tx.Query(ctx,
-		`select id::text from `+l.Table+` where `+l.Of+` = $1 order by sort_key`, id)
+		`select id::text from `+l.Table+` where `+l.Of+` = $1 order by `+l.Key, id)
 	if err != nil {
 		return err
 	}
@@ -94,11 +96,11 @@ func (l List) respace(ctx context.Context, tx pgx.Tx, id string) error {
 	// Out of the way first. The unique index is checked row by row, and a new
 	// key may be one that a later row still has. '~' is after every digit.
 	if _, err := tx.Exec(ctx,
-		`update `+l.Table+` set sort_key = '~' || id where `+l.Of+` = $1`, id); err != nil {
+		`update `+l.Table+` set `+l.Key+` = '~' || id where `+l.Of+` = $1`, id); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx,
-		`update `+l.Table+` i set sort_key = n.key
+		`update `+l.Table+` i set `+l.Key+` = n.key
 		   from unnest($1::uuid[], $2::text[]) as n (id, key) where i.id = n.id`, ids, Spread(len(ids)))
 	return err
 }

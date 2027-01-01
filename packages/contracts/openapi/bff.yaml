@@ -444,11 +444,35 @@ paths:
       description: |
         What pressing play in a playlist does. Ids of tracks that cannot be
         played are kept and come back with a null track.
+
+        If the queue is shuffled it stays so, and the answer is in the order
+        these will be played in.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/ReplaceQueue' }
+      responses:
+        '200':
+          description: The queue as it is now.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Queue' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+    patch:
+      tags: [playback]
+      summary: Shuffle the queue, or repeat it
+      operationId: setQueueMode
+      description: |
+        Kept with the queue and so the same on every device. Shuffling puts
+        everything in it in a new order, with tracks by one artist kept apart.
+        The order it was lined up in is kept beside that one and comes back when
+        shuffle is turned off. Asking for what it already is changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueueMode' }
       responses:
         '200':
           description: The queue as it is now.
@@ -1174,12 +1198,23 @@ components:
         addedBy: { type: ['string', 'null'], format: uuid, description: Who queued it. Shown in rooms. }
         addedAt: { type: string, format: date-time }
 
+    Repeat:
+      type: string
+      enum: ['off', 'all', 'one']
+      description: |
+        What the device that is playing does at the end of a track: goes on to
+        the next, goes round from the last to the first as well, or plays the
+        same one again.
+
     Queue:
       type: object
-      required: [id, items]
+      required: [id, shuffled, repeat, items]
       properties:
         id: { type: string, format: uuid }
+        shuffled: { type: boolean }
+        repeat: { $ref: '#/components/schemas/Repeat' }
         items:
+          description: In the order they are played in.
           type: array
           items: { $ref: '#/components/schemas/QueueItem' }
 
@@ -1188,6 +1223,23 @@ components:
       required: [trackIds]
       properties:
         trackIds: { type: array, minItems: 1, maxItems: 500, items: { type: string, format: uuid } }
+        first:
+          type: integer
+          minimum: 0
+          maximum: 499
+          description: Which of them to start with if the queue is shuffled, counted from 0.
+
+    QueueMode:
+      type: object
+      minProperties: 1
+      anyOf: [{ required: [shuffled] }, { required: [repeat] }]
+      properties:
+        shuffled: { type: boolean }
+        repeat: { $ref: '#/components/schemas/Repeat' }
+        first:
+          type: string
+          format: uuid
+          description: The item to start with when shuffling. What is playing, usually.
 
     AddQueueItem:
       type: object

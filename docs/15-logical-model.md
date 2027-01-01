@@ -180,6 +180,8 @@ generated from `duration_ms` and `segment_seconds`.
 | `id` | uuid | no | |
 | `user_id` | uuid | yes | no FK — different schema |
 | `room_id` | uuid | yes | no FK — different schema |
+| `shuffled` | boolean | no | default false |
+| `repeat` | text | no | check: `off`, `all`, `one`. Kept here, acted on by whoever is playing |
 | `created_at` | timestamptz | no | |
 
 Check `num_nonnulls(user_id, room_id) = 1` — Q5's answer, enforced rather than
@@ -193,12 +195,13 @@ per person.
 | `id` | uuid | no | |
 | `queue_id` | uuid | no | → `queues` |
 | `track_id` | uuid | no | no FK |
-| `sort_key` | text | no | fractional index |
+| `sort_key` | text | no | fractional index: the order things were lined up in |
+| `play_key` | text | yes | the same for the order they play in, while the queue is shuffled and only then ([ADR-0029](adr/0029-shuffle-is-a-second-order.md)) |
 | `added_by` | uuid | no | no FK. Needed for "who queued this" in rooms |
 | `added_at` | timestamptz | no | |
 
-Unique `(queue_id, sort_key)`. The same track twice in one queue is allowed —
-that is a feature, not a mistake.
+Unique `(queue_id, sort_key)` and `(queue_id, play_key)`. The same track twice
+in one queue is allowed — that is a feature, not a mistake.
 
 **`play_states`** — one row per user, which is what cross-device resume is
 
@@ -340,6 +343,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/catalog/migrations/0001_catalog.sql` | artists, albums, tracks, track_artists, tags, renditions, uploads, the outbox |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
+| `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |
 | `services/social/migrations/0001_social.sql` | rooms, chat, playlists, likes, follows, the outbox |
 
 The runner moved to `packages/migrate`, because four services cannot each own

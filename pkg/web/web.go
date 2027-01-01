@@ -57,8 +57,11 @@ func IsUUID(s string) bool {
 	return err == nil && len(s) == 36
 }
 
+// A full queue of 500 track ids, said twice: in order, and by artist.
+const maxBody = 64 << 10
+
 func Read(w http.ResponseWriter, r *http.Request, into any) error {
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(into) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(into) != nil {
 		return Invalid("That could not be read")
 	}
 	return nil

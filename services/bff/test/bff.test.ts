@@ -317,10 +317,16 @@ const lining =
     if (lined.down) throw new Error('timed out');
     return { ok: true, status, body: body(...args) };
   };
-const aQueue = () => ({ id: aPlaylist.id, items: lined.tracks.map(queued) });
+const aQueue = () => ({
+  id: aPlaylist.id,
+  shuffled: true,
+  repeat: 'off' as const,
+  items: lined.tracks.map(queued),
+});
 const fakePlayback: PlaybackClient = {
   queue: lining('queue', 200, aQueue),
   replaceQueue: lining('replaceQueue', 200, aQueue),
+  setMode: lining('setMode', 200, aQueue),
   clearQueue: lining('clearQueue', 204, () => null),
   addItem: lining('addItem', 201, () => queued(aTrack.id)),
   moveItem: lining('moveItem', 200, () => queued(aTrack.id)),
@@ -984,6 +990,7 @@ describe('the queue', () => {
     for (const [method, url] of [
       ['GET', `${API}/queue`],
       ['PUT', `${API}/queue`],
+      ['PATCH', `${API}/queue`],
       ['DELETE', `${API}/queue`],
       ['POST', `${API}/queue/items`],
       ['PATCH', item],
@@ -1001,14 +1008,16 @@ describe('the queue', () => {
   it('forwards who is asking, and what for', async () => {
     const to = { after: null, before: aTrack.id };
     const trackIds = [aTrack.id, aTrack.id];
-    await app.inject({ method: 'PUT', url: `${API}/queue`, headers, payload: { trackIds } });
+    await app.inject({ method: 'PUT', url: `${API}/queue`, headers, payload: { trackIds, first: 1 } });
+    await app.inject({ method: 'PATCH', url: `${API}/queue`, headers, payload: { repeat: 'one' } });
     await app.inject({ method: 'PATCH', url: item, headers, payload: to });
     await app.inject({ method: 'DELETE', url: item, headers });
     await app.inject({ method: 'DELETE', url: `${API}/queue`, headers });
     await app.inject({ method: 'PUT', url: `${API}/playback/state`, headers, payload: report });
     await app.inject({ url: `${API}/me/recently-played?limit=5`, headers });
     assert.deepEqual(lined.calls, [
-      ['replaceQueue', userId, { trackIds }],
+      ['replaceQueue', userId, { trackIds, first: 1, byArtist: [[aTrack.id]] }],
+      ['setMode', userId, { repeat: 'one' }],
       ['moveItem', userId, entry(aTrack.id).id, to],
       ['removeItem', userId, entry(aTrack.id).id],
       ['clearQueue', userId],
@@ -1022,6 +1031,7 @@ describe('the queue', () => {
       ['/queue', { trackIds: [] }],
       ['/queue', { trackIds: ['x'] }],
       ['/queue', { trackIds: Array(501).fill(aTrack.id) }],
+      ['/queue', { trackIds: [aTrack.id], first: -1 }],
       ['/playback/state', { ...report, itemId: null }],
       ['/playback/state', { ...report, positionMs: -1 }],
       ['/playback/state', { ...report, deviceId: 'laptop' }],
@@ -1031,6 +1041,29 @@ describe('the queue', () => {
       assert.equal(res.statusCode, 422, `${path} ${JSON.stringify(payload).slice(0, 80)}`);
     }
     assert.deepEqual(lined.calls, []);
+  });
+
+  it('says whose the tracks are when they are to be shuffled', async () => {
+    lined.tracks = [aTrack.id, withdrawn, aTrack.id];
+    const payload = { shuffled: true, first: entry(aTrack.id).id };
+    const ask = (body: object) =>
+      app.inject({ method: 'PATCH', url: `${API}/queue`, headers, payload: body });
+    const res = await ask(payload);
+    assert.deepEqual(lined.calls, [
+      ['queue', userId],
+      // A withdrawn one is nobody's as far as anyone here can tell.
+      ['setMode', userId, { ...payload, byArtist: [[aTrack.id]] }],
+    ]);
+    const { shuffled, repeat, items } = res.json();
+    assert.deepEqual([shuffled, repeat, items[0].track.title], [true, 'off', 'Qurultoy']);
+
+    lined.calls = [];
+    catalogIsDown = true;
+    assert.equal((await ask(payload)).statusCode, 503);
+    for (const wrong of [{}, { repeat: 'twice' }, { first: payload.first }]) {
+      assert.equal((await ask(wrong)).statusCode, 422, JSON.stringify(wrong));
+    }
+    assert.deepEqual(lined.calls, [['queue', userId]]);
   });
 
   it('puts the tracks in, wherever a queue item is answered', async () => {

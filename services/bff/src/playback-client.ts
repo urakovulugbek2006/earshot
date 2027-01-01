@@ -9,7 +9,12 @@ export type QueueEntry = {
   addedBy: string;
   addedAt: string;
 };
-export type Queue = { id: string; items: QueueEntry[] };
+export type Queue = {
+  id: string;
+  shuffled: boolean;
+  repeat: 'off' | 'all' | 'one';
+  items: QueueEntry[];
+};
 export type PlaybackState = {
   item: QueueEntry | null;
   positionMs: number;
@@ -21,6 +26,7 @@ export type PlaybackState = {
 export interface PlaybackClient {
   queue(userId: string): Promise<Answer<Queue>>;
   replaceQueue(userId: string, body: object): Promise<Answer<Queue>>;
+  setMode(userId: string, body: object): Promise<Answer<Queue>>;
   clearQueue(userId: string): Promise<Answer<null>>;
   addItem(userId: string, body: object): Promise<Answer<QueueEntry>>;
   moveItem(userId: string, itemId: string, to: object): Promise<Answer<QueueEntry>>;
@@ -36,6 +42,7 @@ export function httpPlaybackClient(baseUrl: string, timeoutMs = 2000): PlaybackC
   return {
     queue: (userId) => call('/queue', userId),
     replaceQueue: (userId, body) => call('/queue', userId, { method: 'PUT', body }),
+    setMode: (userId, body) => call('/queue', userId, { method: 'PATCH', body }),
     clearQueue: (userId) => call('/queue', userId, { method: 'DELETE' }),
     addItem: (userId, body) => call('/queue/items', userId, { method: 'POST', body }),
     moveItem: (userId, itemId, body) => call(at(itemId), userId, { method: 'PATCH', body }),

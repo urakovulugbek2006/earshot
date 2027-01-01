@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 28 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 29 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -136,6 +136,6 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 Built and tested end to end: accounts and sessions, upload → transcode →
 publish, the catalogue and playback, and listening rooms with reconnection,
 chat, names, moderation and metrics, spanning replicas through Redis; likes and
-playlists; artist pages and following; search; the queue, cross-device resume
-and recently played. Not built: album pages, genres, listen counts, shuffle and
-repeat, and the production deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.
+playlists; artist pages and following; search; the queue, shuffle, repeat,
+cross-device resume and recently played. Not built: album pages, genres, listen
+counts, and the production deployment. The current edge of the work is at the end of `docs/04-listening-rooms-design.md`.

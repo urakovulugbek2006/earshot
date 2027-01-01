@@ -238,7 +238,71 @@ try {
   check(same(await order(laptop, 5), [short, long, short, short, long]),
     'two pressed in a row are next to each other, ahead of the rest');
 
-  console.log('12. music without a queue');
+  console.log('12. shuffled, and as it was');
+  const lined = await order(laptop, 5);
+  const press = async (name) => {
+    const answer = laptop.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && r.url().endsWith('/queue')
+    );
+    await button(strip(laptop), name).click();
+    const { items: now } = await (await answer).json();
+    return now.map((i) => i.id);
+  };
+  const shown = (page) =>
+    page.locator('main li').evaluateAll((all) => all.findIndex((li) => li.ariaCurrent === 'true'));
+  const isOn = (n) =>
+    laptop.waitForFunction(
+      (at) => document.querySelectorAll('main li')[at]?.getAttribute('aria-current') === 'true',
+      n
+    );
+  const on = await shown(laptop);
+  const ids = await press('Shuffle');
+  await isOn(0);
+  check(on > 0, `what is on has gone from place ${on + 1} to the top`);
+  check((await button(strip(laptop), 'Shuffle').getAttribute('aria-pressed')) === 'true', 'and the button says so');
+  const mixed = await order(laptop, 5);
+  check(same([...mixed].sort(), [...lined].sort()), 'nothing is lost');
+  await shot(laptop, '42-shuffled');
+  await phone.goto(`${BASE}/queue`);
+  check(same(await order(phone, 5), mixed), 'the phone has the same order');
+  check((await button(strip(phone), 'Shuffle').getAttribute('aria-pressed')) === 'true', 'and says that it is shuffled');
+  await shot(phone, '43-phone-shuffled');
+  const back = await press('Shuffle');
+  await isOn(on);
+  check(!same(ids, back) && same(await order(laptop, 5), lined), 'the order it was lined up in comes back');
+
+  console.log('13. again, and round again');
+  const atTheEnd = async () => {
+    await laptop.locator('[data-testid="player"]').evaluate((el) => {
+      el.currentTime = el.duration - 1;
+    });
+    await laptop.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="player"]');
+      return !el.paused && el.currentTime < el.duration - 2;
+    });
+  };
+  await press('Repeat: off');
+  await press('Repeat: all');
+  await atTheEnd();
+  await playing(laptop, short);
+  check((await shown(laptop)) === on, 'one: the same item, from the start');
+  await button(laptop, 'Next track').click();
+  await isOn(on + 1);
+  check(true, 'but Next is the next one');
+  await press('Repeat: one');
+  await press('Repeat: off');
+  await laptop.getByRole('listitem').last().getByRole('button', { name: `Play ${long}` }).click();
+  await isOn(4);
+  await playing(laptop, long);
+  await atTheEnd();
+  await isOn(0);
+  await playing(laptop, short);
+  check(true, 'all: the first one comes after the last');
+  await laptop.reload();
+  await button(strip(laptop), 'Repeat: all').waitFor();
+  check(true, 'still, after a reload');
+
+  console.log('14. music without a queue');
   // Playback-svc is down, as far as this browser can tell.
   await laptop.route(/\/api\/v1\/(queue|playback)/, (r) => r.fulfill({ status: 503, body: '' }));
   await goTo(laptop, 'Catalogue');

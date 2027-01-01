@@ -18,7 +18,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Button, Num, StatusChip } from '@earshot/ui';
 
 import { ArtistLinks } from './artist-links';
-import { mmss, nextPlayable, queueFrom, type Item, type Track } from './library';
+import { isPlayable, mmss, nextPlayable, queueFrom, type Item, type Mode, type Track } from './library';
 import { RequestFailed, useSession } from './session';
 
 /** `itemId` is null until the queue has answered; `atMs` is where it was when this was said. */
@@ -35,6 +35,8 @@ type PlaybackState = {
   deviceId: string | null;
 };
 
+type Queue = Mode & { items: Item[] };
+
 type Ctx = {
   player: PlayerState;
   /** Null until it has been read. */
@@ -45,8 +47,11 @@ type Ctx = {
   finished: number;
   /** Right after what is playing, and now. The rest of the queue stays. */
   playNow(track: Track): void;
-  /** These become the queue, starting with the one at `at`. */
-  playAll(tracks: Track[], at: number): void;
+  /**
+   * These become the queue, starting with the one at `at`. Null is wherever it
+   * starts: the top, or anywhere if the queue is shuffled.
+   */
+  playAll(tracks: Track[], at: number | null): void;
   /** Something already in the queue. */
   playItem(item: Item & { track: Track }): void;
   toggle(): void;
@@ -67,6 +72,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const [player, setPlayer] = useState<PlayerState>({ status: 'idle' });
   const [queue, setQueue] = useState<Item[] | null>(null);
+  const [mode, setMode] = useState<Mode>({ shuffled: false, repeat: 'off' });
   const [trouble, setTrouble] = useState<string | null>(null);
   const [elsewhere, setElsewhere] = useState(false);
   const [finished, setFinished] = useState(0);
@@ -75,6 +81,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // state above is what was drawn last, which may be a moment behind.
   const now = useRef<PlayerState>(player);
   const items = useRef<Item[]>([]);
+  const how = useRef<Mode>(mode);
   const show = (state: PlayerState) => {
     now.current = state;
     setPlayer(state);
@@ -82,6 +89,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const lay = (list: Item[]) => {
     items.current = list;
     setQueue(list);
+  };
+  const playAs = (now: Mode) => {
+    how.current = now;
+    setMode(now);
+  };
+  const layAll = ({ items: list, shuffled, repeat }: Queue) => {
+    lay(list);
+    playAs({ shuffled, repeat });
   };
 
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -132,10 +147,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const readQueue = () =>
     inLine(async (turn) => {
-      const { items: list } = await ask<{ items: Item[] }>('/queue');
+      const all = await ask<Queue>('/queue');
       // Something was changed on the screen while this was on its way. That is
       // in line after it, and this answer does not have it.
-      if (turn === turns.current) lay(list);
+      if (turn === turns.current) layAll(all);
     }).catch(() => setTrouble('Could not reach the queue.'));
 
   // What "next" is after. Not the item being shown, which has no id yet while
@@ -160,12 +175,27 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return id;
   }
 
-  function change(list: Item[], path: string, method: string, body?: object) {
-    lay(list);
+  function save(request: (turn: number) => Promise<unknown>) {
     setTrouble(null);
-    void inLine(() => ask(path, method, body)).catch(async () => {
+    void inLine(request).catch(async () => {
       await readQueue();
       setTrouble('That was not saved. This is how the queue is now.');
+    });
+  }
+
+  function change(list: Item[], path: string, method: string, body?: object) {
+    lay(list);
+    save(() => ask(path, method, body));
+  }
+
+  function changeMode(to: Partial<Mode>) {
+    playAs({ ...how.current, ...to });
+    save(async (turn) => {
+      // What is on goes to the top, or shuffle would leave out as many tracks
+      // as happened to land above it.
+      const first = to.shuffled && place.current;
+      const all = await ask<Queue>('/queue', 'PATCH', { ...to, ...(first && { first }) });
+      if (turn === turns.current) layAll(all);
     });
   }
 
@@ -303,7 +333,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // Back is to the start of this one first, the way it has been since CDs.
     if (way === 'previous' && positionMs() > 3000) return seek(0);
     const list = way === 'next' ? items.current : [...items.current].reverse();
-    const to = nextPlayable(list, (i) => i.id === was.itemId);
+    // Asked for another one, and so "one" does not hold it here.
+    const to = nextPlayable(list, (i) => i.id === was.itemId, how.current.repeat === 'all');
     if (to) playItem(to);
     else if (way === 'previous') seek(0);
   }
@@ -316,18 +347,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     else void start(track, add(track, 'now'));
   }
 
-  function playAll(all: Track[], from: number) {
-    const { tracks, at } = queueFrom(all, from);
+  function playAll(all: Track[], from: number | null) {
+    const anywhere = how.current.shuffled ? Math.floor(Math.random() * all.length) : 0;
+    const { tracks, at } = queueFrom(all, from ?? anywhere);
     const track = tracks[at];
     if (track === undefined) return;
     if (session.status === 'anonymous') return void start(track, '');
     void start(
       track,
       inLine(async () => {
-        const body = { trackIds: tracks.map((t) => t.id) };
-        const { items: list } = await ask<{ items: Item[] }>('/queue', 'PUT', body);
-        lay(list);
-        place.current = (list[at] as Item).id;
+        const body = { trackIds: tracks.map((t) => t.id), first: at };
+        const all = await ask<Queue>('/queue', 'PUT', body);
+        layAll(all);
+        // Shuffled, the one that was started is at the top.
+        place.current = (all.items[all.shuffled ? 0 : at] as Item).id;
         return place.current;
       })
     );
@@ -413,6 +446,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       items.current = [];
       place.current = null;
       setQueue(null);
+      playAs({ shuffled: false, repeat: 'off' });
       setTrouble(null);
     };
     // Everything in here reads what it needs from the refs.
@@ -463,6 +497,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         <Strip
           player={player}
           audio={audio}
+          mode={mode}
+          onMode={changeMode}
           note={trouble ?? (elsewhere ? 'Playing on another device. Play moves it here.' : null)}
           onToggle={() => void toggle()}
           onSkip={skip}
@@ -486,7 +522,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           const was = now.current;
           if (!('track' in was)) return;
           report({ finished: true, isPlaying: false });
-          const next = nextPlayable(items.current, (i) => i.id === was.itemId);
+          const { repeat } = how.current;
+          const isIt = (i: Item) => i.id === was.itemId;
+          const next =
+            repeat === 'one'
+              ? items.current.filter(isPlayable).find(isIt)
+              : nextPlayable(items.current, isIt, repeat === 'all');
           // Not a press of play: if another device has taken over since, this
           // one finds out instead of taking it back.
           if (next) void start(next.track, next.id, { take: false });
@@ -504,9 +545,13 @@ export function usePlayer(): Ctx {
   return ctx;
 }
 
+const AFTER = { off: 'all', all: 'one', one: 'off' } as const;
+
 function Strip({
   player,
   audio,
+  mode,
+  onMode,
   note,
   onToggle,
   onSkip,
@@ -514,6 +559,8 @@ function Strip({
 }: {
   player: Exclude<PlayerState, { status: 'idle' }>;
   audio: { current: HTMLAudioElement | null };
+  mode: Mode;
+  onMode: (to: Partial<Mode>) => void;
   note: string | null;
   onToggle: () => void;
   onSkip: (way: 'next' | 'previous') => void;
@@ -587,6 +634,15 @@ function Strip({
           Queue
         </Link>
         <div className="flex basis-full items-center gap-3 text-[11px]">
+          <Button
+            size="sm"
+            variant={mode.shuffled ? 'ghost' : 'quiet'}
+            aria-label="Shuffle"
+            aria-pressed={mode.shuffled}
+            onClick={() => onMode({ shuffled: !mode.shuffled })}
+          >
+            <span className="text-[15px] leading-none">⇄</span>
+          </Button>
           <Num tone="muted">
             <span data-testid="position">{mmss(at)}</span>
           </Num>
@@ -607,6 +663,16 @@ function Strip({
             onBlur={letGo}
           />
           <Num tone="muted">{mmss(track.durationMs)}</Num>
+          {/* Three states, which aria-pressed does not have, so the name says which. */}
+          <Button
+            size="sm"
+            variant={mode.repeat === 'off' ? 'quiet' : 'ghost'}
+            aria-label={`Repeat: ${mode.repeat}`}
+            onClick={() => onMode({ repeat: AFTER[mode.repeat] })}
+          >
+            <span className="text-[15px] leading-none">↻</span>
+            {mode.repeat === 'one' && '1'}
+          </Button>
         </div>
         {player.status === 'error' && (
           <p role="alert" data-testid="player-error" className="basis-full text-[11.5px] text-error">

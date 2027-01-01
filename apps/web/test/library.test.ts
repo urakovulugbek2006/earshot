@@ -36,6 +36,11 @@ describe('what plays next', () => {
   it('is nothing after the last one', () => assert.equal(next('3'), undefined));
   it('is nothing when what was playing has been taken off the list', () =>
     assert.equal(next('gone'), undefined));
+  it('is the first one again when it goes round', () => {
+    const round = (id: string, list = items) => nextPlayable(list, (i) => i.id === id, true)?.id;
+    assert.deepEqual([round('1'), round('3'), round('gone')], ['3', '1', undefined]);
+    assert.equal(round('3', items.slice(1)), '3');
+  });
 });
 
 describe('a long list made into a queue', () => {

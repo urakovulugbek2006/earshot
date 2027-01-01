@@ -29,7 +29,7 @@ var (
 // A playlist is read whole, so there has to be a whole that is not too big.
 const MaxItems = 500
 
-var items = order.List{Table: "social.playlist_items", Of: "playlist_id"}
+var items = order.List{Table: "social.playlist_items", Of: "playlist_id", Key: "sort_key"}
 
 type Playlist struct {
 	ID          string

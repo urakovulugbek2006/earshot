@@ -45,14 +45,25 @@ export function neighbours(items: readonly { id: string }[], id: string) {
   return { after: items[at - 1]?.id ?? null, before: items[at + 1]?.id ?? null };
 }
 
-/** The next one down that can be played, passing over the withdrawn. */
+/**
+ * How the queue is played. playback-svc keeps both. It does the shuffling as
+ * well, so that the order is the same on every device, and the repeating is
+ * done here, by the one that hears a track end.
+ */
+export type Mode = { shuffled: boolean; repeat: 'off' | 'all' | 'one' };
+
+/**
+ * The next one down that can be played, passing over the withdrawn. Round and
+ * round if asked, and then a track with nothing else beside it follows itself.
+ */
 export function nextPlayable<T extends { track: Track | null }>(
   items: readonly T[],
-  isCurrent: (item: T) => boolean
+  isCurrent: (item: T) => boolean,
+  round = false
 ): (T & { track: Track }) | undefined {
   const at = items.findIndex(isCurrent);
   if (at === -1) return undefined;
-  return items.slice(at + 1).find(isPlayable);
+  return [...items.slice(at + 1), ...(round ? items.slice(0, at + 1) : [])].find(isPlayable);
 }
 
 /** What playback-svc takes. */

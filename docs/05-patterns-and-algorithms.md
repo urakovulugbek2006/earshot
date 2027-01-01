@@ -149,6 +149,9 @@ complaint is real with a histogram, then implement artist-aware spreading
 (Spotify published their approach). This is a perfect lesson in *the correct
 algorithm being the wrong answer*.
 
+**Built for the queue** in `services/playback/internal/queue/shuffle.go`, and
+measured in [notes/shuffle.md](notes/shuffle.md).
+
 ### Everything else, by week
 
 | Week | Problem | Technique | Data structure |

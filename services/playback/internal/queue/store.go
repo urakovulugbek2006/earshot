@@ -8,6 +8,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,14 +42,36 @@ const (
 type Item struct {
 	ID      string
 	TrackID string
+	// SortKey is where it is in the order the queue is played in.
 	SortKey string
 	AddedBy string
 	AddedAt time.Time
 }
 
-const itemColumns = `i.id, i.track_id, i.sort_key, i.added_by, i.added_at`
+// Mode is how a queue is played.
+type Mode struct {
+	Shuffled bool
+	// Repeat is "off", "all" or "one". It is kept here and acted on by whoever
+	// is playing, which is the one that knows when a track has ended.
+	Repeat string
+}
 
-var items = order.List{Table: "playback.queue_items", Of: "queue_id"}
+type Queue struct {
+	ID    string
+	Mode  Mode
+	Items []Item
+}
+
+// An item of a shuffled queue has a second key, and that is the one to go by.
+const (
+	byPlay      = `coalesce(i.play_key, i.sort_key)`
+	itemColumns = `i.id, i.track_id, ` + byPlay + `, i.added_by, i.added_at`
+)
+
+var (
+	lined    = order.List{Table: "playback.queue_items", Of: "queue_id", Key: "sort_key"}
+	shuffled = order.List{Table: "playback.queue_items", Of: "queue_id", Key: "play_key"}
+)
 
 type Store struct{ pool *pgxpool.Pool }
 
@@ -60,77 +83,149 @@ type querier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// queueOf is somebody's queue, which everybody has without asking for one.
-func queueOf(ctx context.Context, q querier, user string) (id string, err error) {
-	const find = `select id from playback.queues where user_id = $1`
-	err = q.QueryRow(ctx, find, user).Scan(&id)
+// queueOf is somebody's queue without what is in it. Everybody has one without
+// asking. The lock is what to add to the query to get one, if anything.
+func queueOf(ctx context.Context, q querier, user, lock string) (Queue, error) {
+	var found Queue
+	find := func() error {
+		return q.QueryRow(ctx, `select id, shuffled, repeat from playback.queues where user_id = $1 `+lock, user).
+			Scan(&found.ID, &found.Mode.Shuffled, &found.Mode.Repeat)
+	}
+	err := find()
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return id, err
+		return found, err
 	}
 	if _, err := q.Exec(ctx, `insert into playback.queues (user_id) values ($1)
 		on conflict (user_id) where user_id is not null do nothing`, user); err != nil {
-		return "", err
+		return Queue{}, err
 	}
-	return id, q.QueryRow(ctx, find, user).Scan(&id)
+	return found, find()
 }
 
 func itemsOf(ctx context.Context, q querier, queue string) ([]Item, error) {
 	rows, err := q.Query(ctx, `select `+itemColumns+` from playback.queue_items i
-		where i.queue_id = $1 order by i.sort_key`, queue)
+		where i.queue_id = $1 order by `+byPlay, queue)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
 }
 
-func (s *Store) Get(ctx context.Context, user string) (id string, found []Item, err error) {
-	if id, err = queueOf(ctx, s.pool, user); err != nil {
-		return "", nil, err
+func (s *Store) Get(ctx context.Context, user string) (Queue, error) {
+	q, err := queueOf(ctx, s.pool, user, "")
+	if err != nil {
+		return Queue{}, err
 	}
-	found, err = itemsOf(ctx, s.pool, id)
-	return id, found, err
+	q.Items, err = itemsOf(ctx, s.pool, q.ID)
+	return q, err
 }
 
 // edit runs fn with somebody's queue locked, because two of their devices may
 // be at it at once and must not be given the same key.
-func (s *Store) edit(ctx context.Context, user string, fn func(tx pgx.Tx, queue string) error) error {
+func (s *Store) edit(ctx context.Context, user string, fn func(tx pgx.Tx, q Queue) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		id, err := queueOf(ctx, tx, user)
+		q, err := queueOf(ctx, tx, user, "for update")
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select from playback.queues where id = $1 for update`, id); err != nil {
-			return err
-		}
-		return fn(tx, id)
+		return fn(tx, q)
 	})
 }
 
-// Replace puts these tracks in the queue in place of whatever was there.
-func (s *Store) Replace(ctx context.Context, user string, tracks []string) (id string, now []Item, err error) {
-	err = s.edit(ctx, user, func(tx pgx.Tx, queue string) error {
-		id = queue
-		if _, err := tx.Exec(ctx, `delete from playback.queue_items where queue_id = $1`, queue); err != nil {
+// Replace puts these tracks in the queue in place of whatever was there. If it
+// is shuffled, so are they, except that the one at first is played first.
+func (s *Store) Replace(ctx context.Context, user string, tracks []string, first int, by Artists) (now Queue, err error) {
+	err = s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
+		if _, err := tx.Exec(ctx, `delete from playback.queue_items where queue_id = $1`, q.ID); err != nil {
 			return err
+		}
+		keys := order.Spread(len(tracks))
+		var play []*string
+		if q.Mode.Shuffled {
+			play = make([]*string, len(tracks))
+			for at, track := range shuffle(by.of(tracks), first) {
+				play[track] = &keys[at]
+			}
 		}
 		if _, err := tx.Exec(ctx,
-			`insert into playback.queue_items (queue_id, track_id, sort_key, added_by)
-			 select $1, n.track, n.key, $2 from unnest($3::uuid[], $4::text[]) as n (track, key)`,
-			queue, user, tracks, order.Spread(len(tracks))); err != nil {
+			`insert into playback.queue_items (queue_id, track_id, sort_key, play_key, added_by)
+			 select $1, n.track, n.key, n.play, $2
+			   from unnest($3::uuid[], $4::text[], $5::text[]) as n (track, key, play)`,
+			q.ID, user, tracks, keys, play); err != nil {
 			return err
 		}
-		now, err = itemsOf(ctx, tx, queue)
+		now = q
+		now.Items, err = itemsOf(ctx, tx, q.ID)
 		return err
 	})
-	return id, now, err
+	return now, err
+}
+
+// Artists is whose the tracks are, by track. Nothing here knows, so whoever
+// asks for a shuffle says. One it leaves out is taken to be somebody else's.
+type Artists map[string]string
+
+func (by Artists) of(tracks []string) []string {
+	artists := make([]string, len(tracks))
+	for i, track := range tracks {
+		if artists[i] = by[track]; artists[i] == "" {
+			artists[i] = track
+		}
+	}
+	return artists
+}
+
+// SetRepeat and SetShuffled leave the rest of the mode alone, so that two
+// devices changing one each do not undo each other.
+func (s *Store) SetRepeat(ctx context.Context, user, repeat string) error {
+	return s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
+		_, err := tx.Exec(ctx, `update playback.queues set repeat = $2 where id = $1`, q.ID, repeat)
+		return err
+	})
+}
+
+// SetShuffled shuffles the queue with the item first at the top of it, or puts
+// it back into the order it was lined up in. A shuffled queue is not shuffled
+// again: that the other device asked too does not mean twice.
+//
+// All of it is shuffled and not only what is still to come. A playlist started
+// in the middle has tracks above that one which nobody has heard.
+func (s *Store) SetShuffled(ctx context.Context, user string, on bool, first string, by Artists) error {
+	return s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
+		if q.Mode.Shuffled == on {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `update playback.queues set shuffled = $2 where id = $1`, q.ID, on); err != nil {
+			return err
+		}
+		if !on {
+			_, err := tx.Exec(ctx, `update playback.queue_items set play_key = null where queue_id = $1`, q.ID)
+			return err
+		}
+		found, err := itemsOf(ctx, tx, q.ID)
+		if err != nil {
+			return err
+		}
+		tracks, ids := make([]string, len(found)), make([]string, len(found))
+		for i, item := range found {
+			tracks[i] = item.TrackID
+		}
+		at := slices.IndexFunc(found, func(i Item) bool { return i.ID == first })
+		for i, from := range shuffle(by.of(tracks), at) {
+			ids[i] = found[from].ID
+		}
+		_, err = tx.Exec(ctx, `update playback.queue_items i set play_key = n.key
+			  from unnest($1::uuid[], $2::text[]) as n (id, key) where i.id = n.id`, ids, order.Spread(len(ids)))
+		return err
+	})
 }
 
 // Clear takes out everything except what is playing.
 func (s *Store) Clear(ctx context.Context, user string) error {
-	return s.edit(ctx, user, func(tx pgx.Tx, queue string) error {
+	return s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
 		_, err := tx.Exec(ctx, `delete from playback.queue_items where queue_id = $1 and id not in
 			(select queue_item_id from playback.play_states where user_id = $2 and queue_item_id is not null)`,
-			queue, user)
+			q.ID, user)
 		return err
 	})
 }
@@ -138,14 +233,23 @@ func (s *Store) Clear(ctx context.Context, user string) error {
 // Add puts a track after another item, or at the end if after is nil.
 func (s *Store) Add(ctx context.Context, user, track string, after *string) (Item, error) {
 	item := Item{TrackID: track, AddedBy: user}
-	err := s.edit(ctx, user, func(tx pgx.Tx, queue string) error {
-		key, err := place(ctx, tx, queue, after, nil)
+	err := s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
+		key, err := place(ctx, tx, lined, q, after, nil)
 		if err != nil {
 			return err
 		}
+		var play *string
+		if q.Mode.Shuffled {
+			// After the same one in both orders. "Next" is next, shuffled or not.
+			key, err := place(ctx, tx, shuffled, q, after, nil)
+			if err != nil {
+				return err
+			}
+			play = &key
+		}
 		var count int
 		if err := tx.QueryRow(ctx,
-			`select count(*) from playback.queue_items where queue_id = $1`, queue).Scan(&count); err != nil {
+			`select count(*) from playback.queue_items where queue_id = $1`, q.ID).Scan(&count); err != nil {
 			return err
 		}
 		if count >= MaxItems {
@@ -156,7 +260,8 @@ func (s *Store) Add(ctx context.Context, user, track string, after *string) (Ite
 				select i.id from playback.queue_items i
 				  join playback.play_states s on s.user_id = $2
 				  join playback.queue_items c on c.id = s.queue_item_id
-				 where i.queue_id = $1 and i.sort_key < c.sort_key order by i.sort_key limit 1)`, queue, user)
+				 where i.queue_id = $1 and `+byPlay+` < coalesce(c.play_key, c.sort_key)
+				 order by `+byPlay+` limit 1)`, q.ID, user)
 			if err != nil {
 				return err
 			}
@@ -165,31 +270,36 @@ func (s *Store) Add(ctx context.Context, user, track string, after *string) (Ite
 			}
 		}
 		return tx.QueryRow(ctx,
-			`insert into playback.queue_items (queue_id, track_id, sort_key, added_by) values ($1, $2, $3, $4)
-			 returning id, sort_key, added_at`, queue, track, key, user).Scan(&item.ID, &item.SortKey, &item.AddedAt)
+			`insert into playback.queue_items as i (queue_id, track_id, sort_key, play_key, added_by)
+			 values ($1, $2, $3, $4, $5) returning id, `+byPlay+`, added_at`, q.ID, track, key, play, user).Scan(&item.ID, &item.SortKey, &item.AddedAt)
 	})
 	return item, err
 }
 
 func (s *Store) Move(ctx context.Context, user, itemID string, after, before *string) (Item, error) {
 	var item Item
-	err := s.edit(ctx, user, func(tx pgx.Tx, queue string) error {
-		key, err := place(ctx, tx, queue, after, before)
+	err := s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
+		// Only the order that is on the screen. The other is as it was left.
+		list := lined
+		if q.Mode.Shuffled {
+			list = shuffled
+		}
+		key, err := place(ctx, tx, list, q, after, before)
 		if err != nil {
 			return err
 		}
 		item, err = scanItem(tx.QueryRow(ctx,
-			`update playback.queue_items i set sort_key = $3 where i.id = $2 and i.queue_id = $1
-			 returning `+itemColumns, queue, itemID, key))
+			`update playback.queue_items i set `+list.Key+` = $3 where i.id = $2 and i.queue_id = $1
+			 returning `+itemColumns, q.ID, itemID, key))
 		return err
 	})
 	return item, err
 }
 
 func (s *Store) Remove(ctx context.Context, user, itemID string) error {
-	return s.edit(ctx, user, func(tx pgx.Tx, queue string) error {
+	return s.edit(ctx, user, func(tx pgx.Tx, q Queue) error {
 		tag, err := tx.Exec(ctx,
-			`delete from playback.queue_items where id = $2 and queue_id = $1`, queue, itemID)
+			`delete from playback.queue_items where id = $2 and queue_id = $1`, q.ID, itemID)
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
@@ -197,8 +307,8 @@ func (s *Store) Remove(ctx context.Context, user, itemID string) error {
 	})
 }
 
-func place(ctx context.Context, tx pgx.Tx, queue string, after, before *string) (string, error) {
-	key, err := items.Place(ctx, tx, queue, after, before)
+func place(ctx context.Context, tx pgx.Tx, list order.List, q Queue, after, before *string) (string, error) {
+	key, err := list.Place(ctx, tx, q.ID, after, before)
 	if errors.Is(err, order.ErrNoNeighbour) {
 		return "", ErrNotFound
 	}
