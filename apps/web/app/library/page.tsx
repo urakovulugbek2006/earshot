@@ -25,6 +25,9 @@ export default function Library() {
             <p className="mt-1 text-[11.5px] text-muted">What you kept.</p>
           </div>
           <div className="flex gap-2">
+            <Link href="/upload">
+              <Button variant="ghost">Upload</Button>
+            </Link>
             <Link href="/queue">
               <Button variant="ghost">Queue</Button>
             </Link>

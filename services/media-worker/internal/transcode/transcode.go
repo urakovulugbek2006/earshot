@@ -14,10 +14,12 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +41,21 @@ const (
 	MinDuration = 1 * time.Second
 	MaxDuration = 30 * time.Minute
 )
+
+// Refused is a file we do not want, said in words for whoever sent it. Any
+// other error is ours to read: it can quote the file, or say where we keep
+// things.
+type Refused string
+
+func (r Refused) Error() string { return string(r) }
+
+// formats is what docs/08 says can be uploaded, by the names ffmpeg has for it.
+//
+// Left to guess, ffmpeg reads playlists too, and a playlist is a list of other
+// files to open: ours, or anything the worker can reach over the network. What
+// came back would be published as a track. Recent versions turn most of them away
+// by themselves, and which version is installed is not what should decide it.
+var formats = []string{"-format_whitelist", "mp3,flac,wav,mov", "-protocol_whitelist", "file"}
 
 // Info is what the source file turned out to be.
 type Info struct {
@@ -79,14 +96,18 @@ type ffprobeOutput struct {
 // hostile upload is to spend as little as possible deciding to reject it.
 func Probe(ctx context.Context, path string) (Info, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe",
-		"-v", "error",
-		"-show_format", "-show_streams",
-		"-of", "json", path)
+		slices.Concat(formats, []string{"-v", "error",
+			"-show_format", "-show_streams",
+			"-of", "json", path})...)
 	out, err := cmd.Output()
-	if err != nil {
-		// Not a diagnosis to hand a user: ffprobe's stderr can quote parts of
-		// the file. The caller turns this into "we could not read that".
-		return Info{}, fmt.Errorf("ffprobe failed: %w", err)
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return Info{}, fmt.Errorf("ffprobe was stopped: %w", ctx.Err())
+	case errors.As(err, &exit):
+		return Info{}, Refused("That is not an MP3, FLAC, WAV or M4A file we can read")
+	case err != nil:
+		return Info{}, fmt.Errorf("ffprobe did not run: %w", err)
 	}
 
 	var probed ffprobeOutput
@@ -111,25 +132,25 @@ func Probe(ctx context.Context, path string) (Info, error) {
 			// else means this is a video file, and a music service that
 			// quietly accepts video is a video service with extra steps.
 			if s.Disposition.AttachedPic == 0 {
-				return Info{}, fmt.Errorf("that looks like video, not audio")
+				return Info{}, Refused("That looks like video, not audio")
 			}
 		}
 	}
 	if !found {
-		return Info{}, fmt.Errorf("no audio in that file")
+		return Info{}, Refused("There is no audio in that file")
 	}
 
 	seconds, err := strconv.ParseFloat(strings.TrimSpace(probed.Format.Duration), 64)
 	if err != nil {
-		return Info{}, fmt.Errorf("the file does not say how long it is")
+		return Info{}, Refused("That file does not say how long it is")
 	}
 	info.Duration = time.Duration(seconds * float64(time.Second))
 
 	switch {
 	case info.Duration < MinDuration:
-		return Info{}, fmt.Errorf("that is shorter than a second")
+		return Info{}, Refused("That is shorter than a second")
 	case info.Duration > MaxDuration:
-		return Info{}, fmt.Errorf("that is longer than %v", MaxDuration)
+		return Info{}, Refused(fmt.Sprintf("That is longer than %.0f minutes", MaxDuration.Minutes()))
 	}
 	return info, nil
 }
@@ -161,14 +182,14 @@ func Run(ctx context.Context, src, trackID string, store storage.Store) ([]Rendi
 			return nil, err
 		}
 
-		cmd := exec.CommandContext(ctx, "ffmpeg",
+		cmd := exec.CommandContext(ctx, "ffmpeg", slices.Concat(formats, []string{
 			"-nostdin", "-hide_banner", "-loglevel", "error",
 			"-i", src,
 			// Audio only. -vn drops cover art, which otherwise ends up as a
 			// video stream inside every segment.
 			"-vn",
 			"-c:a", "aac", "-profile:a", "aac_low",
-			"-b:a", strconv.Itoa(kbps)+"k",
+			"-b:a", strconv.Itoa(kbps) + "k",
 			"-ar", "48000", "-ac", "2",
 			"-f", "hls",
 			"-hls_time", strconv.Itoa(SegmentSeconds),
@@ -176,7 +197,7 @@ func Run(ctx context.Context, src, trackID string, store storage.Store) ([]Rendi
 			"-hls_list_size", "0",
 			"-hls_segment_filename", filepath.Join(dir, "s%04d.ts"),
 			filepath.Join(dir, "index.m3u8"),
-		)
+		})...)
 		if stderr, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("ffmpeg failed at %dk: %w: %s", kbps, err, trim(stderr))
 		}

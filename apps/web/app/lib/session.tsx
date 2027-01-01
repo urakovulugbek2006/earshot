@@ -64,6 +64,8 @@ type Ctx = {
   signOut(): Promise<void>;
   /** Calls the API with the access token, refreshing once if it has expired. */
   authedFetch(path: string, init?: RequestInit): Promise<Response>;
+  /** POSTs a file, saying as it goes what share of it has gone. */
+  sendFile(path: string, file: Blob, onSent: (share: number) => void): Promise<Response>;
 };
 
 const SessionContext = createContext<Ctx | null>(null);
@@ -71,7 +73,7 @@ const SessionContext = createContext<Ctx | null>(null);
 /** Same origin: next.config.ts rewrites /api/v1 to the BFF, so the cookie just works. */
 const API = '/api/v1';
 
-async function readProblem(res: Response): Promise<Problem> {
+export async function readProblem(res: Response): Promise<Problem> {
   try {
     return (await res.json()) as Problem;
   } catch {
@@ -93,12 +95,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ status: 'anonymous' });
   }, []);
 
-  /** Trades the httpOnly cookie for a fresh access token. */
-  const refresh = useCallback(async (): Promise<boolean> => {
-    const res = await fetch(`${API}/auth/refresh`, { method: 'POST' });
-    if (!res.ok) return false;
-    adopt(await res.json());
-    return true;
+  /**
+   * Trades the httpOnly cookie for a fresh access token.
+   *
+   * One trade at a time, shared by whoever needs it. A page that asks for four
+   * lists finds out four times over that the token has expired, and a cookie
+   * that is traded twice looks stolen: identity ends the session.
+   */
+  const trade = useRef<Promise<boolean> | null>(null);
+  const refresh = useCallback((): Promise<boolean> => {
+    trade.current ??= (async () => {
+      const res = await fetch(`${API}/auth/refresh`, { method: 'POST' });
+      if (!res.ok) return false;
+      adopt(await res.json());
+      return true;
+    })().finally(() => {
+      trade.current = null;
+    });
+    return trade.current;
   }, [adopt]);
 
   useEffect(() => {
@@ -156,6 +170,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [refresh, forget]
   );
 
+  const sendFile = useCallback(
+    async (path: string, file: Blob, onSent: (share: number) => void) => {
+      // Before, and not after a 401 like everything else: after, the whole file
+      // has gone for nothing and goes again.
+      if (!(await refresh())) {
+        forget();
+        return new Response(null, { status: 401 });
+      }
+      // Not fetch, which does not say how much of a body has gone.
+      return new Promise<Response>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${API}${path}`);
+        xhr.setRequestHeader('authorization', `Bearer ${token.current}`);
+        xhr.upload.onprogress = (e) => onSent(e.loaded / e.total);
+        xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status }));
+        xhr.onerror = () => reject(new Error('the connection was lost'));
+        xhr.send(file);
+      });
+    },
+    [refresh, forget]
+  );
+
   const value = useMemo<Ctx>(
     () => ({
       state,
@@ -189,8 +225,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       },
 
       authedFetch,
+      sendFile,
     }),
-    [state, open, forget, authedFetch]
+    [state, open, forget, authedFetch, sendFile]
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

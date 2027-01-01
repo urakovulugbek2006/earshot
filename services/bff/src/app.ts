@@ -26,6 +26,7 @@ import { registerLibrary } from './library.ts';
 import { registerPlayback } from './playback.ts';
 import type { PlaybackClient } from './playback-client.ts';
 import type { LibraryClient, SocialClient } from './social-client.ts';
+import { registerUploads } from './uploads.ts';
 import { makeJoin } from './with-tracks.ts';
 
 export const REFRESH_COOKIE = 'earshot_refresh';
@@ -122,7 +123,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     const answer = await then(req.earshotUser as string);
     if (!answer.ok) return passThrough(reply, answer);
     if (answer.status === 204) return reply.code(204).send();
-    return reply.code(answer.status === 201 ? 201 : 200).send(answer.body);
+    return reply.code(answer.status).send(answer.body);
   };
 
   /* ── auth ──────────────────────────────────────────────────────────── */
@@ -426,6 +427,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     requireSession,
     forward,
   });
+  registerUploads(app, { catalog: deps.catalog, requireSession, forward });
   registerPlayback(app, { playback: deps.playback, join, requireSession, forward });
 
   /* ── rooms ─────────────────────────────────────────────────────────── */

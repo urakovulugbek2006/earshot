@@ -138,8 +138,10 @@ graph TB
 4. **Every inter-service call carries the trace context and the caller identity.**
    Internal mTLS in k3s, service tokens before that.
 5. **Media bytes never pass through the application tier.** Clients get a signed
-   URL and fetch from MinIO/CDN directly. Uploads go direct to MinIO with a
-   presigned PUT.
+   URL and fetch from MinIO/CDN directly. Uploads were to go direct to MinIO with
+   a presigned PUT; until there is a bucket they go through the BFF, which passes
+   them on without keeping them
+   ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)).
 
 ### Deliberate "wrong" choices, documented
 

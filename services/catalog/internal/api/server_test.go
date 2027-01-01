@@ -85,6 +85,7 @@ func newAPI(t *testing.T, media storage.Store) *api.Server {
 	s := api.New(store.New(pool), media)
 	s.Signing = []byte(testSecret)
 	s.MediaBase = "http://media.test"
+	s.Uploaders, _ = api.ParseUploaders("*")
 	return s
 }
 

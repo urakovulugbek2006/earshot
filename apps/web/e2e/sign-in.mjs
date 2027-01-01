@@ -87,6 +87,30 @@ try {
   await page.getByText('session open').waitFor({ timeout: 10000 });
   check(true, 'the account created a moment ago still works');
   await shot('04-signed-in-again');
+
+  console.log('7. a page that asks for several things at once when the token runs out');
+  // Each of them is told that it has, as the BFF would fifteen minutes later,
+  // and each then wants a new one. The cookie can be traded once.
+  const refused = new Set();
+  let trades = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith('/auth/refresh')) trades++;
+  });
+  await page.route('**/api/v1/me/**', async (route) => {
+    const url = route.request().url();
+    if (refused.has(url)) return route.continue();
+    refused.add(url);
+    return route.fulfill({ status: 401, contentType: 'application/problem+json', body: '{"code":"session_expired"}' });
+  });
+  await page.getByRole('link', { name: 'Listen' }).click();
+  await page.getByRole('link', { name: 'Library' }).click();
+  await page.getByText('No playlists yet.').waitFor({ timeout: 10000 });
+  await page.getByText('Nobody yet.').waitFor({ timeout: 10000 });
+  check(refused.size >= 4 && trades === 1, `${refused.size} refusals make one trade (saw ${trades})`);
+  await page.unroute('**/api/v1/me/**');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByText('No playlists yet.').waitFor({ timeout: 10000 });
+  check(true, 'and the session is still there');
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot('99-failure');

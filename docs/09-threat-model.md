@@ -94,7 +94,9 @@ data. A BFF that decides permissions can be talked into deciding wrongly.
 | Threat | Control |
 |---|---|
 | Upload of a crafted file that exploits the decoder | **Re-encode everything.** The worker already transcodes to HLS/AAC — so the original is never served, and a polyglot or malformed container dies in ffmpeg instead of in a user's browser. The security property is free |
-| `Content-Type: audio/mpeg` on a file that is not audio | Sniff the magic bytes; never trust the declared type |
+| `Content-Type: audio/mpeg` on a file that is not audio | Nobody looks at the declared type. ffmpeg goes by the content, and is allowed four formats |
+| A playlist uploaded as a song, naming files on the worker or addresses inside the network for ffmpeg to open and publish | The same list of formats, and no protocol but `file` |
+| Half a file, from a connection that broke, published as a whole one | The BFF breaks the connection onwards instead of ending it ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)) |
 | Upload bomb (10 GB "song") | Hard size cap before the body is read, plus a duration cap after probe |
 | Segment leeching | See decision S1 below |
 

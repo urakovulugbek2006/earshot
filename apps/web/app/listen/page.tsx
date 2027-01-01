@@ -167,7 +167,7 @@ function Catalogue({ genre, row }: { genre: string | null; row: (track: Track) =
         of={tracks}
         empty={
           genre === null
-            ? 'Nothing published yet. Upload a file and it appears here the moment the worker finishes.'
+            ? 'Nothing published yet. What is uploaded appears here as soon as it is ready.'
             : 'Nothing of this genre any more.'
         }
         unreachable="Could not reach the catalogue."

@@ -171,6 +171,7 @@ jobs:
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
       MEDIA_SIGNING_SECRET: ci_only_media_secret_at_least_32_chars
       MEDIA_ROOT: /tmp/earshot-media
+      UPLOADERS: '*'
       IDENTITY_URL: http://127.0.0.1:4001
       CATALOG_URL: http://127.0.0.1:4003
       # The BFF talks to one pod directly; only the browser's socket goes
@@ -330,6 +331,13 @@ jobs:
 
       - name: play an album
         run: pnpm --filter @earshot/web e2e:album
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # Brings its own file, and sends it the way people do: everything above was
+      # put in from a terminal, past the BFF.
+      - name: upload something
+        run: pnpm --filter @earshot/web e2e:upload
         env:
           PLAYWRIGHT_CHANNEL: chrome
 

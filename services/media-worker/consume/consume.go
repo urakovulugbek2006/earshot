@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -90,17 +91,31 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+// Longest is how long one file may take. ffmpeg on a hostile one can run for
+// ever, and catalog hands a file to somebody else after fifteen minutes.
+const Longest = 10 * time.Minute
+
 // Do processes one piece of work and reports the outcome either way.
 //
 // Exported so a test can run exactly one, with no loop and no clock.
 func (w *Worker) Do(ctx context.Context, work Work) error {
-	trackID, err := w.process(ctx, work)
+	bounded, cancel := context.WithTimeout(ctx, Longest)
+	defer cancel()
+	trackID, err := w.process(bounded, work)
 	if err != nil {
 		// Say so, rather than leaving the upload in `transcoding` forever.
 		// An upload that never finishes and never fails is the worst
 		// outcome available: nothing is wrong, and nothing happens.
+		//
+		// The reason is for whoever sent the file. What went wrong here is in
+		// this worker's log, and no business of theirs.
+		reason := "Something went wrong while it was being processed. Send it again, or send another file."
+		var refused transcode.Refused
+		if errors.As(err, &refused) {
+			reason = refused.Error()
+		}
 		if reportErr := w.report(ctx, "failed", work.UploadID,
-			map[string]string{"reason": err.Error()}); reportErr != nil {
+			map[string]string{"reason": reason}); reportErr != nil {
 			return fmt.Errorf("%w (reporting it also failed: %v)", err, reportErr)
 		}
 		return err
@@ -237,6 +252,11 @@ func (w *Worker) reportInto(ctx context.Context, kind, uploadID string, body, in
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		// The one answer that is the uploader's to put right and not ours.
+		var problem struct{ Code, Title string }
+		if json.Unmarshal(detail, &problem) == nil && problem.Code == "position_taken" {
+			return transcode.Refused(problem.Title)
+		}
 		return fmt.Errorf("catalog answered %d: %s", res.StatusCode, bytes.TrimSpace(detail))
 	}
 	if into != nil {

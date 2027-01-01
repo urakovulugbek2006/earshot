@@ -177,6 +177,10 @@ names a row that rolled back.
 The size cap is applied **while reading**, not after. `Content-Length` is a
 claim; the reader stops at the limit either way.
 
+From outside it is `POST /api/v1/uploads` on the BFF, and the page that uses it is
+`/upload`. Who may is `UPLOADERS`, and why it goes this way is
+[ADR-0032](adr/0032-a-file-goes-through-the-bff.md).
+
 One thing worth copying elsewhere: **the storage key contains the row's id.**
 The first version generated a uuid for the key and let Postgres generate
 another for the row, which worked perfectly and meant a stray object could
@@ -191,6 +195,8 @@ the morning, so there is now one id and a test that says so.
 | An unknown or malformed uploader is refused | Go test, three shapes including `' or 1=1 --` |
 | A body over the cap is refused and nothing is kept | Go test asserting zero rows afterwards |
 | A failed upload cannot be recorded without a reason | Go test: the check constraint refuses it |
+| A file that takes longer than the server's patience is still answered | Go test with a slow body, and 200 MB in 40 s through Next, the BFF and catalogd |
+| A sender who goes away in the middle leaves nothing behind | TypeScript test over real sockets: the connection onwards breaks and does not end |
 
 ## Part 8 — publishing
 
@@ -283,12 +289,20 @@ free place" would be whoever won. Two tracks with one number is a failed upload
 with that as its reason. Moving the second one to the end would leave an album
 out of order where nobody looks.
 
+**A worker that is stopped halfway says nothing**, so an upload that has been
+worked on for fifteen minutes is given to the next one that asks. A worker gives
+up on a file after ten, so two are never at the same one.
+
 ### Failure has to be recorded
 
 A worker that fails and says nothing leaves an upload that will never finish
 and never fail — the worst outcome available, because nothing is wrong and
 nothing happens. `/failed` requires a reason; the check constraint refuses a
 row without one.
+
+The reason is shown to whoever sent the file, so it is about the file: not one of
+the four formats, too short, a number on the album that is taken. Anything else is
+"Something went wrong", and the details are in the worker's log.
 
 | Verified | How |
 |---|---|

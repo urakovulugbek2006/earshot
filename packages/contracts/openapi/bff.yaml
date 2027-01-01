@@ -39,13 +39,15 @@ tags:
   - name: auth
     description: Registration, sign-in, and the rotating refresh token.
   - name: catalog
-    description: Artists, albums, tracks, search. Read-only to clients.
+    description: Artists, albums, tracks, search. Read-only here; see uploads.
   - name: playback
     description: The queue, what is playing, and getting a playable URL.
   - name: library
     description: Playlists, likes, follows, recently played.
   - name: rooms
     description: Creating and joining rooms. Live playback is over WebSocket.
+  - name: uploads
+    description: Putting music in, and changing what one put in.
 
 security:
   - accessToken: []
@@ -805,6 +807,110 @@ paths:
         '204': { description: Unfollowed. }
         '401': { $ref: '#/components/responses/Problem' }
 
+  # ── uploads ────────────────────────────────────────────────────────────
+  /uploads:
+    post:
+      tags: [uploads]
+      summary: Send a file to become a track
+      operationId: upload
+      description: |
+        The body is the file and nothing else, whatever `Content-Type` says,
+        up to 512 MiB. What is said about it is in the address, so that it
+        can be refused before the file is sent on.
+
+        `202`, because there is no track yet: it is published once it has
+        been turned into what is streamed, or has failed with a reason, and
+        `GET /me/uploads` says which.
+
+        By invitation (ADR-0003). `mayUpload` there says who has one.
+      parameters:
+        - { name: title, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 300 } }
+        - name: artist
+          in: query
+          required: true
+          description: Found by name among uploaders' artists, or made.
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - name: album
+          in: query
+          description: With `position`, or neither, and then it is a single.
+          schema: { type: string, minLength: 1, maxLength: 300 }
+        - name: position
+          in: query
+          description: Its number on the album.
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: genre
+          in: query
+          description: Once for each, in the uploader's own words.
+          schema: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/GenreName' } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        '202':
+          description: Taken
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /uploads/{uploadId}:
+    patch:
+      tags: [uploads]
+      summary: Change the track it became
+      operationId: editUpload
+      description: |
+        What is left out stays as it is. Withdrawing a track takes it out of
+        every list, search and playback; in the playlists that hold it, it
+        keeps its place and is unavailable. Nothing is deleted, and it can be
+        put back.
+
+        Somebody else's upload is `404`, and one with no track yet is `409`.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 300 }
+                genres: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/GenreName' } }
+                withdrawn: { type: boolean }
+      responses:
+        '200':
+          description: Changed
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /me/uploads:
+    get:
+      tags: [uploads]
+      summary: What one has uploaded, newest first
+      operationId: listMyUploads
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/UploadPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
   # ── rooms ──────────────────────────────────────────────────────────────
   /rooms:
     post:
@@ -1062,6 +1168,38 @@ components:
             - room_closed
             - search_unavailable
             - playing_elsewhere
+            - not_published
+
+    GenreName: { type: string, minLength: 1, maxLength: 60 }
+
+    Upload:
+      type: object
+      description: |
+        A file somebody sent, and the track it became. Once there is one,
+        `title`, `genres` and `withdrawn` are the track's.
+      required: [id, title, artist, genres, status, withdrawn, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        artist: { type: string, description: As it was written with the upload. }
+        album: { type: string, description: Absent for a single. }
+        position: { type: integer, minimum: 1 }
+        genres: { type: array, items: { $ref: '#/components/schemas/GenreName' } }
+        status: { type: string, enum: [received, transcoding, published, failed] }
+        failureReason: { type: string, description: 'For people, and there whenever `status` is `failed`.' }
+        trackId: { type: string, format: uuid, description: There whenever `status` is `published`. }
+        withdrawn: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    UploadPage:
+      type: object
+      required: [items, nextCursor, mayUpload]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Upload' } }
+        nextCursor: { type: [string, 'null'] }
+        mayUpload:
+          type: boolean
+          description: Whether they may send any more. What they sent is theirs to change either way.
 
     Credentials:
       type: object

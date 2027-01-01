@@ -50,9 +50,17 @@ func main() {
 		die(fmt.Errorf("MEDIA_SIGNING_SECRET must be at least 32 characters"))
 	}
 
+	// Asked for and not assumed. Left out it would have to mean everybody or
+	// nobody, and either is a surprise to whoever forgot it.
+	uploaders, err := api.ParseUploaders(need("UPLOADERS"))
+	if err != nil {
+		die(fmt.Errorf("UPLOADERS: %w", err))
+	}
+
 	catalogue := store.New(pool)
 	handler := api.New(catalogue, media)
 	handler.Signing = []byte(secret)
+	handler.Uploaders = uploaders
 	handler.MediaBase = env("MEDIA_URL", "http://127.0.0.1:4002")
 
 	// Without an engine everything but searching works. What there would have

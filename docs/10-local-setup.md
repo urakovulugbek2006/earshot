@@ -187,7 +187,10 @@ The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`,
 catalogd needs
 `MEDIA_SIGNING_SECRET` — the same value mediad verifies with, because catalog
 mints the playback tickets
-([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). sociald needs
+([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)) — and `UPLOADERS`, which
+is who may put music in: `*` for anybody with an account, or their ids with commas
+between them ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)). If your `.env`
+is older than that, add it. sociald needs
 `ROOM_TICKET_SECRET`, which nothing else needs: it both mints and checks that
 ticket. All of these are in `.env.example`.
 
@@ -303,7 +306,10 @@ open <http://localhost:3000>, create an account, and you are signed in.
 
 ### Hearing it work
 
-With catalogd, mediad and the worker up as well, put a real file in:
+With catalogd, mediad and the worker up as well, put a real file in at
+<http://localhost:3000/upload>, which is also where its title and genres are
+changed afterwards and where it is hidden. Or from a terminal, as somebody who
+does not exist, which is enough for listening to it:
 
 ```bash
 ffmpeg -f lavfi -i "sine=frequency=330:duration=14" -ac 2 -ar 44100 song.wav
@@ -343,7 +349,7 @@ there is somewhere to browse other people's, and both still need an account.
 An artist's name leads to their page, which anybody can open and whoever is
 signed in can follow them from.
 
-Eight browser suites, and they test different things:
+Nine browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
@@ -354,11 +360,13 @@ pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:album    # an album, in its own order
+pnpm --filter @earshot/web e2e:upload   # a file sent, published, renamed and hidden
 pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-All but the first need a published track to exist. `e2e:library`, `e2e:search`
+`e2e:upload` brings its own music and needs `UPLOADERS=*`. The others, but for the
+first, need a published track to exist. `e2e:library`, `e2e:search`
 and `e2e:queue` need two with different names by the same artist, since one
 thing has no order. `e2e:search` needs "Uzoq kecha" to be Folk and "Qurultoy"
 not to be. `e2e:album` needs the album it names at its top: Yulduzlar

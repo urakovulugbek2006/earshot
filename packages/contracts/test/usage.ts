@@ -34,6 +34,7 @@ assertExact<Exact<Schemas['QueueItem']['track'], Schemas['Track'] | null>>(true)
 type Code = Schemas['Problem']['code'];
 const describeFailure = (code: Code): string => {
   switch (code) {
+    case 'not_published': return 'still being processed';
     case 'email_taken': return 'that address already has an account';
     case 'invalid_credentials': return 'wrong email or password';
     case 'session_expired': return 'signed out — sign in again';

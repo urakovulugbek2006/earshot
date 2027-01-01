@@ -20,6 +20,8 @@ var (
 	ErrNotFound = errors.New("catalog: not found")
 	// ErrTaken is a track for a place on an album that another one has.
 	ErrTaken = errors.New("catalog: the album has another track there")
+	// ErrNotPublished is an upload with no track to change, yet or ever.
+	ErrNotPublished = errors.New("catalog: the upload has no track")
 )
 
 type UploadStatus string
@@ -32,16 +34,49 @@ const (
 )
 
 type Upload struct {
-	ID            string
-	UploadedBy    string
-	OriginalKey   string
-	Title         string
-	ArtistName    string
+	ID          string
+	UploadedBy  string
+	OriginalKey string
+	Title       string
+	ArtistName  string
+	// Where on an album it goes. Nil for a single.
+	On            *AlbumTrack
+	Genres        []string
 	Status        UploadStatus
 	FailureReason *string
 	TrackID       *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// Its track was published and then taken out of the catalogue.
+	Withdrawn bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// An upload is asked about by whoever sent it, and to them it is the track it
+// became: once there is one, what it is called is what the track is called now.
+const uploadSelect = `
+	select u.id::text, u.uploaded_by::text, u.original_key, coalesce(t.title, u.title, ''),
+	       coalesce(u.artist_name, ''), u.album_title, u.album_position,
+	       case when t.id is null then u.genres else array(
+	         select g.name from catalog.track_tags tt join catalog.tags g on g.id = tt.tag_id
+	          where tt.track_id = t.id and g.kind = 'genre' order by lower(g.name)) end,
+	       u.status, u.failure_reason, u.track_id::text, t.withdrawn_at is not null,
+	       u.created_at, u.updated_at
+	  from catalog.uploads u left join catalog.tracks t on t.id = u.track_id`
+
+func scanUpload(row pgx.Row) (Upload, error) {
+	var u Upload
+	var album *string
+	var position *int
+	err := row.Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title,
+		&u.ArtistName, &album, &position, &u.Genres,
+		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Upload{}, ErrNotFound
+	}
+	if album != nil && position != nil {
+		u.On = &AlbumTrack{Title: *album, Position: *position}
+	}
+	return u, err
 }
 
 // AlbumTrack is where on an album an upload goes. One without is a single.
@@ -75,7 +110,6 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
 
-	var u Upload
 	var album *string
 	var position *int
 	if on != nil {
@@ -84,17 +118,16 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 	// The id is given, not generated here. The storage key contains it, and
 	// an object whose name does not match its row is an hour lost by
 	// whoever has to work out which upload a stray file belongs to.
-	err = tx.QueryRow(ctx,
+	if _, err = tx.Exec(ctx,
 		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, genres, status)
-		      values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), 'received')
-		   returning id, uploaded_by, original_key, coalesce(title, ''),
-		             coalesce(artist_name, ''), status, failure_reason,
-		             track_id, created_at, updated_at`,
+		      values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), 'received')`,
 		id, uploadedBy, originalKey, title, artistName, album, position, genres,
-	).Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title, &u.ArtistName, &u.Status,
-		&u.FailureReason, &u.TrackID, &u.CreatedAt, &u.UpdatedAt)
-	if err != nil {
+	); err != nil {
 		return Upload{}, fmt.Errorf("inserting upload: %w", err)
+	}
+	u, err := scanUpload(tx.QueryRow(ctx, uploadSelect+` where u.id = $1`, id))
+	if err != nil {
+		return Upload{}, err
 	}
 
 	payload, _ := json.Marshal(map[string]string{
@@ -114,18 +147,125 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 }
 
 func (s *Store) GetUpload(ctx context.Context, id string) (Upload, error) {
-	var u Upload
-	err := s.pool.QueryRow(ctx,
-		`select id, uploaded_by, original_key, coalesce(title, ''),
-		        coalesce(artist_name, ''), status, failure_reason,
-		        track_id, created_at, updated_at
-		   from catalog.uploads where id = $1`, id,
-	).Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title, &u.ArtistName, &u.Status,
-		&u.FailureReason, &u.TrackID, &u.CreatedAt, &u.UpdatedAt)
+	return scanUpload(s.pool.QueryRow(ctx, uploadSelect+` where u.id = $1`, id))
+}
+
+// UploadsBy is what one person has sent, newest first.
+func (s *Store) UploadsBy(ctx context.Context, user, cursor string, limit int) ([]Upload, string, error) {
+	where, args := ` where u.uploaded_by = $1`, []any{user, limit + 1}
+	if cursor != "" {
+		at, id, err := decodeCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		where += ` and (u.created_at, u.id) < ($3, $4)`
+		args = append(args, at, id)
+	}
+	rows, err := s.pool.Query(ctx, uploadSelect+where+` order by u.created_at desc, u.id desc limit $2`, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Upload, error) { return scanUpload(r) })
+	if err != nil || len(found) <= limit {
+		return found, "", err
+	}
+	last := found[limit-1]
+	return found[:limit], encodeCursor(last.CreatedAt, last.ID), nil
+}
+
+// Edit is what an uploader changes about a track. Nil leaves it as it is.
+type Edit struct {
+	Title     *string
+	Genres    *[]string
+	Withdrawn *bool
+}
+
+// EditTrack changes the track an upload became, if it is this person's upload.
+func (s *Store) EditTrack(ctx context.Context, uploadID, user string, e Edit) (Upload, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Upload{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
+
+	// Somebody else's is not found, like one that never was. Whose it is goes
+	// into the question, so that there is no answer to forget to check.
+	var trackID *string
+	err = tx.QueryRow(ctx,
+		`select track_id::text from catalog.uploads where id = $1 and uploaded_by = $2 for update`,
+		uploadID, user).Scan(&trackID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Upload{}, ErrNotFound
 	}
-	return u, err
+	if err != nil {
+		return Upload{}, err
+	}
+	if trackID == nil {
+		return Upload{}, ErrNotPublished
+	}
+
+	if e.Title != nil {
+		if _, err = tx.Exec(ctx, `update catalog.tracks set title = $2 where id = $1`, *trackID, *e.Title); err != nil {
+			return Upload{}, err
+		}
+		// A single is an album of one and has its track's name. Left behind, the
+		// old one would be on the single's page and in what search looks through.
+		if _, err = tx.Exec(ctx,
+			`update catalog.albums set title = $2
+			  where kind = 'single' and id = (select album_id from catalog.tracks where id = $1)`,
+			*trackID, *e.Title); err != nil {
+			return Upload{}, err
+		}
+	}
+	if e.Genres != nil {
+		if _, err = tx.Exec(ctx,
+			`delete from catalog.track_tags tt using catalog.tags g
+			  where tt.track_id = $1 and g.id = tt.tag_id and g.kind = 'genre'`, *trackID); err != nil {
+			return Upload{}, err
+		}
+		if err = saveGenres(ctx, tx, *trackID, *e.Genres); err != nil {
+			return Upload{}, err
+		}
+	}
+	if e.Withdrawn != nil {
+		if _, err = tx.Exec(ctx,
+			`update catalog.tracks set withdrawn_at = case when $2 then coalesce(withdrawn_at, now()) end
+			  where id = $1`, *trackID, *e.Withdrawn); err != nil {
+			return Upload{}, err
+		}
+	}
+
+	// What changed is not in it. Whoever hears of this reads the track again,
+	// and two of these in the wrong order then say the same thing.
+	payload, _ := json.Marshal(map[string]string{"trackId": *trackID})
+	if _, err = tx.Exec(ctx,
+		`insert into catalog.outbox_events (aggregate_type, aggregate_id, event_type, payload)
+		      values ('track', $1, 'TrackChanged', $2)`, *trackID, payload); err != nil {
+		return Upload{}, err
+	}
+	u, err := scanUpload(tx.QueryRow(ctx, uploadSelect+` where u.id = $1`, uploadID))
+	if err != nil {
+		return Upload{}, err
+	}
+	return u, tx.Commit(ctx)
+}
+
+func saveGenres(ctx context.Context, tx pgx.Tx, trackID string, genres []string) error {
+	// In one order, whatever order they were said in. Two transactions making
+	// the same two genres the other way round would each wait for the other.
+	if _, err := tx.Exec(ctx,
+		`insert into catalog.tags (kind, name) select 'genre', g from unnest($1::text[]) g order by lower(g), g
+		 on conflict (kind, lower(name)) do nothing`, genres); err != nil {
+		return fmt.Errorf("making the genres: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		`insert into catalog.track_tags (track_id, tag_id)
+		 select $1, id from catalog.tags
+		  where kind = 'genre' and lower(name) in (select lower(g) from unnest($2::text[]) g)`,
+		trackID, genres); err != nil {
+		return fmt.Errorf("saying what genre it is: %w", err)
+	}
+	return nil
 }
 
 // Unsent returns outbox events nobody has relayed yet, oldest first.
@@ -191,6 +331,12 @@ func (s *Store) MarkFailed(ctx context.Context, uploadID, reason string) error {
 
 /* ── the work queue ───────────────────────────────────────────────────── */
 
+// Abandoned is how long an upload may be worked on before somebody else gets
+// it. A worker that is stopped halfway says nothing, and whoever sent the file
+// would be told that it is being processed for good. Longer than a worker takes
+// before it gives up by itself, so that two are never at one file.
+const Abandoned = 15 * time.Minute
+
 // Claim takes one upload that nobody is working on, or returns ErrNotFound.
 //
 // `for update skip locked` is what makes this safe with more than one
@@ -207,24 +353,25 @@ func (s *Store) Claim(ctx context.Context) (Upload, error) {
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
 
-	var u Upload
+	var id string
 	err = tx.QueryRow(ctx,
 		`update catalog.uploads
 		    set status = 'transcoding', updated_at = now()
 		  where id = (
 		        select id from catalog.uploads
 		         where status = 'received'
+		            or (status = 'transcoding' and updated_at < now() - $1::interval)
 		         order by created_at
 		           for update skip locked
 		         limit 1)
-		 returning id, uploaded_by, original_key, coalesce(title, ''),
-		           coalesce(artist_name, ''), status, failure_reason,
-		           track_id, created_at, updated_at`,
-	).Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title, &u.ArtistName, &u.Status,
-		&u.FailureReason, &u.TrackID, &u.CreatedAt, &u.UpdatedAt)
+		 returning id::text`, Abandoned).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Upload{}, ErrNotFound
 	}
+	if err != nil {
+		return Upload{}, err
+	}
+	u, err := scanUpload(tx.QueryRow(ctx, uploadSelect+` where u.id = $1`, id))
 	if err != nil {
 		return Upload{}, err
 	}
@@ -359,19 +506,8 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 		return "", fmt.Errorf("naming the performer: %w", err)
 	}
 
-	// In one order, whatever order they were said in. Two workers making the
-	// same two genres the other way round would each wait for the other.
-	if _, err = tx.Exec(ctx,
-		`insert into catalog.tags (kind, name) select 'genre', g from unnest($1::text[]) g order by lower(g), g
-		 on conflict (kind, lower(name)) do nothing`, genres); err != nil {
-		return "", fmt.Errorf("making the genres: %w", err)
-	}
-	if _, err = tx.Exec(ctx,
-		`insert into catalog.track_tags (track_id, tag_id)
-		 select $1, id from catalog.tags
-		  where kind = 'genre' and lower(name) in (select lower(g) from unnest($2::text[]) g)`,
-		trackID, genres); err != nil {
-		return "", fmt.Errorf("saying what genre it is: %w", err)
+	if err = saveGenres(ctx, tx, trackID, genres); err != nil {
+		return "", err
 	}
 
 	for _, r := range p.Renditions {

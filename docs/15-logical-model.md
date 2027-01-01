@@ -159,7 +159,9 @@ generated from `duration_ms` and `segment_seconds`.
 `kind` checked against `genre`, `mood`; unique `(kind, name)`.
 `track_tags(track_id, tag_id)` with both as the primary key. A genre is made by
 the first track published as one ([ADR-0031](adr/0031-a-genre-is-in-the-uploaders-words.md));
-nothing makes a mood yet.
+nothing makes a mood yet. An uploader can change a track's title and genres
+afterwards, and set or clear `withdrawn_at`
+([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)).
 
 **`uploads`**
 
@@ -168,7 +170,7 @@ nothing makes a mood yet.
 | `id` | uuid | no | |
 | `uploaded_by` | uuid | no | a user id **with no foreign key** — Part 3 |
 | `original_key` | text | no | |
-| `title`, `artist_name` | text | yes | as the uploader said them, checked at the endpoint |
+| `title`, `artist_name` | text | yes | as the uploader said them with the file, checked at the endpoint. Once there is a track, what it is called is the track's |
 | `album_title`, `album_position` | text, integer | yes | both or neither, by check. Neither is a single |
 | `genres` | text[] | no | as the uploader said them, up to five, by check. Empty by default |
 | `status` | text | no | check: `received`, `transcoding`, `published`, `failed` |

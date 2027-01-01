@@ -47,8 +47,8 @@ to turn up at once nor rare enough to start from.
 
 ## Consequences
 
-- Nothing published so far has a genre, and nothing can give it one: a track
-  cannot be edited yet. Until then only what is uploaded from now on has any.
+- Nothing published before this has a genre until its uploader gives it one
+  ([ADR-0032](0032-a-file-goes-through-the-bff.md)).
 - The indexes have new names, so they are filled again after the upgrade and a
   search answers `503` until then. The old three stay in the engine and can be
   deleted. While an older `catalogd` is still running it may take an event and

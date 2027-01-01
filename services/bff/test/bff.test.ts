@@ -121,6 +121,10 @@ let catalogIsDown = false;
 const folk = { id: '77777777-7777-4777-8777-777777777777', name: 'Folk' };
 
 const fakeCatalog: CatalogClient = {
+  // test/uploads.test.ts, which has sockets to send a file over.
+  uploads: () => assert.fail('not here'),
+  upload: () => assert.fail('not here'),
+  editUpload: () => assert.fail('not here'),
   genres: async () =>
     catalogIsDown
       ? { ok: false, status: 503, problem: null }

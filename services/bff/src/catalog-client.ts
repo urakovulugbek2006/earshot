@@ -8,6 +8,11 @@
  * Nothing outside catalog-svc does (ADR-0005), and a BFF with a database
  * connection would be the first and worst exception.
  */
+import { request } from 'node:http';
+import { json } from 'node:stream/consumers';
+import type { Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
+
 import type { Answer } from './identity-client.ts';
 
 export type Artist = {
@@ -56,6 +61,30 @@ export type PlaybackTicket = {
   renditions: { bitrateKbps: number; segmentSeconds: number }[];
 };
 
+export type Upload = {
+  id: string;
+  /** What the track is called now, if it has become one. */
+  title: string;
+  artist: string;
+  album?: string;
+  position?: number;
+  genres: string[];
+  status: 'received' | 'transcoding' | 'published' | 'failed';
+  failureReason?: string;
+  trackId?: string;
+  withdrawn: boolean;
+  createdAt: string;
+};
+export type UploadPage = { items: Upload[]; nextCursor: string | null; mayUpload: boolean };
+
+export type Sent = {
+  userId: string;
+  about: { title: string; artist: string; album?: string; position?: number; genre?: string[] };
+  file: Readable;
+  /** As the sender gives it. Catalog counts for itself. */
+  length: string | undefined;
+};
+
 export interface CatalogClient {
   /** The ones with something to hear, those with the most of it first. */
   genres(): Promise<Answer<{ items: Genre[] }>>;
@@ -71,16 +100,78 @@ export interface CatalogClient {
   /** The ones among these with something to hear, up to a hundred, in any order. */
   artistsById(artistIds: string[]): Promise<Answer<{ items: Artist[] }>>;
   search(query: SearchQuery): Promise<Answer<CatalogFound>>;
+  /** Newest first, and whether they may send any more. */
+  uploads(userId: string, query: { cursor?: string; limit?: number }): Promise<Answer<UploadPage>>;
+  upload(sent: Sent): Promise<Answer<Upload>>;
+  editUpload(userId: string, uploadId: string, changes: object): Promise<Answer<Upload>>;
   track(trackId: string): Promise<Answer<Track>>;
   playback(trackId: string): Promise<Answer<PlaybackTicket>>;
 }
 
-export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogClient {
-  const call = async <T>(path: string): Promise<Answer<T>> => {
+/**
+ * Passes a file on as it comes in.
+ *
+ * Not `fetch`, for the sake of one header. With `Expect: 100-continue` catalog
+ * is asked first and the file goes only once it says go on, so one it refuses
+ * (too large, nobody invited them) is never sent to it.
+ */
+function passOn(baseUrl: string, { userId, about, file, length }: Sent, idleMs: number): Promise<Answer<Upload>> {
+  const query = new URLSearchParams();
+  for (const [name, said] of Object.entries(about)) {
+    for (const one of [said].flat()) query.append(name, String(one));
+  }
+  return new Promise((resolve, reject) => {
+    const to = request(new URL(`/uploads?${query}`, baseUrl), {
+      method: 'POST',
+      headers: {
+        'x-earshot-user': userId,
+        expect: '100-continue',
+        ...(length === undefined ? {} : { 'content-length': length }),
+      },
+      // Of silence, and not in all: a file takes as long as the phone it is on.
+      timeout: idleMs,
+    });
+    // Whatever is left of it is read and dropped, and answered only then. An
+    // answer in the middle closes the connection on somebody who is still
+    // sending, and all that they see is that it broke.
+    const noMore = () => {
+      file.unpipe(to);
+      file.resume();
+      return finished(file, { signal: AbortSignal.timeout(idleMs) }).catch(() => {});
+    };
+    const goneAway = () => {
+      if (!file.readableEnded) to.destroy(new Error('whoever was sending it went away'));
+    };
+    file.once('error', goneAway);
+    file.once('close', goneAway);
+    to.once('continue', () => file.pipe(to));
+    to.once('timeout', () => to.destroy(new Error('catalog-svc went quiet')));
+    to.on('error', (err) => void noMore().then(() => reject(err)));
+    to.once('response', async (res) => {
+      const [body] = await Promise.all([json(res).catch(() => null), noMore()]);
+      if (!to.writableFinished) to.destroy();
+      const status = res.statusCode ?? 502;
+      resolve(
+        status < 300 ? { ok: true, status, body: body as Upload } : { ok: false, status, problem: body }
+      );
+    });
+  });
+}
+
+export function httpCatalogClient(
+  baseUrl: string,
+  timeoutMs = 2000,
+  uploadIdleMs = 60_000
+): CatalogClient {
+  const call = async <T>(path: string, asked: { userId?: string; change?: object } = {}): Promise<Answer<T>> => {
     // Every call bounded. A BFF that waits forever takes the whole site down
     // with one slow dependency (docs/11-networking.md, Part 5).
     const res = await fetch(new URL(path, baseUrl), {
-      headers: { accept: 'application/json' },
+      ...(asked.change === undefined ? {} : { method: 'PATCH', body: JSON.stringify(asked.change) }),
+      headers: {
+        accept: 'application/json',
+        ...(asked.userId === undefined ? {} : { 'x-earshot-user': asked.userId }),
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await res.json().catch(() => null);
@@ -91,14 +182,15 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
 
   const paged = <T = TrackPage>(
     path: string,
-    { cursor, limit, genre }: { cursor?: string; limit?: number; genre?: string }
+    { cursor, limit, genre }: { cursor?: string; limit?: number; genre?: string },
+    userId?: string
   ) => {
     const q = new URLSearchParams();
     if (cursor) q.set('cursor', cursor);
     if (limit !== undefined) q.set('limit', String(limit));
     if (genre) q.set('genre', genre);
     const query = q.toString();
-    return call<T>(`${path}${query ? `?${query}` : ''}`);
+    return call<T>(`${path}${query ? `?${query}` : ''}`, userId === undefined ? {} : { userId });
   };
 
   return {
@@ -119,6 +211,10 @@ export function httpCatalogClient(baseUrl: string, timeoutMs = 2000): CatalogCli
       if (limit !== undefined) query.set('limit', String(limit));
       return call<CatalogFound>(`/search?${query}`);
     },
+    uploads: (userId, query) => paged<UploadPage>('/uploads', query, userId),
+    upload: (sent) => passOn(baseUrl, sent, uploadIdleMs),
+    editUpload: (userId, uploadId, change) =>
+      call(`/uploads/${encodeURIComponent(uploadId)}`, { userId, change }),
     track: (trackId) => call<Track>(`/tracks/${encodeURIComponent(trackId)}`),
     playback: (trackId) => call<PlaybackTicket>(`/tracks/${encodeURIComponent(trackId)}/playback`),
   };

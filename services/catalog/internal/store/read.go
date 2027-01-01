@@ -258,11 +258,13 @@ func (s *Store) AlbumTracks(ctx context.Context, albumID string) ([]Track, error
 	return scanTracks(rows)
 }
 
-// Renditions are what a playback ticket is built from (ADR-0021).
+// Renditions are what a playback ticket is built from (ADR-0021). A withdrawn
+// track has none for anybody, whoever still has its id in a playlist.
 func (s *Store) Renditions(ctx context.Context, trackID string) ([]Rendition, error) {
 	rows, err := s.pool.Query(ctx,
-		`select bitrate_kbps, segment_seconds, playlist_key, duration_ms
-		   from catalog.renditions where track_id = $1 order by bitrate_kbps`, trackID)
+		`select r.bitrate_kbps, r.segment_seconds, r.playlist_key, r.duration_ms
+		   from catalog.renditions r join catalog.tracks t on t.id = r.track_id
+		  where t.id = $1 and `+Playable+` order by r.bitrate_kbps`, trackID)
 	if err != nil {
 		return nil, err
 	}

@@ -38,3 +38,4 @@ Format: Context → Options → Decision → Consequences.
 | [0029](0029-shuffle-is-a-second-order.md) | Shuffle is a second order beside the first, and `playback-svc` makes it | Proposed |
 | [0030](0030-a-play-is-thirty-seconds-heard.md) | A play is thirty seconds heard, and it is counted from events | Proposed |
 | [0031](0031-a-genre-is-in-the-uploaders-words.md) | A genre is in the uploader's words | Proposed |
+| [0032](0032-a-file-goes-through-the-bff.md) | A file goes in through the BFF, and is its uploader's to change | Proposed |
