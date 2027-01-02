@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/urakovulugbek2006/earshot/services/catalog/internal/api"
+	"github.com/urakovulugbek2006/earshot/services/catalog/internal/store"
 )
 
 // genresOf is what there is to choose from, in the order it is offered, and
@@ -200,5 +203,50 @@ func TestSearchKeepsToAGenre(t *testing.T) {
 	caughtUp(t, relay)
 	if f := find(t, mux, "nazira", "&genre="+id["Jazz"]); len(f.Artists) != 0 {
 		t.Errorf("still %+v", f)
+	}
+}
+
+func TestGenresAreNotCountedForEverybodyAnew(t *testing.T) {
+	mux, _ := newServer(t)
+	publishAs(t, mux, "Bir", "Nazira", "Folk")
+
+	now := time.Now()
+	s := api.New(store.New(pool), nil)
+	s.Now, s.GenresFor = func() time.Time { return now }, 10*time.Second
+	kept := s.Routes()
+	if names, _ := genresOf(t, kept); !slices.Equal(names, []string{"Folk"}) {
+		t.Fatalf("%q", names)
+	}
+	publishAs(t, mux, "Ikki", "Nazira", "Pop")
+	if names, _ := genresOf(t, kept); !slices.Equal(names, []string{"Folk"}) {
+		t.Errorf("counted again at once: %q", names)
+	}
+	now = now.Add(11 * time.Second)
+	if names, _ := genresOf(t, kept); len(names) != 2 {
+		t.Errorf("and not when it was time to: %q", names)
+	}
+}
+
+// One plan for all genres is made for a middling one. For a small one it reads
+// the whole catalogue, and Postgres goes over to it after five.
+func TestEveryGenreAndArtistIsPlannedFor(t *testing.T) {
+	mux, _ := newServer(t)
+	publishAs(t, mux, "Bir", "Nazira", "Folk")
+	for range 8 {
+		listed(t, mux, "/tracks?genre="+uuid.NewString())
+		if _, _, err := store.New(pool).ListTracks(t.Context(), store.Among{ArtistID: uuid.NewString()}, "", 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, conn := range pool.AcquireAllIdle(t.Context()) {
+		defer conn.Release()
+		var shared int
+		if err := conn.QueryRow(t.Context(), `select coalesce(sum(generic_plans), 0) from pg_prepared_statements
+			where statement ~ '^\s*with page' and statement ~ 'track_tags g|track_artists m'`).Scan(&shared); err != nil {
+			t.Fatal(err)
+		}
+		if shared > 0 {
+			t.Errorf("%d were looked for by a plan made for no one of them", shared)
+		}
 	}
 }

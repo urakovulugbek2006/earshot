@@ -74,6 +74,7 @@ func main() {
 
 	catalogue := store.New(pool)
 	handler := api.New(catalogue, media)
+	handler.GenresFor = 10 * time.Second
 	handler.Signing = []byte(secret)
 	handler.Uploaders = uploaders
 	handler.Trusted = trusted

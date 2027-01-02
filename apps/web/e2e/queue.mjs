@@ -307,9 +307,12 @@ try {
   console.log('14. music without a queue');
   // Playback-svc is down, as far as this browser can tell.
   await laptop.route(/\/api\/v1\/(queue|playback)/, (r) => r.fulfill({ status: 503, body: '' }));
+  // Another one than it remembers, which is merely carried on with. That can be
+  // either: the reload above may have come before the server heard of the change.
+  const other = (await strip(laptop).textContent()).includes(long) ? short : long;
   await goTo(laptop, 'Catalogue');
-  await button(laptop, `Play ${long}`).first().click();
-  await playing(laptop, long);
+  await button(laptop, `Play ${other}`).first().click();
+  await playing(laptop, other);
   await strip(laptop).getByText('The queue was not saved').waitFor();
   check(true, 'plays, and says what it could not do');
   check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);

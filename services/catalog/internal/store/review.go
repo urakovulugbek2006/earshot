@@ -87,20 +87,26 @@ func (s *Store) cases(ctx context.Context, where string, args ...any) ([]Case, e
 		ids[i], at[out[i].ID] = out[i].ID, &out[i]
 	}
 
+	// How an uploader has done is counted once for each of them, not for each of
+	// their uploads: what waits is often fifty by one person.
 	rows, err = s.pool.Query(ctx, `
+		with done as (
+		  select o.uploaded_by, count(*) filter (where r.accepted) as accepted,
+		         count(*) filter (where not r.accepted) as refused
+		    from catalog.reviews r join catalog.uploads o on o.id = r.upload_id
+		   where o.uploaded_by in (select uploaded_by from catalog.uploads where id = any($1::uuid[]))
+		   group by o.uploaded_by)
 		select u.id::text, coalesce(t.duration_ms, 0),
 		       coalesce((select r.playlist_key from catalog.renditions r where r.track_id = t.id
 		                  order by (r.bitrate_kbps = 128) desc limit 1), ''),
-		       (select count(*) from catalog.reviews r join catalog.uploads o on o.id = r.upload_id
-		         where o.uploaded_by = u.uploaded_by and r.accepted),
-		       (select count(*) from catalog.reviews r join catalog.uploads o on o.id = r.upload_id
-		         where o.uploaded_by = u.uploaded_by and not r.accepted),
+		       coalesce(done.accepted, 0), coalesce(done.refused, 0),
 		       (select count(*) from catalog.uploads o join catalog.track_artists oa on oa.track_id = o.track_id
 		         where o.uploaded_by <> u.uploaded_by and o.status = 'published'
 		           and oa.artist_id in (select artist_id from catalog.track_artists where track_id = t.id)),
 		       (select r.about from catalog.reviews r where r.upload_id = u.id and r.accepted
 		         order by r.at desc limit 1)
 		  from catalog.uploads u left join catalog.tracks t on t.id = u.track_id
+		  left join done on done.uploaded_by = u.uploaded_by
 		 where u.id = any($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err

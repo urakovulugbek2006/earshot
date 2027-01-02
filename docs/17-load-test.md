@@ -88,11 +88,41 @@ It is left that way. Somebody asks for a page once and then stays on it, so 100 
 is thousands of people arriving every minute, and a second process is a second core. What
 it does need is a limit at the proxy, which the BFF's do not cover: week 8.
 
+## A big database
+
+Everything above is over four tracks. So the queries were looked at by themselves, over
+what [docs/03](03-capacity-and-cost.md) calls headroom: 100,000 tracks, 50,000 people,
+3 million tracks in playlists, 1 million messages. 2.4 GB, all made up, in two minutes:
+
+```bash
+psql "$DATABASE_URL" -f ops/load/full.sql        # an empty database of its own, migrated
+NODE_NO_WARNINGS=1 node --experimental-strip-types ops/load/queries.mts
+```
+
+The second asks the BFF for everything as the one who has the most of it and as 39
+others, and then asks Postgres what took long (`pg_stat_statements`). Leave `MEILI_URL`
+out for the services, or the made-up tracks are put in the index.
+
+| | Before | After | What it was |
+|---|---|---|---|
+| Replacing a queue of 500 | 1800 ms | 80 ms | Postgres asks who is playing each item that goes, and there was no index to ask |
+| The page moderators review on | 670 ms, 910 with a history | 55 ms | The same for the uploads of a track. And how an uploader has done was counted for each of their 50 uploads |
+| Further pages of a genre | 31 ms | 4 to 10 ms | After five requests Postgres keeps one plan for all genres, which for a small one reads the whole catalogue. 200,000 blocks for 53 tracks |
+| The list of genres | 60 to 85 ms, for everybody who opens the catalogue | The same, once in 10 s | It counts all of them |
+
+Everything else was under 40 ms at its slowest, where docs/03 allows 300.
+
+**The first two were one mistake**, and there were two more of it that nothing had run
+into. Postgres makes an index for what is referred to and none for what refers to it. A
+test now looks at every foreign key (`packages/migrate/test/all-migrations.test.ts`).
+
+**A new genre is up to 10 s late in the list.** Each pod counts for itself, so for that
+long two can also disagree.
+
 ## Not measured
 
 - **A real network**, and with it the 1.5 s that everybody gets to load.
 - **Hours.** Nothing here ran for longer than a minute, so a leak would not show.
-- **A catalogue of any size.** There are four tracks in it. The ten slowest queries are
-  still to be looked at with `EXPLAIN ANALYZE`, over many more.
+- **Searching a big catalogue.** The one below was not put into Meilisearch.
 - **Audio in 500 browsers.** The stopwatch is better at its job than an audio element:
   two real Chromes were 17 ms apart on the same machine.

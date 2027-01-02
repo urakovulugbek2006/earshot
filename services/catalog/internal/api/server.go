@@ -7,6 +7,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -47,6 +49,13 @@ type Server struct {
 
 	// Nil without a search engine, and then searching says so.
 	Search *search.Finder
+
+	// How old the list of genres may be. Counting them is the dearest thing there
+	// is to read here, and everybody who opens the catalogue asks for it.
+	GenresFor time.Duration
+	genresMu  sync.Mutex
+	genresAt  time.Time
+	genresAre []genreJSON
 
 	// Nobody, until it is said who.
 	Uploaders Uploaders
@@ -739,16 +748,31 @@ func genreAsked(w http.ResponseWriter, r *http.Request) (genre uuid.UUID, ok boo
 }
 
 func (s *Server) genres(w http.ResponseWriter, r *http.Request) {
-	found, err := s.store.Genres(r.Context())
+	items, err := s.genresNow(r.Context())
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "internal", "Could not read the genres")
 		return
 	}
-	items := make([]genreJSON, 0, len(found))
-	for _, g := range found {
-		items = append(items, genreJSON(g))
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) genresNow(ctx context.Context) ([]genreJSON, error) {
+	// Held while they are counted, so that a hundred who come together have them
+	// counted once.
+	s.genresMu.Lock()
+	defer s.genresMu.Unlock()
+	if s.genresAre != nil && s.Now().Sub(s.genresAt) < s.GenresFor {
+		return s.genresAre, nil
+	}
+	found, err := s.store.Genres(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.genresAre, s.genresAt = make([]genreJSON, 0, len(found)), s.Now()
+	for _, g := range found {
+		s.genresAre = append(s.genresAre, genreJSON(g))
+	}
+	return s.genresAre, nil
 }
 
 func (s *Server) find(w http.ResponseWriter, r *http.Request) {

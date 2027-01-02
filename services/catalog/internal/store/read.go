@@ -117,6 +117,14 @@ func (s *Store) ListTracks(ctx context.Context, among Among, cursor string, limi
 			" and exists (select 1 from catalog.track_tags g where g.track_id = t.id and g.tag_id = $%d)", len(args))
 	}
 
+	// Planned for this genre or this artist every time. Left to itself Postgres
+	// settles after five on one plan for all of them, made for the average, and
+	// looks for the three tracks of a small genre among everything there is: over
+	// 100,000 tracks, 200,000 blocks instead of a thousand (docs/17).
+	if among != (Among{}) {
+		args = append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+	}
+
 	// The join multiplies rows by performer, so the limit cannot be applied
 	// to the join. The ids are chosen first, then filled in.
 	rows, err := s.pool.Query(ctx, `
