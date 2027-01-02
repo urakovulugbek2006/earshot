@@ -307,13 +307,13 @@ open <http://localhost:3000>, create an account, and you are signed in.
 ### Hearing it work
 
 With catalogd, mediad and the worker up as well, put a real file in at
-<http://localhost:3000/upload>, which is also where its title and genres are
-changed afterwards and where it is hidden. Or from a terminal, as somebody who
+<http://localhost:3000/upload>, which is also where its title, genres and licence
+are changed afterwards and where it is hidden. Or from a terminal, as somebody who
 does not exist, which is enough for listening to it:
 
 ```bash
 ffmpeg -f lavfi -i "sine=frequency=330:duration=14" -ac 2 -ar 44100 song.wav
-curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
      -H "X-Earshot-User: $(python3 -c 'import uuid;print(uuid.uuid4())')" \
      --data-binary @song.wav
 ```
@@ -322,6 +322,9 @@ A second or two later it is at <http://localhost:3000/listen>, and pressing
 Play streams it. A file is a single unless it says which album it is on and
 where, with `&album=Yozgi+tun&position=2` after the artist. `&genre=Folk` says
 what genre it is, up to five times over, and the page can then be narrowed to it.
+Without a licence nothing is taken. What there is to choose from is `Licence` in
+`packages/contracts/openapi/bff.yaml`, and `&source=https://…` is for what somebody
+else made.
 Browsing that page needs no account; playing does, because a ticket is bandwidth
 and bandwidth is a bill.
 

@@ -8,6 +8,7 @@ import { ArtistLinks, QuietLink } from './artist-links';
 import { KeepButton } from './keep-button';
 import { mmss, type Track } from './library';
 import { usePlayer } from './player';
+import { RightsMark } from './rights';
 
 /** What a list of tracks shows for each, wherever the list is. */
 export function TrackRow({
@@ -88,7 +89,10 @@ function TrackTitle({ track, onItsAlbum }: { track: Track; onItsAlbum: boolean }
             ` · ${track.plays.toLocaleString('en')} ${track.plays === 1 ? 'play' : 'plays'}`}
         </p>
       </div>
-      <span className="font-mono text-[11px] text-muted">{mmss(track.durationMs)}</span>
+      <span className="flex items-center gap-3 font-mono text-[11px] text-muted">
+        <RightsMark of={track.rights} />
+        {mmss(track.durationMs)}
+      </span>
     </>
   );
 }

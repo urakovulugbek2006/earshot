@@ -19,6 +19,7 @@ import { Button, Num, StatusChip } from '@earshot/ui';
 
 import { ArtistLinks } from './artist-links';
 import { isPlayable, mmss, nextPlayable, queueFrom, type Item, type Mode, type Track } from './library';
+import { RightsLine } from './rights';
 import { RequestFailed, useSession } from './session';
 
 /** `itemId` is null until the queue has answered; `atMs` is where it was when this was said. */
@@ -673,6 +674,9 @@ function Strip({
             <span className="text-[15px] leading-none">↻</span>
             {mode.repeat === 'one' && '1'}
           </Button>
+        </div>
+        <div className="basis-full">
+          <RightsLine of={track.rights} />
         </div>
         {player.status === 'error' && (
           <p role="alert" data-testid="player-error" className="basis-full text-[11.5px] text-error">

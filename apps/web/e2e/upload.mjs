@@ -56,6 +56,8 @@ const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
 });
 let page;
+/** What never got an answer, which the page only calls out of reach. */
+const lost = [];
 const shot = async (name) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, scale: 'css', fullPage: true });
 };
@@ -66,6 +68,7 @@ const row = (title) => page.locator('li').filter({ hasText: title });
 /** Somebody new, in a browser of their own. */
 async function arrive(who) {
   page = await (await browser.newContext({ viewport: { width: 375, height: 760 } })).newPage();
+  page.on('requestfailed', (r) => lost.push(`${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
   page.setDefaultTimeout(15000);
   await page.goto(BASE, { waitUntil: 'networkidle' });
   await button('Create an account').click();
@@ -73,6 +76,11 @@ async function arrive(who) {
   await page.getByLabel('Password').fill('correct horse battery');
   await button('Create account').click();
   await page.getByText('session open').waitFor();
+}
+
+async function sayItIsMine() {
+  await page.getByLabel('Mine').check();
+  await page.getByLabel('Licence', { exact: true }).selectOption({ label: 'CC BY 4.0' });
 }
 
 /** Searched for again until it says so: the index is told a moment later. */
@@ -118,6 +126,19 @@ try {
   await page.getByLabel('Artist').fill(ARTIST);
   await page.getByLabel('Genres').fill(`folk, ${GENRE},`);
   await button('Upload').click();
+  await page.waitForTimeout(300);
+  check((await row(DRAFT).count()) === 0, 'nothing is sent before it is said whose it is');
+  const licences = page.getByLabel('Licence', { exact: true });
+  await page.getByLabel('Mine').check();
+  await licences.selectOption({ label: 'All rights reserved' });
+  await page.getByLabel('Somebody else').check();
+  check((await licences.inputValue()) === '', 'nobody reserves the rights of somebody else');
+  await licences.selectOption({ label: 'CC BY-NC-SA 3.0' });
+  await page.getByText('not to make money').waitFor();
+  await page.getByLabel('Where it is from').fill(`https://example.org/${stamp}?a=1&b=2`);
+  await page.getByLabel('Credit').fill(`${ARTIST} and friends`);
+  await shot('59-rights');
+  await button('Upload').click();
   await row(DRAFT).getByText(/Waiting|Processing/).waitFor();
   await upstream(-1);
   const sent = await page.evaluate(() => window.sent);
@@ -132,6 +153,8 @@ try {
   console.log('2. one that is not music');
   await page.getByLabel('File').setInputFiles({ name: 'song.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('la la la') });
   await page.getByLabel('Title').fill('Words');
+  check((await page.getByLabel('Where it is from').inputValue()) === '', 'the next one is from a page of its own');
+  await page.getByLabel('Mine').check();
   await button('Upload').click();
   await row('Words').getByText('not an MP3, FLAC, WAV or M4A').waitFor({ timeout: 60000 });
   check((await row('Words').getByRole('button').count()) === 0, 'fails, and says why in words');
@@ -154,6 +177,17 @@ try {
   await page.getByLabel('Genre').selectOption({ label: GENRE });
   await button(`Play ${TITLE}`).waitFor();
   check((await page.getByRole('button', { name: /^Play / }).count()) === 1, 'and under its genre, alone');
+  check((await row(TITLE).getByRole('link', { name: 'CC BY-NC-SA 3.0' }).textContent()) === 'CC BY-NC-SA', 'the list has its licence');
+  await button(`Play ${TITLE}`).click();
+  const rights = page.getByRole('region', { name: 'Player' }).getByTestId('rights');
+  await rights.waitFor();
+  const links = await rights.getByRole('link').evaluateAll((all) => all.map((a) => a.href));
+  check(
+    (await rights.textContent()) === `${ARTIST} and friends · CC BY-NC-SA 3.0 · Source` &&
+      links.join(' ') === `https://creativecommons.org/licenses/by-nc-sa/3.0/ https://example.org/${stamp}?a=1&b=2`,
+    `while it plays, it says whose it is and on what terms (${await rights.textContent()})`
+  );
+  await shot('65-playing');
   await button(`Like ${TITLE}`).click();
   await page.locator(`[aria-pressed=true][aria-label="Like ${TITLE}"]`).waitFor();
 
@@ -175,12 +209,20 @@ try {
   check(true, 'whoever liked it is told so');
   await setShown('Show', 'Published');
   check(await inTheCatalogue(), 'shown again, it is back');
+  await button(`Edit ${TITLE}`).click();
+  const edit = row(TITLE).locator('form');
+  check((await edit.getByLabel('Credit').inputValue()) === `${ARTIST} and friends`, 'the form has whose it is');
+  await edit.getByLabel('Mine').check();
+  await edit.getByLabel('Licence', { exact: true }).selectOption({ label: 'All rights reserved' });
+  await button('Save').click();
+  await row(TITLE).getByText('All rights reserved').waitFor();
+  check(!(await row(TITLE).textContent()).includes('CC BY'), 'its licence can be put right as well');
   await setShown('Hide', 'Hidden');
 
   console.log('5. the line breaks, and the page is closed');
-  // Three parts of five megabytes, and two seconds for each.
+  // Two parts of five megabytes and one a little shorter, and two seconds for each.
   const LONG = `Uzun ${stamp}`;
-  const song = { name: 'uzun.wav', mimeType: 'audio/wav', buffer: wav(120) };
+  const song = { name: 'uzun.wav', mimeType: 'audio/wav', buffer: wav(170) };
   const tried = [];
   const arrived = [];
   const partOf = (r) => /\/parts\/(\d+)$/.exec(r.url())?.[1];
@@ -198,6 +240,7 @@ try {
   await page.getByLabel('File').setInputFiles(song);
   await page.getByLabel('Title').fill(LONG);
   await page.getByLabel('Artist').fill(ARTIST);
+  await sayItIsMine();
   await button('Upload').click();
   await row(LONG).getByText('Sending').waitFor();
   await link('Catalogue').click();
@@ -220,10 +263,10 @@ try {
   await page.reload();
   await row(LONG).getByText('Unfinished').waitFor();
   const there = Number(await row(LONG).getByRole('progressbar').getAttribute('value'));
-  check(there > 90 && there < 100, `after a reload it says how much is there (${there}%)`);
+  check(there > 65 && there < 75, `after a reload it says how much is there (${there}%)`);
   await shot('64-unfinished');
   const again = page.getByLabel(`The file of ${LONG}`);
-  await again.setInputFiles({ ...song, buffer: wav(119) });
+  await again.setInputFiles({ ...song, buffer: wav(169) });
   await row(LONG).getByText('That is another file').waitFor();
   check(true, 'another file is turned away');
   const before = tried.length;
@@ -232,7 +275,7 @@ try {
   check(tried.slice(before).join() === '3', `and the right one goes on from there (sent ${tried.slice(before)})`);
   await searchFinds(LONG, LONG, true);
   const mine = await page.request.get(`${BASE}/api/v1/search?q=${encodeURIComponent(LONG)}`).then((r) => r.json());
-  check(mine.tracks[0]?.durationMs === 120000, `as long as the file was (${mine.tracks[0]?.durationMs} ms)`);
+  check(mine.tracks[0]?.durationMs === 170000, `as long as the file was (${mine.tracks[0]?.durationMs} ms)`);
 
   // A line that is not broken but dead: nothing comes back, and nobody says so.
   await page.clock.install();
@@ -241,6 +284,7 @@ try {
   await page.getByLabel('File').setInputFiles(song);
   await page.getByLabel('Title').fill('Changed my mind');
   await page.getByLabel('Artist').fill(ARTIST);
+  await sayItIsMine();
   await button('Upload').click();
   await row('Changed my mind').getByText('Sending').waitFor();
   await page.clock.fastForward(31_000);
@@ -269,7 +313,7 @@ try {
   await page.getByText('by invitation').waitFor();
   check((await page.getByLabel('File').count()) === 0, 'and who is not invited is told before they choose a file');
 } catch (err) {
-  console.error(`\n  FAIL ${err.message}`);
+  console.error(`\n  FAIL ${err.message}`, lost);
   await shot('69-failure');
   failures++;
 } finally {

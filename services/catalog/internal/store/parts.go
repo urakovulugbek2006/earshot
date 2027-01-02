@@ -37,16 +37,12 @@ func (s Sending) Length(number int) int64 {
 
 // BeginUpload records a file that is going to arrive in parts. Nobody is told of
 // it: there is no work until the last one is here.
-func (s *Store) BeginUpload(ctx context.Context, id, uploadedBy, title, artistName string, on *AlbumTrack, genres []string, size, partSize int64) (Upload, error) {
-	var album *string
-	var position *int
-	if on != nil {
-		album, position = &on.Title, &on.Position
-	}
+func (s *Store) BeginUpload(ctx context.Context, id, uploadedBy string, a About, size, partSize int64) (Upload, error) {
+	album, position, licence, source, credit := a.columns()
 	if _, err := s.pool.Exec(ctx,
-		`insert into catalog.uploads (id, uploaded_by, title, artist_name, album_title, album_position, genres, status, size_bytes, part_bytes)
-		      values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'uploading', $8, $9)`,
-		id, uploadedBy, title, artistName, album, position, genres, size, partSize,
+		`insert into catalog.uploads (id, uploaded_by, title, artist_name, album_title, album_position, genres, status, size_bytes, part_bytes, licence, source_url, credit)
+		      values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'uploading', $8, $9, $10, $11, $12)`,
+		id, uploadedBy, a.Title, a.ArtistName, album, position, a.Genres, size, partSize, licence, source, credit,
 	); err != nil {
 		return Upload{}, fmt.Errorf("beginning an upload: %w", err)
 	}

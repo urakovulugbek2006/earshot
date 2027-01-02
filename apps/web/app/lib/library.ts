@@ -1,4 +1,6 @@
 /** Tracks, playlists, and the arithmetic of moving one thing among others. */
+import type { Rights } from './licences.ts';
+
 export type Artist = { id: string; name: string; followed?: boolean };
 export type Genre = { id: string; name: string };
 export type Album = {
@@ -14,6 +16,8 @@ export type Track = {
   durationMs: number;
   album: Album;
   artists: (Artist & { role: string })[];
+  /** Absent for what was here before it was asked. */
+  rights?: Rights;
   /** Absent when signed out, or when the library did not answer. */
   liked?: boolean;
   /** On an artist's page and an album's, when it is known. */

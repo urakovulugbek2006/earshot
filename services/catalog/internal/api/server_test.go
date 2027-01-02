@@ -91,7 +91,7 @@ func newAPI(t *testing.T, media storage.Store) *api.Server {
 
 func upload(t *testing.T, mux *http.ServeMux, user, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/uploads?title=Qurultoy&artist=Nazira", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira", strings.NewReader(body))
 	if user != "" {
 		req.Header.Set("X-Earshot-User", user)
 	}
@@ -165,7 +165,7 @@ func TestAnUploadNeedsATitleAndAnArtist(t *testing.T) {
 	// Deriving them from a filename gives you tracks called
 	// "final_mix_v3 (1)" and no way to tell which were meant.
 	mux, _ := newServer(t)
-	const ok = "?title=T&artist=A"
+	const ok = "?licence=CC-BY-4.0&title=T&artist=A"
 	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira",
 		// And half of where it goes on an album is not where it goes.
 		ok + "&album=B", ok + "&position=1", ok + "&album=B&position=0", ok + "&album=B&position=101",

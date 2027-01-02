@@ -116,6 +116,9 @@ so `tracks.album_id` is never null and no screen carries a special case.
 | `isrc` | text | yes | unique when present |
 | `published_at` | timestamptz | yes | null = not playable yet |
 | `withdrawn_at` | timestamptz | yes | not null = hidden, never deleted |
+| `licence` | text | yes | an SPDX name or `all-rights-reserved`, by check. Null for what was here before it was asked ([ADR-0034](adr/0034-every-track-says-on-what-terms-it-is-here.md)) |
+| `source_url` | text | yes | where it was taken from. Null is the uploader's own music |
+| `credit` | text | yes | how its maker asks to be named, if not as the artist. Only with a source, by check |
 | `created_at` | timestamptz | no | |
 
 Unique `(album_id, position)`. **Not** unique on title: real albums contain
@@ -159,8 +162,8 @@ generated from `duration_ms` and `segment_seconds`.
 `kind` checked against `genre`, `mood`; unique `(kind, name)`.
 `track_tags(track_id, tag_id)` with both as the primary key. A genre is made by
 the first track published as one ([ADR-0031](adr/0031-a-genre-is-in-the-uploaders-words.md));
-nothing makes a mood yet. An uploader can change a track's title and genres
-afterwards, and set or clear `withdrawn_at`
+nothing makes a mood yet. An uploader can change a track's title, genres
+and licence afterwards, and set or clear `withdrawn_at`
 ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)).
 
 **`uploads`**
@@ -174,6 +177,7 @@ afterwards, and set or clear `withdrawn_at`
 | `title`, `artist_name` | text | yes | as the uploader said them with the file, checked at the endpoint. Once there is a track, what it is called is the track's |
 | `album_title`, `album_position` | text, integer | yes | both or neither, by check. Neither is a single |
 | `genres` | text[] | no | as the uploader said them, up to five, by check. Empty by default |
+| `licence`, `source_url`, `credit` | text | yes | as on a track, which has them once there is one |
 | `status` | text | no | check: `uploading`, `received`, `transcoding`, `published`, `failed`. The first only in parts |
 | `failure_reason` | text | yes | required when `status = 'failed'`, by check |
 | `track_id` | uuid | yes | set when publishing succeeds |
@@ -359,6 +363,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/catalog/migrations/0004_albums_from_uploads.sql` | which album an upload is for, and where on it |
 | `services/catalog/migrations/0005_genres_from_uploads.sql` | what genres an upload is |
 | `services/catalog/migrations/0006_uploads_in_parts.sql` | a file that comes in parts |
+| `services/catalog/migrations/0007_rights.sql` | on what terms a track is here |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |

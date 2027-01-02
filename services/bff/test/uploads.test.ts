@@ -200,7 +200,8 @@ describe('what somebody uploaded', () => {
         headers: { authorization: as, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
-    const about = { title: 'Q&A', artist: 'Nazira', size: 7_000_000 };
+    const rights = { licence: 'CC-BY-4.0', source: 'https://example.org/?a=1&b=2', credit: 'N.' };
+    const about = { title: 'Q&A', artist: 'Nazira', size: 7_000_000, rights };
     assert.equal((await begin({ ...about, album: 'Yozgi tun', position: 2, genres: ['Folk', 'Pop'] })).status, 201);
     assert.deepEqual(
       { user: seen[0]!.user, said: [...seen[0]!.url.searchParams] },
@@ -212,13 +213,16 @@ describe('what somebody uploaded', () => {
           ['size', '7000000'],
           ['album', 'Yozgi tun'],
           ['position', '2'],
+          ['licence', 'CC-BY-4.0'],
+          ['source', 'https://example.org/?a=1&b=2'],
+          ['credit', 'N.'],
           ['genre', 'Folk'],
           ['genre', 'Pop'],
         ],
       }
     );
     assert.equal((await begin(about, 'Bearer no')).status, 401);
-    for (const wrong of [{ title: '' }, { artist: undefined }, { size: undefined }, { size: 0 }, { position: 'first' }, { id: UPLOAD }]) {
+    for (const wrong of [{ title: '' }, { rights: undefined }, { rights: {} }, { rights: { ...rights, url: 'x' } }, { artist: undefined }, { size: undefined }, { size: 0 }, { position: 'first' }, { id: UPLOAD }]) {
       assert.equal((await begin({ ...about, ...wrong })).status, 422, JSON.stringify(wrong));
     }
     assert.equal(seen.length, 1);
@@ -239,7 +243,7 @@ describe('what somebody uploaded', () => {
     assert.equal(list.status, 200);
     const change = (body: object, as = headers) =>
       fetch(new URL(`/api/v1/uploads/${USER}`, bff), { method: 'PATCH', headers: as, body: JSON.stringify(body) });
-    assert.equal((await change({ title: 'Qurultoy', withdrawn: true })).status, 200);
+    assert.equal((await change({ title: 'Qurultoy', rights: { licence: 'CC0-1.0' }, withdrawn: true })).status, 200);
     assert.deepEqual(
       seen.map((s) => [s.method, s.url.pathname + s.url.search, s.user]),
       [

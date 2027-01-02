@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 
+import { meaningOf, saidIn, typedOf } from '../app/lib/licences.ts';
 import { genresIn, readAgain, Refused, sendParts, shareThere, type Sending, type Upload } from '../app/lib/uploads.ts';
 
 describe('genres as they are typed', () => {
@@ -13,6 +14,29 @@ describe('genres as they are typed', () => {
   ] as const) {
     it(JSON.stringify(typed), () => assert.deepEqual(genresIn(typed), want));
   }
+});
+
+describe('on what terms it is here', () => {
+  const from = { licence: 'CC-BY-4.0', source: 'https://example.org/', credit: 'N.' };
+
+  it('comes back out of the form as it went in', () => {
+    for (const rights of [from, { licence: 'all-rights-reserved' }, { licence: 'CC-BY-4.0', source: 'https://example.org/' }]) {
+      assert.deepEqual(saidIn(typedOf({ ...rights })), rights);
+    }
+    assert.equal(typedOf(undefined).own, null);
+  });
+
+  it('has nothing of the other maker once it is their own', () => {
+    assert.deepEqual(saidIn({ ...typedOf(from), own: true }), { licence: 'CC-BY-4.0' });
+  });
+
+  it('is said in words', () => {
+    assert.equal(
+      meaningOf('CC-BY-NC-SA-4.0'),
+      'Anybody may share it and change it, and has to say whose it is; not to make money; what they make of it has to have the same licence.'
+    );
+    assert.equal(meaningOf('CC-BY-ND-3.0'), 'Anybody may share it as it is, and has to say whose it is.');
+  });
 });
 
 describe('the list read again', () => {

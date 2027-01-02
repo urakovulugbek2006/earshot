@@ -119,6 +119,8 @@ try {
   const nowPlaying = await page.locator('[data-testid="now-playing"]').textContent();
   check((nowPlaying ?? '') !== 'Nothing selected', `now playing: ${nowPlaying}`);
   check(await page.getByText('playing').isVisible(), 'the panel says playing');
+  const rights = await page.getByTestId('rights').textContent();
+  check(/CC|All rights reserved/.test(rights ?? ''), `and on what terms (${rights})`);
 
   console.log('5. the player was never handed a permanent URL');
   // hls.js feeds the element a blob of its own, so the signed URL is checked

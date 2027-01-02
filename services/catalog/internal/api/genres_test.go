@@ -94,7 +94,7 @@ func TestAGenreHasItsTracksAndNoOthers(t *testing.T) {
 func TestAGenreThatMakesNoSenseIsRefused(t *testing.T) {
 	mux, _ := newServer(t)
 	up := func(genres string) int {
-		req := httptest.NewRequest(http.MethodPost, "/uploads?title=T&artist=A"+genres, strings.NewReader("x"))
+		req := httptest.NewRequest(http.MethodPost, "/uploads?licence=CC-BY-4.0&title=T&artist=A"+genres, strings.NewReader("x"))
 		req.Header.Set("X-Earshot-User", uuid.NewString())
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)

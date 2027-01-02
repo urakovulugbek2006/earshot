@@ -6,7 +6,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Button, Field, Label, Panel } from '@earshot/ui';
 
 import type { Page } from '../lib/library';
+import { saidIn, typedOf, type RightsSaid } from '../lib/licences';
 import { PagedList } from '../lib/paged-list';
+import { RightsFields } from '../lib/rights';
 import { useSender } from '../lib/sender';
 import { readProblem, useSession } from '../lib/session';
 import {
@@ -29,7 +31,7 @@ export default function UploadPage() {
         <header className="mb-8 flex items-end justify-between gap-4">
           <div>
             <h1 className="text-[22px] font-semibold tracking-tight">Upload</h1>
-            <p className="mt-1 text-[11.5px] text-muted">Your own music, for everybody to hear.</p>
+            <p className="mt-1 text-[11.5px] text-muted">Your own music, or what its maker lets everybody share.</p>
           </div>
           <Link href="/listen">
             <Button variant="quiet">Catalogue</Button>
@@ -141,6 +143,7 @@ function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
   const [album, setAlbum] = useState('');
   const [position, setPosition] = useState('1');
   const [genres, setGenres] = useState('');
+  const [rights, setRights] = useState(() => typedOf(undefined));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -168,6 +171,7 @@ function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
           title,
           artist,
           genres: named,
+          rights: saidIn(rights),
           size: file.size,
           ...(album.trim() === '' ? {} : { album, position: Number(position) }),
         }),
@@ -179,8 +183,10 @@ function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
       const upload = (await res.json()) as Upload;
       onBegun(upload);
       send(upload, file);
-      // What the next track of the same album would have again is left.
+      // What the next track of the same album would have again is left. It has
+      // a page of its own, though.
       setTitle('');
+      setRights((had) => ({ ...had, source: '' }));
       setPosition(String(Number(position) + 1));
       if (picker.current) picker.current.value = '';
     } catch {
@@ -252,6 +258,7 @@ function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
             )}
           </div>
           <Genres value={genres} onChange={setGenres} id="genres" />
+          <RightsFields id="rights" value={rights} onChange={setRights} />
         </fieldset>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button type="submit" variant="accent" disabled={busy || now !== null}>
@@ -300,6 +307,7 @@ function UploadRow({
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [genres, setGenres] = useState('');
+  const [rights, setRights] = useState(() => typedOf(undefined));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const form = `edit-${upload.id}`;
@@ -308,11 +316,12 @@ function UploadRow({
     // As it is now, and not as it was when the page opened.
     setTitle(upload.title);
     setGenres(upload.genres.join(', '));
+    setRights(typedOf(upload.rights));
     setError(null);
     setOpen(!open);
   }
 
-  async function change(changes: Partial<Pick<Upload, 'title' | 'genres' | 'withdrawn'>>) {
+  async function change(changes: Partial<Pick<Upload, 'title' | 'genres' | 'withdrawn'>> & { rights?: RightsSaid }) {
     if ((changes.genres?.length ?? 0) > MOST_GENRES) {
       setError(`A track has up to ${MOST_GENRES} genres.`);
       return;
@@ -345,6 +354,7 @@ function UploadRow({
               upload.artist,
               upload.album !== undefined && `${upload.album}, ${upload.position}`,
               ...upload.genres,
+              upload.rights?.name,
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -376,7 +386,7 @@ function UploadRow({
           className="mt-3 grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void change({ title, genres: genresIn(genres) });
+            void change({ title, genres: genresIn(genres), rights: saidIn(rights) });
           }}
         >
           <Field
@@ -388,6 +398,7 @@ function UploadRow({
             onChange={(e) => setTitle(e.target.value)}
           />
           <Genres id={`${form}-genres`} value={genres} onChange={setGenres} />
+          <RightsFields id={`${form}-rights`} value={rights} onChange={setRights} />
           <p className="text-[11px] leading-snug text-muted">
             {upload.withdrawn
               ? 'Nobody can find or play it now. Showing it puts it back where it was.'

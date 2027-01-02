@@ -67,6 +67,9 @@ func uploadsOf(t *testing.T, mux http.Handler, user, query string) (items []mine
 // send uploads and, if it is to be published, sees it through.
 func send(t *testing.T, mux *http.ServeMux, user, query string, publish bool) mine {
 	t.Helper()
+	if !strings.Contains(query, "licence=") {
+		query += "&licence=CC-BY-4.0"
+	}
 	sent := read[mine](t, as(t, mux, user, http.MethodPost, "/uploads?"+query, "x"), http.StatusAccepted)
 	if !publish {
 		return sent
@@ -226,7 +229,7 @@ func TestOnlyItsUploaderChangesATrack(t *testing.T) {
 	// Counted in letters. In bytes this one is twice too long.
 	long := strings.Repeat("я", 300)
 	read[mine](t, as(t, mux, user, http.MethodPatch, "/uploads/"+sent.ID, `{"title":"`+long+`"}`), http.StatusOK)
-	read[mine](t, as(t, mux, user, http.MethodPost, "/uploads?artist=Nazira&title="+url.QueryEscape(long), "x"), http.StatusAccepted)
+	read[mine](t, as(t, mux, user, http.MethodPost, "/uploads?licence=CC-BY-4.0&artist=Nazira&title="+url.QueryEscape(long), "x"), http.StatusAccepted)
 }
 
 func TestUploadingIsByInvitation(t *testing.T) {
@@ -244,7 +247,7 @@ func TestUploadingIsByInvitation(t *testing.T) {
 	mux := s.Routes()
 
 	send(t, mux, invited, "title=Qurultoy&artist=Nazira", false)
-	if code := as(t, mux, other, http.MethodPost, "/uploads?title=Shabada&artist=Bobur", "x").Code; code != http.StatusForbidden {
+	if code := as(t, mux, other, http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Shabada&artist=Bobur", "x").Code; code != http.StatusForbidden {
 		t.Errorf("somebody who was not invited got %d", code)
 	}
 	if stored, _ := filepath.Glob(filepath.Join(root, "uploads", "*", "*")); len(stored) != 1 {
@@ -257,7 +260,7 @@ func TestUploadingIsByInvitation(t *testing.T) {
 	}
 
 	s.Uploaders = api.Uploaders{}
-	if code := as(t, mux, invited, http.MethodPost, "/uploads?title=Shabada&artist=Bobur", "x").Code; code != http.StatusForbidden {
+	if code := as(t, mux, invited, http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Shabada&artist=Bobur", "x").Code; code != http.StatusForbidden {
 		t.Errorf("with nobody invited, it got %d", code)
 	}
 	for _, bad := range []string{"", "nazira", invited + ",", "*," + invited} {
@@ -283,7 +286,7 @@ func TestAnUploadSlowerThanTheServersPatienceIsStillAnswered(t *testing.T) {
 		_, _ = io.WriteString(phone, " and the other")
 		phone.Close()
 	}()
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/uploads?title=Qurultoy&artist=Nazira", body)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira", body)
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -350,7 +353,7 @@ func TestAnUploaderIsToldWhatIsWrongWithTheFileAndNotWithUs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		read[mine](t, as(t, mux, user, http.MethodPost, "/uploads?title=Shabada&artist=Bobur&album=Yozgi+tun&position=1", string(tune)), http.StatusAccepted)
+		read[mine](t, as(t, mux, user, http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Shabada&artist=Bobur&album=Yozgi+tun&position=1", string(tune)), http.StatusAccepted)
 		work()
 	}
 	if got := reason(); got != "That album already has a track with that number" {

@@ -174,6 +174,10 @@ The row and its outbox event go in **one transaction** — the point of
 upload exists and nothing has been told about it, and none where an event
 names a row that rolled back.
 
+**Nothing is taken without a licence**, and what somebody else made needs the page
+it was taken from as well. Both go with the upload to its track, and from there to
+wherever it is played ([ADR-0034](adr/0034-every-track-says-on-what-terms-it-is-here.md)).
+
 The size cap is applied **while reading**, not after. `Content-Length` is a
 claim; the reader stops at the limit either way.
 
@@ -336,7 +340,7 @@ go run ./services/catalog/cmd/catalogd          # :4003
 go run ./services/media-worker/cmd/mediad       # :4002
 go run ./services/media-worker/cmd/worker -loop # takes work until stopped
 
-curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
      -H "X-Earshot-User: $(uuidgen)" --data-binary @song.wav
 
 go run ./services/media-worker/cmd/worker -link tracks/xx/<track-id>/128/index.m3u8

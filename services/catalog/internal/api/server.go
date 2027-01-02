@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,12 +201,19 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	q := r.URL.Query()
+	rights, ok := rightsSaid(w, rightsBody{q.Get("licence"), q.Get("source"), q.Get("credit")})
+	if !ok {
+		return
+	}
+	about := store.About{Title: title, ArtistName: artist, On: on, Genres: genres, Rights: rights}
+
 	size, inParts, ok := beginning(w, r)
 	if !ok {
 		return
 	}
 	if inParts {
-		upload, err := s.store.BeginUpload(r.Context(), uuid.NewString(), uploader.String(), title, artist, on, genres, size, s.PartSize)
+		upload, err := s.store.BeginUpload(r.Context(), uuid.NewString(), uploader.String(), about, size, s.PartSize)
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "internal", "Could not record that")
 			return
@@ -238,7 +246,7 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader.String(), key, title, artist, on, genres)
+	upload, err := s.store.CreateUpload(r.Context(), uploadID, uploader.String(), key, about)
 	if err != nil {
 		// The row is what makes the object findable. Without it the bytes
 		// are unreachable, so take them back out rather than leave them.
@@ -296,6 +304,49 @@ func genresSaid(w http.ResponseWriter, said []string) (genres []string, ok bool)
 	return genres, ok
 }
 
+type rightsBody struct {
+	Licence string `json:"licence"`
+	Source  string `json:"source"`
+	Credit  string `json:"credit"`
+}
+
+// rightsSaid is on what terms somebody says a track may be here.
+func rightsSaid(w http.ResponseWriter, said rightsBody) (*store.Rights, bool) {
+	no := func(title string) (*store.Rights, bool) {
+		fail(w, http.StatusUnprocessableEntity, "validation_failed", title)
+		return nil, false
+	}
+	if _, known := store.Licences[said.Licence]; !known {
+		return no("A track needs one of the licences it can have here")
+	}
+	rights := &store.Rights{Licence: said.Licence}
+	if said.Source == "" {
+		if said.Credit != "" {
+			return no("Somebody to credit, and no page that the track is from")
+		}
+		return rights, true
+	}
+	if said.Licence == store.AllRightsReserved {
+		return no("Somebody else's music needs a licence that lets it be shared")
+	}
+	// It is going to be a link that others follow.
+	source, err := url.Parse(said.Source)
+	if err != nil || (source.Scheme != "https" && source.Scheme != "http") || source.Hostname() == "" ||
+		source.User != nil || len(said.Source) > 2000 {
+		return no("Where a track is from is the address of a page")
+	}
+	clean := source.String()
+	rights.Source = &clean
+	if said.Credit != "" {
+		credit, ok := named(said.Credit, 300)
+		if !ok {
+			return no("A credit is up to 300 letters")
+		}
+		rights.Credit = &credit
+	}
+	return rights, true
+}
+
 func (s *Server) myUploads(w http.ResponseWriter, r *http.Request) {
 	user, ok := who(w, r)
 	if !ok {
@@ -318,9 +369,10 @@ func (s *Server) editUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title     *string   `json:"title"`
-		Genres    *[]string `json:"genres"`
-		Withdrawn *bool     `json:"withdrawn"`
+		Title     *string     `json:"title"`
+		Genres    *[]string   `json:"genres"`
+		Rights    *rightsBody `json:"rights"`
+		Withdrawn *bool       `json:"withdrawn"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "That is not a change")
@@ -341,6 +393,11 @@ func (s *Server) editUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		edit.Genres = &genres
+	}
+	if body.Rights != nil {
+		if edit.Rights, ok = rightsSaid(w, *body.Rights); !ok {
+			return
+		}
 	}
 
 	upload, err := s.store.EditTrack(r.Context(), r.PathValue("id"), user.String(), edit)
@@ -480,7 +537,26 @@ type uploadView struct {
 	Withdrawn     bool     `json:"withdrawn"`
 	CreatedAt     string   `json:"createdAt"`
 
+	Rights  *rightsJSON  `json:"rights,omitempty"`
 	Sending *sendingView `json:"sending,omitempty"`
+}
+
+// The name and the address come with it, so that whoever shows a track does not
+// need to have heard of the licence.
+type rightsJSON struct {
+	Licence string  `json:"licence"`
+	Name    string  `json:"name"`
+	URL     string  `json:"url,omitempty"`
+	Source  *string `json:"source,omitempty"`
+	Credit  *string `json:"credit,omitempty"`
+}
+
+func rightsToJSON(r *store.Rights) *rightsJSON {
+	if r == nil {
+		return nil
+	}
+	l := store.Licences[r.Licence]
+	return &rightsJSON{Licence: r.Licence, Name: l.Name, URL: l.URL, Source: r.Source, Credit: r.Credit}
 }
 
 type sendingView struct {
@@ -495,7 +571,7 @@ func view(u store.Upload) uploadView {
 	v := uploadView{
 		ID: u.ID, Title: u.Title, Artist: u.ArtistName, Genres: u.Genres,
 		Status: string(u.Status), FailureReason: u.FailureReason, TrackID: u.TrackID, Withdrawn: u.Withdrawn,
-		CreatedAt: u.CreatedAt.UTC().Format(time.RFC3339),
+		CreatedAt: u.CreatedAt.UTC().Format(time.RFC3339), Rights: rightsToJSON(u.Rights),
 	}
 	if u.On != nil {
 		v.Album, v.Position = &u.On.Title, &u.On.Position
@@ -537,6 +613,7 @@ type trackJSON struct {
 	DurationMs int64             `json:"durationMs"`
 	Album      albumJSON         `json:"album"`
 	Artists    []trackArtistJSON `json:"artists"`
+	Rights     *rightsJSON       `json:"rights,omitempty"`
 }
 
 // The wire shape is written out rather than tagged onto the store struct, so
@@ -551,7 +628,7 @@ func trackToJSON(t store.Track) trackJSON {
 	}
 	return trackJSON{
 		ID: t.ID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
-		Album: albumToJSON(t.Album), Artists: performers,
+		Album: albumToJSON(t.Album), Artists: performers, Rights: rightsToJSON(t.Rights),
 	}
 }
 

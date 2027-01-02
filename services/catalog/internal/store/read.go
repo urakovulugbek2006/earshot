@@ -23,6 +23,8 @@ type Track struct {
 	PublishedAt time.Time
 	Album       Album
 	Artists     []TrackArtist
+	// Nil for what was here before it was asked.
+	Rights *Rights
 }
 
 type Album struct {
@@ -64,6 +66,7 @@ const (
 // only in their predicate. `where true` keeps the clause list uniform.
 const trackSelect = `
 	select t.id, t.title, t.position, t.duration_ms, t.published_at,
+	       t.licence, t.source_url, t.credit,
 	       al.id, al.title, al.kind,
 	       aa.id, aa.name,
 	       ta.role, ar.id, ar.name
@@ -288,8 +291,10 @@ func scanTracks(rows pgx.Rows) ([]Track, error) {
 	for rows.Next() {
 		var t Track
 		var performer TrackArtist
+		var licence, source, credit *string
 		if err := rows.Scan(
 			&t.ID, &t.Title, &t.Position, &t.DurationMs, &t.PublishedAt,
+			&licence, &source, &credit,
 			&t.Album.ID, &t.Album.Title, &t.Album.Kind,
 			&t.Album.Artist.ID, &t.Album.Artist.Name,
 			&performer.Role, &performer.ID, &performer.Name,
@@ -301,6 +306,7 @@ func scanTracks(rows pgx.Rows) ([]Track, error) {
 			continue
 		}
 		t.Artists = []TrackArtist{performer}
+		t.Rights = rightsOf(licence, source, credit)
 		byID[t.ID] = len(out)
 		out = append(out, t)
 	}

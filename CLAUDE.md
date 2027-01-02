@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 33 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 34 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -151,6 +151,7 @@ cross-device resume and recently played; album pages, with an upload saying
 which album it is on; how often a track was played, alone or in a room; and
 genres, to narrow the catalogue and a search to; and a page to upload from, and
 to rename, retag and hide what one uploaded, which goes on where it was when the
-connection breaks. Not built: the production deployment, a review queue and
-licences. The current edge of the work is at the end of
+connection breaks; and a licence on every track, with whose it is and where it is
+from. Not built: the production deployment and a review queue. The current edge of
+the work is at the end of
 `docs/04-listening-rooms-design.md`.

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Label, Panel, StatusChip } from '@earshot/ui';
 
 import type { ChatLine } from '../../lib/chat';
+import type { Rights } from '../../lib/licences';
 import { labels, Names, type Person } from '../../lib/names';
 import {
   RoomSync,
@@ -23,6 +24,7 @@ import {
   type ConnectionStatus,
   type RoomState,
 } from '../../lib/room-sync';
+import { RightsLine } from '../../lib/rights';
 import { useSession } from '../../lib/session';
 import { Chat } from './chat';
 
@@ -34,7 +36,7 @@ type Room = {
   inviteCode?: string;
 };
 
-type Track = { id: string; title: string; durationMs: number; artists: { name: string }[] };
+type Track = { id: string; title: string; durationMs: number; artists: { name: string }[]; rights?: Rights };
 
 const mmss = (ms: number) => {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -48,6 +50,8 @@ export default function RoomPage() {
 
   const [room, setRoom] = useState<Room | null>(null);
   const [tracks, setTracks] = useState<Track[]>([]);
+  /** What is on, if it is not among them. */
+  const [other, setOther] = useState<Track | null>(null);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [members, setMembers] = useState<string[]>([]);
   const [away, setAway] = useState<string[]>([]);
@@ -253,7 +257,17 @@ export default function RoomPage() {
     (room.queuePermission === 'open' || (host ?? room.hostId) === session.user.id);
 
   const playing = roomState?.status === 'playing';
-  const nowTrack = tracks.find((t) => t.id === roomState?.trackId);
+  const nowTrack = [...tracks, other].find((t) => t?.id === roomState?.trackId);
+
+  // Older than the fifty newest, or newer than this page. Whose music it is has
+  // to be there to see all the same.
+  const unknown = nowTrack === undefined ? roomState?.trackId : undefined;
+  useEffect(() => {
+    if (unknown === undefined) return;
+    void fetch(`/api/v1/tracks/${unknown}`)
+      .then(async (res) => res.ok && setOther((await res.json()) as Track))
+      .catch(() => {});
+  }, [unknown]);
 
   return (
     <main className="min-h-dvh bg-base px-4 py-12 text-primary">
@@ -309,6 +323,7 @@ export default function RoomPage() {
             <p className="mt-0.5 text-[11px] text-muted">
               {nowTrack?.artists.map((a) => a.name).join(', ') ?? ''}
             </p>
+            <RightsLine of={nowTrack?.rights} />
 
             {needsGesture && (
               <div className="mt-3">

@@ -70,8 +70,9 @@ taken and its sender got no answer.
 
 - A dropped connection started the file again, until
   [ADR-0033](0033-a-file-comes-in-parts.md).
-- Nobody confirms that the music is theirs, and no track says its licence.
-  ADR-0003 calls both non-negotiable before this is open to people we do not know.
+- Nobody confirmed that the music was theirs, and no track said its licence, until
+  [ADR-0034](0034-every-track-says-on-what-terms-it-is-here.md). Nobody checks
+  what they say.
 - Hiding a track does not stop whoever is listening to it: a ticket lives for up
   to seven hours and is not asked about again. Nor does it delete the file.
 - **A request has five minutes to get here.** `next start` passes `/api` on to the

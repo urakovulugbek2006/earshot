@@ -111,6 +111,8 @@ try {
   await guest.page.route('**/api/v1/users?*', (route) =>
     expired++ === 0 ? route.fulfill({ status: 401, json: {} }) : route.continue()
   );
+  // To the guest it is not among the newest, so the page has to ask what it is.
+  await guest.page.route('**/api/v1/tracks?*', (route) => route.fulfill({ json: { items: [] } }), { times: 1 });
   let sockets = 0;
   guest.page.on('websocket', () => sockets++);
   const roomId = roomUrl.split('/rooms/')[1].split('?')[0];
@@ -161,6 +163,12 @@ try {
   await host.page.waitForTimeout(3000);
   await allowSound(guest.page);
   await host.page.waitForTimeout(6000);
+
+  check(
+    (await guest.page.getByTestId('room-track').textContent()) === long.title &&
+      (await guest.page.getByTestId('rights').textContent())?.startsWith(long.rights.name),
+    `the guest sees what it is, and on what terms (${long.rights.name})`
+  );
 
   console.log('5. how far apart are they?');
   const [a, b] = await Promise.all([read(host.page), read(guest.page)]);

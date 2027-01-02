@@ -1,3 +1,5 @@
+import type { Rights } from './licences.ts';
+
 /** What somebody has sent, and what its state is called. */
 export type Upload = {
   id: string;
@@ -6,6 +8,7 @@ export type Upload = {
   album?: string;
   position?: number;
   genres: string[];
+  rights?: Rights;
   status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
   failureReason?: string;
   trackId?: string;

@@ -31,6 +31,15 @@ export type Album = {
 
 export type Genre = { id: string; name: string };
 
+/** On what terms a track is here. */
+export type RightsSaid = {
+  licence: string;
+  /** The page it was taken from. Without one it is the uploader's own. */
+  source?: string;
+  credit?: string;
+};
+export type Rights = RightsSaid & { name: string; url?: string };
+
 export type Track = {
   id: string;
   title: string;
@@ -38,6 +47,8 @@ export type Track = {
   durationMs: number;
   album: Album;
   artists: TrackArtist[];
+  /** Absent for what was here before it was asked. */
+  rights?: Rights;
   /** Not catalog's. Put there by the BFF, for whoever is asking. */
   liked?: boolean;
   /** Not catalog's either, and the same for everybody. */
@@ -68,6 +79,7 @@ export type Upload = {
   album?: string;
   position?: number;
   genres: string[];
+  rights?: Rights;
   status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
   failureReason?: string;
   trackId?: string;
@@ -84,6 +96,7 @@ export type NewUpload = {
   album?: string;
   position?: number;
   genres?: string[];
+  rights: RightsSaid;
   size: number;
 };
 
@@ -220,9 +233,9 @@ export function httpCatalogClient(
       return call<CatalogFound>(`/search?${query}`);
     },
     uploads: (userId, query) => paged<UploadPage>('/uploads', query, userId),
-    beginUpload: (userId, { genres, ...about }) => {
+    beginUpload: (userId, { genres, rights, ...about }) => {
       const query = new URLSearchParams();
-      for (const [name, said] of Object.entries(about)) query.append(name, String(said));
+      for (const [name, said] of Object.entries({ ...about, ...rights })) query.append(name, String(said));
       for (const genre of genres ?? []) query.append('genre', genre);
       return call(`/uploads?${query}`, { userId, method: 'POST' });
     },

@@ -35,18 +35,35 @@ const (
 	StatusFailed      UploadStatus = "failed"
 )
 
+// About is what is said with a file.
+type About struct {
+	Title      string
+	ArtistName string
+	// Where on an album it goes. Nil for a single.
+	On     *AlbumTrack
+	Genres []string
+	// Nil only for what was here before it was asked.
+	Rights *Rights
+}
+
+func (a About) columns() (album *string, position *int, licence, source, credit *string) {
+	if a.On != nil {
+		album, position = &a.On.Title, &a.On.Position
+	}
+	if a.Rights != nil {
+		licence, source, credit = &a.Rights.Licence, a.Rights.Source, a.Rights.Credit
+	}
+	return
+}
+
 type Upload struct {
 	ID         string
 	UploadedBy string
 	// Where the file is, if it came in one piece. Otherwise see PartKeys.
 	OriginalKey string
 	// How far it has come. Nil once all of it is here.
-	Sending    *Sending
-	Title      string
-	ArtistName string
-	// Where on an album it goes. Nil for a single.
-	On            *AlbumTrack
-	Genres        []string
+	Sending *Sending
+	About
 	Status        UploadStatus
 	FailureReason *string
 	TrackID       *string
@@ -64,6 +81,9 @@ const uploadSelect = `
 	       case when t.id is null then u.genres else array(
 	         select g.name from catalog.track_tags tt join catalog.tags g on g.id = tt.tag_id
 	          where tt.track_id = t.id and g.kind = 'genre' order by lower(g.name)) end,
+	       case when t.id is null then u.licence else t.licence end,
+	       case when t.id is null then u.source_url else t.source_url end,
+	       case when t.id is null then u.credit else t.credit end,
 	       u.status, u.failure_reason, u.track_id::text, t.withdrawn_at is not null,
 	       u.created_at, u.updated_at, u.size_bytes, u.part_bytes,
 	       case when u.status = 'uploading' then array(
@@ -73,12 +93,12 @@ const uploadSelect = `
 
 func scanUpload(row pgx.Row) (Upload, error) {
 	var u Upload
-	var album *string
+	var album, licence, source, credit *string
 	var position *int
 	var size, partSize *int64
 	var arrived []Part
 	err := row.Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title,
-		&u.ArtistName, &album, &position, &u.Genres,
+		&u.ArtistName, &album, &position, &u.Genres, &licence, &source, &credit,
 		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.CreatedAt, &u.UpdatedAt,
 		&size, &partSize, &arrived)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -87,6 +107,7 @@ func scanUpload(row pgx.Row) (Upload, error) {
 	if album != nil && position != nil {
 		u.On = &AlbumTrack{Title: *album, Position: *position}
 	}
+	u.Rights = rightsOf(licence, source, credit)
 	if u.Status == StatusUploading {
 		u.Sending = &Sending{Size: *size, PartSize: *partSize, Arrived: arrived}
 	}
@@ -117,25 +138,21 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // whole point of ADR-0007: there is no window where the upload exists and
 // nobody has been told about it, and none where an event names a row that
 // was rolled back.
-func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, title, artistName string, on *AlbumTrack, genres []string) (Upload, error) {
+func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey string, a About) (Upload, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Upload{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful commit
 
-	var album *string
-	var position *int
-	if on != nil {
-		album, position = &on.Title, &on.Position
-	}
+	album, position, licence, source, credit := a.columns()
 	// The id is given, not generated here. The storage key contains it, and
 	// an object whose name does not match its row is an hour lost by
 	// whoever has to work out which upload a stray file belongs to.
 	if _, err = tx.Exec(ctx,
-		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, genres, status)
-		      values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), 'received')`,
-		id, uploadedBy, originalKey, title, artistName, album, position, genres,
+		`insert into catalog.uploads (id, uploaded_by, original_key, title, artist_name, album_title, album_position, genres, status, licence, source_url, credit)
+		      values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), 'received', $9, $10, $11)`,
+		id, uploadedBy, originalKey, a.Title, a.ArtistName, album, position, a.Genres, licence, source, credit,
 	); err != nil {
 		return Upload{}, fmt.Errorf("inserting upload: %w", err)
 	}
@@ -182,6 +199,7 @@ func (s *Store) UploadsBy(ctx context.Context, user, cursor string, limit int) (
 type Edit struct {
 	Title     *string
 	Genres    *[]string
+	Rights    *Rights
 	Withdrawn *bool
 }
 
@@ -229,6 +247,15 @@ func (s *Store) EditTrack(ctx context.Context, uploadID, user string, e Edit) (U
 			return Upload{}, err
 		}
 		if err = saveGenres(ctx, tx, *trackID, *e.Genres); err != nil {
+			return Upload{}, err
+		}
+	}
+	if e.Rights != nil {
+		// All of it or none. Where it is from and who made it are said with the
+		// licence, and would be untrue with another.
+		if _, err = tx.Exec(ctx,
+			`update catalog.tracks set licence = $2, source_url = $3, credit = $4 where id = $1`,
+			*trackID, e.Rights.Licence, e.Rights.Source, e.Rights.Credit); err != nil {
 			return Upload{}, err
 		}
 	}
@@ -428,13 +455,15 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 	// Only an upload that is actually being worked on can be published.
 	// Re-publishing one would create a second track from the same bytes.
 	var title, artistName string
-	var album *string
+	var album, licence, source, credit *string
 	position := 1
 	var genres []string
 	err = tx.QueryRow(ctx,
-		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1), genres
+		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1), genres,
+		        licence, source_url, credit
 		   from catalog.uploads
-		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position, &genres)
+		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position, &genres,
+		&licence, &source, &credit)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -499,9 +528,9 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 
 	trackID := p.TrackID
 	if _, err = tx.Exec(ctx,
-		`insert into catalog.tracks (id, album_id, title, position, duration_ms, published_at)
-		      values ($1, $2, $3, $4, $5, now())`,
-		trackID, albumID, title, position, p.DurationMs); err != nil {
+		`insert into catalog.tracks (id, album_id, title, position, duration_ms, published_at, licence, source_url, credit)
+		      values ($1, $2, $3, $4, $5, now(), $6, $7, $8)`,
+		trackID, albumID, title, position, p.DurationMs, licence, source, credit); err != nil {
 		return "", fmt.Errorf("creating the track: %w", err)
 	}
 

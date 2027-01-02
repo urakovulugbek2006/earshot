@@ -29,6 +29,18 @@ const genres = {
   items: { type: 'string', minLength: 1, maxLength: 60 },
 } as const;
 
+/** Whether they can be together is catalog's to say, as is what licences there are. */
+const rights = {
+  type: 'object',
+  required: ['licence'],
+  additionalProperties: false,
+  properties: {
+    licence: { type: 'string', minLength: 1, maxLength: 40 },
+    source: { type: 'string', minLength: 1, maxLength: 2000 },
+    credit: { type: 'string', minLength: 1, maxLength: 300 },
+  },
+} as const;
+
 export function registerUploads(app: FastifyInstance, { catalog, requireSession, forward }: Deps): void {
   const signedIn = { preValidation: requireSession };
 
@@ -39,7 +51,7 @@ export function registerUploads(app: FastifyInstance, { catalog, requireSession,
       schema: {
         body: {
           type: 'object',
-          required: ['title', 'artist', 'size'],
+          required: ['title', 'artist', 'rights', 'size'],
           additionalProperties: false,
           properties: {
             title,
@@ -47,6 +59,7 @@ export function registerUploads(app: FastifyInstance, { catalog, requireSession,
             album: title,
             position: { type: 'integer', minimum: 1, maximum: 100 },
             genres,
+            rights,
             size: { type: 'integer', minimum: 1 },
           },
         },
@@ -115,7 +128,7 @@ export function registerUploads(app: FastifyInstance, { catalog, requireSession,
           type: 'object',
           additionalProperties: false,
           minProperties: 1,
-          properties: { title, genres, withdrawn: { type: 'boolean' } },
+          properties: { title, genres, rights, withdrawn: { type: 'boolean' } },
         },
       },
     },

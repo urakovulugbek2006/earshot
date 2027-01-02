@@ -30,7 +30,7 @@ func publishTrack(t *testing.T, mux *http.ServeMux, title, artist string) string
 func publishOn(t *testing.T, mux *http.ServeMux, title, artist, album string) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost,
-		"/uploads?title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist)+album,
+		"/uploads?licence=CC-BY-4.0&title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist)+album,
 		strings.NewReader("pretend this is a wav"))
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	rec := httptest.NewRecorder()
@@ -91,7 +91,7 @@ func TestTheListingShowsAPublishedTrackWholeAndHidesTheRest(t *testing.T) {
 	// An upload that never finished must not appear. The whole point of
 	// published_at is that a half-made track is invisible, not special-cased
 	// on every screen.
-	req := httptest.NewRequest(http.MethodPost, "/uploads?title=Unfinished&artist=Nobody",
+	req := httptest.NewRequest(http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Unfinished&artist=Nobody",
 		strings.NewReader("x"))
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	mux.ServeHTTP(httptest.NewRecorder(), req)

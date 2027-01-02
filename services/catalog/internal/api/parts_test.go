@@ -65,7 +65,7 @@ func inParts(t *testing.T) (s *api.Server, mux *http.ServeMux, kept func() []str
 func begin(t *testing.T, mux http.Handler, user string, size int) begun {
 	t.Helper()
 	return read[begun](t, as(t, mux, user, http.MethodPost,
-		fmt.Sprintf("/uploads?title=Qurultoy&artist=Nazira&size=%d", size), ""), http.StatusCreated)
+		fmt.Sprintf("/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira&size=%d", size), ""), http.StatusCreated)
 }
 
 func part(t *testing.T, mux http.Handler, user, id string, number int, body string) *httptest.ResponseRecorder {
@@ -297,12 +297,12 @@ func TestAnUploadIsNotBegunThatCouldNotBeFinished(t *testing.T) {
 		"0": http.StatusUnprocessableEntity, "-5": http.StatusUnprocessableEntity, "big": http.StatusUnprocessableEntity,
 		fmt.Sprint(api.MaxUpload + 1): http.StatusRequestEntityTooLarge,
 	} {
-		if code := as(t, mux, user, http.MethodPost, "/uploads?title=Qurultoy&artist=Nazira&size="+size, "").Code; code != want {
+		if code := as(t, mux, user, http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira&size="+size, "").Code; code != want {
 			t.Errorf("a size of %s got %d, want %d", size, code, want)
 		}
 	}
 	s.Uploaders = api.Uploaders{}
-	if code := as(t, mux, user, http.MethodPost, "/uploads?title=Qurultoy&artist=Nazira&size=5", "").Code; code != http.StatusForbidden {
+	if code := as(t, mux, user, http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira&size=5", "").Code; code != http.StatusForbidden {
 		t.Errorf("somebody who was not invited got %d", code)
 	}
 	if got, _, _ := uploadsOf(t, mux, user, ""); len(got) != 0 {

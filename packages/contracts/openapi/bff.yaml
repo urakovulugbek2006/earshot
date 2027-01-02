@@ -827,7 +827,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [title, artist, size]
+              required: [title, artist, rights, size]
               properties:
                 title: { type: string, minLength: 1, maxLength: 300 }
                 artist:
@@ -845,6 +845,7 @@ paths:
                   type: array
                   maxItems: 5
                   items: { $ref: '#/components/schemas/GenreName' }
+                rights: { $ref: '#/components/schemas/RightsSaid' }
                 size: { type: integer, minimum: 1, description: 'Of the file, in bytes. Up to 512 MiB.' }
       responses:
         '201':
@@ -922,6 +923,7 @@ paths:
               properties:
                 title: { type: string, minLength: 1, maxLength: 300 }
                 genres: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/GenreName' } }
+                rights: { $ref: '#/components/schemas/RightsSaid' }
                 withdrawn: { type: boolean }
       responses:
         '200':
@@ -1228,11 +1230,68 @@ components:
 
     GenreName: { type: string, minLength: 1, maxLength: 60 }
 
+    Licence:
+      type: string
+      description: |
+        By its SPDX name, but for the first: its maker lets it be played here,
+        and nothing more.
+      enum:
+        - all-rights-reserved
+        - CC0-1.0
+        - CC-BY-4.0
+        - CC-BY-SA-4.0
+        - CC-BY-ND-4.0
+        - CC-BY-NC-4.0
+        - CC-BY-NC-SA-4.0
+        - CC-BY-NC-ND-4.0
+        - CC-BY-3.0
+        - CC-BY-SA-3.0
+        - CC-BY-ND-3.0
+        - CC-BY-NC-3.0
+        - CC-BY-NC-SA-3.0
+        - CC-BY-NC-ND-3.0
+
+    RightsSaid:
+      type: object
+      description: |
+        On what terms a track may be here, as its uploader says it. All of it is
+        said again when any of it changes.
+      additionalProperties: false
+      required: [licence]
+      properties:
+        licence: { $ref: '#/components/schemas/Licence' }
+        source:
+          type: string
+          format: uri
+          maxLength: 2000
+          description: |
+            The page it was taken from, http or https. **Leaving it out says that
+            the music is the uploader's own.** Not together with
+            `all-rights-reserved`.
+        credit:
+          type: string
+          maxLength: 300
+          description: How its maker asks to be named, if not by the artist's name. Only with `source`.
+
+    Rights:
+      type: object
+      description: |
+        On what terms a track is here, with what it takes to show it. Wherever
+        somebody hears the track, all of it has to be there to see: that is what
+        the licences ask for.
+      required: [licence, name]
+      properties:
+        licence: { $ref: '#/components/schemas/Licence' }
+        name: { type: string, description: 'For people: `CC BY-SA 4.0`.' }
+        url: { type: string, format: uri, description: Its text. Absent when all rights are reserved. }
+        source: { type: string, format: uri }
+        credit: { type: string }
+
     Upload:
       type: object
       description: |
         A file somebody sent, and the track it became. Once there is one,
-        `title`, `genres` and `withdrawn` are the track's.
+        `title`, `genres`, `rights` and `withdrawn` are the track's.
       required: [id, title, artist, genres, status, withdrawn, createdAt]
       properties:
         id: { type: string, format: uuid }
@@ -1241,6 +1300,7 @@ components:
         album: { type: string, description: Absent for a single. }
         position: { type: integer, minimum: 1 }
         genres: { type: array, items: { $ref: '#/components/schemas/GenreName' } }
+        rights: { $ref: '#/components/schemas/Rights' }
         status: { type: string, enum: [uploading, received, transcoding, published, failed] }
         failureReason: { type: string, description: 'For people, and there whenever `status` is `failed`.' }
         trackId: { type: string, format: uuid, description: There whenever `status` is `published`. }
@@ -1397,6 +1457,9 @@ components:
           type: array
           minItems: 1
           items: { $ref: '#/components/schemas/TrackArtist' }
+        rights:
+          $ref: '#/components/schemas/Rights'
+          description: Absent for a track that was here before it was asked.
         tags:
           type: array
           items: { type: string }

@@ -42,7 +42,7 @@ func TestAnUploadBecomesAPlayableTrack(t *testing.T) {
 	defer body.Close()
 
 	req, _ := http.NewRequest(http.MethodPost,
-		catalog.URL+"/uploads?title=Qurultoy&artist=Nazira", body)
+		catalog.URL+"/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira", body)
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
