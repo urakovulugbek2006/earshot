@@ -38,7 +38,7 @@ been ended 50 to 200 ms after a trade. So would anybody going into a tunnel.
   the same moment are otherwise the same case: both are answered, one answer is good.
 - **The trade is one SQL statement.** It was `begin … commit` sent to a connection pool,
   which sends each of them to whichever connection is free. With 220 trades at once, up
-  to 95 that had been answered were not in the database afterwards, and their owners
+  to 94 that had been answered were not in the database afterwards, and their owners
   would have been signed out. The tests ran on a single connection and could not see it;
   now they run on a pool, as the service does.
 
