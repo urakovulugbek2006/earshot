@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,9 +34,15 @@ const (
 	StatusTranscoding UploadStatus = "transcoding"
 	StatusPublished   UploadStatus = "published"
 	StatusFailed      UploadStatus = "failed"
+	// StatusReviewing is one with a track that nobody hears yet.
+	StatusReviewing UploadStatus = "reviewing"
+	// StatusRejected never had listeners and has no track any more. StatusTakenDown
+	// had some.
+	StatusRejected  UploadStatus = "rejected"
+	StatusTakenDown UploadStatus = "taken_down"
 )
 
-// About is what is said with a file.
+// About is what is said with a file. Reviews keep it as JSON, by these names.
 type About struct {
 	Title      string
 	ArtistName string
@@ -69,6 +76,8 @@ type Upload struct {
 	TrackID       *string
 	// Its track was published and then taken out of the catalogue.
 	Withdrawn bool
+	// A moderator has to look at it. Also when it is being heard already.
+	ToReview  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -85,7 +94,7 @@ const uploadSelect = `
 	       case when t.id is null then u.source_url else t.source_url end,
 	       case when t.id is null then u.credit else t.credit end,
 	       u.status, u.failure_reason, u.track_id::text, t.withdrawn_at is not null,
-	       u.created_at, u.updated_at, u.size_bytes, u.part_bytes,
+	       u.to_review, u.created_at, u.updated_at, u.size_bytes, u.part_bytes,
 	       case when u.status = 'uploading' then array(
 	         select json_build_object('number', p.number, 'sha256', encode(p.sha256, 'hex'))
 	           from catalog.upload_parts p where p.upload_id = u.id order by p.number) end
@@ -99,7 +108,7 @@ func scanUpload(row pgx.Row) (Upload, error) {
 	var arrived []Part
 	err := row.Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title,
 		&u.ArtistName, &album, &position, &u.Genres, &licence, &source, &credit,
-		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.CreatedAt, &u.UpdatedAt,
+		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.ToReview, &u.CreatedAt, &u.UpdatedAt,
 		&size, &partSize, &arrived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Upload{}, ErrNotFound
@@ -203,8 +212,10 @@ type Edit struct {
 	Withdrawn *bool
 }
 
-// EditTrack changes the track an upload became, if it is this person's upload.
-func (s *Store) EditTrack(ctx context.Context, uploadID, user string, e Edit) (Upload, error) {
+// EditTrack changes the track an upload became, if it is this person's upload. Unless
+// they are trusted, somebody looks at what it is called now and whose it is said to
+// be: otherwise anything could be accepted under one name and heard under another.
+func (s *Store) EditTrack(ctx context.Context, uploadID, user string, trusted bool, e Edit) (Upload, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Upload{}, err
@@ -213,17 +224,17 @@ func (s *Store) EditTrack(ctx context.Context, uploadID, user string, e Edit) (U
 
 	// Somebody else's is not found, like one that never was. Whose it is goes
 	// into the question, so that there is no answer to forget to check.
-	var trackID *string
-	err = tx.QueryRow(ctx,
-		`select track_id::text from catalog.uploads where id = $1 and uploaded_by = $2 for update`,
-		uploadID, user).Scan(&trackID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Upload{}, ErrNotFound
+	if _, err = tx.Exec(ctx,
+		`select 1 from catalog.uploads where id = $1 and uploaded_by = $2 for update`, uploadID, user); err != nil {
+		return Upload{}, err
 	}
+	was, err := scanUpload(tx.QueryRow(ctx, uploadSelect+` where u.id = $1 and u.uploaded_by = $2`, uploadID, user))
 	if err != nil {
 		return Upload{}, err
 	}
-	if trackID == nil {
+	// Taken down has a track, and is not its uploader's to put back.
+	trackID := was.TrackID
+	if trackID == nil || was.Status == StatusTakenDown {
 		return Upload{}, ErrNotPublished
 	}
 
@@ -267,17 +278,20 @@ func (s *Store) EditTrack(ctx context.Context, uploadID, user string, e Edit) (U
 		}
 	}
 
-	// What changed is not in it. Whoever hears of this reads the track again,
-	// and two of these in the wrong order then say the same thing.
-	payload, _ := json.Marshal(map[string]string{"trackId": *trackID})
-	if _, err = tx.Exec(ctx,
-		`insert into catalog.outbox_events (aggregate_type, aggregate_id, event_type, payload)
-		      values ('track', $1, 'TrackChanged', $2)`, *trackID, payload); err != nil {
+	if err = tellTrack(ctx, tx, "TrackChanged", *trackID); err != nil {
 		return Upload{}, err
 	}
 	u, err := scanUpload(tx.QueryRow(ctx, uploadSelect+` where u.id = $1`, uploadID))
 	if err != nil {
 		return Upload{}, err
+	}
+	// The form sends all of it, whatever was typed.
+	if !reflect.DeepEqual(u.About, was.About) {
+		if _, err = tx.Exec(ctx,
+			`update catalog.uploads set updated_at = now(), to_review = to_review or $2 where id = $1`,
+			uploadID, !trusted); err != nil {
+			return Upload{}, err
+		}
 	}
 	return u, tx.Commit(ctx)
 }
@@ -439,13 +453,14 @@ type Published struct {
 	Renditions []Rendition `json:"renditions"`
 }
 
-// Publish turns a finished transcode into a playable track.
+// Publish turns a finished transcode into a playable track, or into one that waits
+// for a moderator if its uploader is not trusted.
 //
 // Artist, album, track, performer, renditions, the upload's new status and
 // the event announcing it: one transaction. A track that is half-created is
 // worse than one that does not exist, because nothing reports it -- the
 // catalogue simply has a row that no query can make sense of.
-func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (string, error) {
+func (s *Store) Publish(ctx context.Context, uploadID string, p Published, trusted func(user string) bool) (string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -454,16 +469,16 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 
 	// Only an upload that is actually being worked on can be published.
 	// Re-publishing one would create a second track from the same bytes.
-	var title, artistName string
+	var title, artistName, uploader string
 	var album, licence, source, credit *string
 	position := 1
 	var genres []string
 	err = tx.QueryRow(ctx,
 		`select coalesce(title, ''), coalesce(artist_name, ''), album_title, coalesce(album_position, 1), genres,
-		        licence, source_url, credit
+		        licence, source_url, credit, uploaded_by::text
 		   from catalog.uploads
 		  where id = $1 and status = 'transcoding' for update`, uploadID).Scan(&title, &artistName, &album, &position, &genres,
-		&licence, &source, &credit)
+		&licence, &source, &credit, &uploader)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -527,10 +542,14 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 	}
 
 	trackID := p.TrackID
+	status, heard := StatusReviewing, trusted(uploader)
+	if heard {
+		status = StatusPublished
+	}
 	if _, err = tx.Exec(ctx,
 		`insert into catalog.tracks (id, album_id, title, position, duration_ms, published_at, licence, source_url, credit)
-		      values ($1, $2, $3, $4, $5, now(), $6, $7, $8)`,
-		trackID, albumID, title, position, p.DurationMs, licence, source, credit); err != nil {
+		      values ($1, $2, $3, $4, $5, case when $9 then now() end, $6, $7, $8)`,
+		trackID, albumID, title, position, p.DurationMs, licence, source, credit, heard); err != nil {
 		return "", fmt.Errorf("creating the track: %w", err)
 	}
 
@@ -556,18 +575,14 @@ func (s *Store) Publish(ctx context.Context, uploadID string, p Published) (stri
 
 	if _, err = tx.Exec(ctx,
 		`update catalog.uploads
-		    set status = 'published', track_id = $2, updated_at = now()
-		  where id = $1`, uploadID, trackID); err != nil {
+		    set status = $3, to_review = not $4, track_id = $2, updated_at = now()
+		  where id = $1`, uploadID, trackID, status, heard); err != nil {
 		return "", err
 	}
-
-	payload, _ := json.Marshal(map[string]any{
-		"trackId": trackID, "title": title, "artistId": artistID,
-	})
-	if _, err = tx.Exec(ctx,
-		`insert into catalog.outbox_events (aggregate_type, aggregate_id, event_type, payload)
-		      values ('track', $1, 'TrackPublished', $2)`, trackID, payload); err != nil {
-		return "", err
+	if heard {
+		if err = tellTrack(ctx, tx, "TrackPublished", trackID); err != nil {
+			return "", err
+		}
 	}
 
 	return trackID, tx.Commit(ctx)

@@ -52,8 +52,9 @@ listener could not tell who let it be here.
 
 ## Consequences
 
-- **Nobody checks.** An uploader can say that anything is theirs. Uploading stays by
-  invitation until there is a review queue and a way for a maker to complain.
+- **Nobody can check all of it.** An uploader can say that anything is theirs. A
+  moderator listens first ([ADR-0035](0035-a-moderator-listens-first.md)), and
+  uploading stays by invitation until there is a way for a maker to complain.
 - **A licence that was given cannot be taken back** from whoever has the track by
   then. The form says so. We keep no record of what it was before.
 - Re-encoding is allowed under the ND licences: both versions let a work be put

@@ -190,6 +190,10 @@ by itself or after somebody has chosen the file again. Why it goes this way is
 [ADR-0032](adr/0032-a-file-goes-through-the-bff.md) and
 [ADR-0033](adr/0033-a-file-comes-in-parts.md). Who may is `UPLOADERS`.
 
+**What is transcoded is not heard yet.** Unless its uploader is one of
+`TRUSTED_UPLOADERS`, the track waits for a moderator
+([ADR-0035](adr/0035-a-moderator-listens-first.md)).
+
 One thing worth copying elsewhere: **the storage key contains the row's id.**
 The first version generated a uuid for the key and let Postgres generate
 another for the row, which worked perfectly and meant a stray object could

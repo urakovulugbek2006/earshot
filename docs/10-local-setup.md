@@ -189,8 +189,9 @@ catalogd needs
 mints the playback tickets
 ([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)) — and `UPLOADERS`, which
 is who may put music in: `*` for anybody with an account, or their ids with commas
-between them ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)). If your `.env`
-is older than that, add it. sociald needs
+between them ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)). Unless
+`TRUSTED_UPLOADERS` is everybody, it also needs `REVIEW_ADDR` and `MODERATORS`, see
+*Reviewing* below. If your `.env` is older than that, add them. sociald needs
 `ROOM_TICKET_SECRET`, which nothing else needs: it both mints and checks that
 ticket. All of these are in `.env.example`.
 
@@ -314,7 +315,7 @@ does not exist, which is enough for listening to it:
 ```bash
 ffmpeg -f lavfi -i "sine=frequency=330:duration=14" -ac 2 -ar 44100 song.wav
 curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
-     -H "X-Earshot-User: $(python3 -c 'import uuid;print(uuid.uuid4())')" \
+     -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
      --data-binary @song.wav
 ```
 
@@ -342,6 +343,19 @@ That is not debug clutter left behind: both of the real bugs in the sync code
 were found by watching those three numbers disagree with the network the
 browser was actually on.
 
+### Reviewing
+
+What you send from `/upload` waits until a moderator has listened to it. That is a
+page of catalogd's: <http://127.0.0.1:4007>, as `dev`, with the password in
+`.env.example`. It has what waits, and finds any track by its title or artist, to take
+it down or put it back. Open it in Chrome or Safari, since Firefox does not play it.
+
+What the `curl` above sends is heard at once, because `TRUSTED_UPLOADERS` has the id
+it uploads as. Put your own account's there, or `*`, to skip the page
+([ADR-0035](adr/0035-a-moderator-listens-first.md)).
+
+`REVIEW_ADDR` is never to be a public address. On a server it is one inside WireGuard.
+
 ### Keeping things
 
 Signed in, a track on `/listen` can be liked or added to a playlist, and
@@ -363,12 +377,14 @@ pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:album    # an album, in its own order
-pnpm --filter @earshot/web e2e:upload   # a file sent over a line that breaks, published, renamed and hidden
+pnpm --filter @earshot/web e2e:upload   # a file sent over a line that breaks, reviewed, renamed, hidden and taken down
 pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-`e2e:upload` brings its own music and needs `UPLOADERS=*`. The others, but for the
+`e2e:upload` brings its own music and needs `UPLOADERS=*`, and a
+`TRUSTED_UPLOADERS` that is not. It is a moderator too: `MODERATOR` is the
+`name:password` of one, if it is not the one in `.env.example`. The others, but for the
 first, need a published track to exist. `e2e:library`, `e2e:search`
 and `e2e:queue` need two with different names by the same artist, since one
 thing has no order. `e2e:search` needs "Uzoq kecha" to be Folk and "Qurultoy"

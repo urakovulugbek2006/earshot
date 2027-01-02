@@ -4,7 +4,7 @@
 while continuing the project with Ulugbek, who has not reviewed it — argue
 with it before building on it
 **Follows from:** [ADR-0003](0003-catalog-source.md), which lets only invited
-people upload, and [ADR-0020](0020-object-storage-dev.md), which took away the
+people upload, and [ADR-0020](0020-object-storage.md), which took away the
 bucket that files were to be sent to
 
 ## Context
@@ -71,8 +71,9 @@ taken and its sender got no answer.
 - A dropped connection started the file again, until
   [ADR-0033](0033-a-file-comes-in-parts.md).
 - Nobody confirmed that the music was theirs, and no track said its licence, until
-  [ADR-0034](0034-every-track-says-on-what-terms-it-is-here.md). Nobody checks
-  what they say.
+  [ADR-0034](0034-every-track-says-on-what-terms-it-is-here.md). A moderator
+  listens before it is heard, since
+  [ADR-0035](0035-a-moderator-listens-first.md).
 - Hiding a track does not stop whoever is listening to it: a ticket lives for up
   to seven hours and is not asked about again. Nor does it delete the file.
 - **A request has five minutes to get here.** `next start` passes `/api` on to the

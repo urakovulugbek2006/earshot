@@ -41,3 +41,4 @@ Format: Context → Options → Decision → Consequences.
 | [0032](0032-a-file-goes-through-the-bff.md) | A file goes in through the BFF, and is its uploader's to change | Proposed |
 | [0033](0033-a-file-comes-in-parts.md) | A file comes in parts, and the server says which are there | Proposed |
 | [0034](0034-every-track-says-on-what-terms-it-is-here.md) | Every track says on what terms it is here, and its uploader says whose it is | Proposed |
+| [0035](0035-a-moderator-listens-first.md) | A moderator listens before anybody else can, on a page that is not on the internet | Proposed |

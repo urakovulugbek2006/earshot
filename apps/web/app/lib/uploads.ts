@@ -9,7 +9,7 @@ export type Upload = {
   position?: number;
   genres: string[];
   rights?: Rights;
-  status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
+  status: 'uploading' | 'received' | 'transcoding' | 'reviewing' | 'published' | 'failed' | 'rejected' | 'taken_down';
   failureReason?: string;
   trackId?: string;
   withdrawn: boolean;
@@ -52,7 +52,15 @@ export function readAgain(had: readonly Upload[], top: readonly Upload[]): Uploa
 
 export function stateOf(u: Upload): string {
   if (u.status === 'published') return u.withdrawn ? 'Hidden' : 'Published';
-  return { uploading: 'Unfinished', received: 'Waiting', transcoding: 'Processing', failed: 'Failed' }[u.status];
+  return {
+    uploading: 'Unfinished',
+    received: 'Waiting',
+    transcoding: 'Processing',
+    reviewing: 'In review',
+    failed: 'Failed',
+    rejected: 'Not accepted',
+    taken_down: 'Taken down',
+  }[u.status];
 }
 
 const partOf = (file: Blob, { partSize }: Sending, number: number) =>

@@ -80,7 +80,7 @@ export type Upload = {
   position?: number;
   genres: string[];
   rights?: Rights;
-  status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
+  status: 'uploading' | 'received' | 'transcoding' | 'reviewing' | 'published' | 'failed' | 'rejected' | 'taken_down';
   failureReason?: string;
   trackId?: string;
   withdrawn: boolean;
@@ -88,7 +88,7 @@ export type Upload = {
   /** While it is `uploading`. */
   sending?: { size: number; partSize: number; arrived: { number: number; sha256: string }[] };
 };
-export type UploadPage = { items: Upload[]; nextCursor: string | null; mayUpload: boolean };
+export type UploadPage = { items: Upload[]; nextCursor: string | null; mayUpload: boolean; reviewed: boolean };
 
 export type NewUpload = {
   title: string;

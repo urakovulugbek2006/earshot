@@ -63,6 +63,7 @@ function Mine() {
     read?.map((u) => (u.id === sent?.id && u.status === 'uploading' ? sent : u)) ?? null;
   const [cursor, setCursor] = useState<string | null>(null);
   const [mayUpload, setMayUpload] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
   const [failed, setFailed] = useState(false);
   const seen = useRef(false);
 
@@ -72,7 +73,7 @@ function Mine() {
       try {
         const res = await authedFetch(`/me/uploads?limit=20${query}`);
         if (!res.ok) throw new Error(String(res.status));
-        const page = (await res.json()) as Page<Upload> & { mayUpload: boolean };
+        const page = (await res.json()) as Page<Upload> & { mayUpload: boolean; reviewed: boolean };
         setItems((had) =>
           after === null ? readAgain(had ?? [], page.items) : [...(had ?? []), ...page.items]
         );
@@ -81,6 +82,7 @@ function Mine() {
         setCursor((had) => (after === null && seen.current ? had : page.nextCursor));
         seen.current = true;
         setMayUpload(page.mayUpload);
+        setReviewed(page.reviewed);
         setFailed(false);
       } catch {
         setFailed(true);
@@ -103,7 +105,10 @@ function Mine() {
   return (
     <div className="grid gap-6">
       {mayUpload ? (
-        <NewUpload onBegun={(upload) => setItems((had) => readAgain(had ?? [], [upload]))} />
+        <NewUpload
+          reviewed={reviewed}
+          onBegun={(upload) => setItems((had) => readAgain(had ?? [], [upload]))}
+        />
       ) : (
         items !== null && (
           <Panel title="New track">
@@ -135,7 +140,7 @@ function Mine() {
   );
 }
 
-function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
+function NewUpload({ reviewed, onBegun }: { reviewed: boolean; onBegun: (upload: Upload) => void }) {
   const { authedFetch } = useSession();
   const { now, send } = useSender();
   const [title, setTitle] = useState('');
@@ -259,6 +264,11 @@ function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
           </div>
           <Genres value={genres} onChange={setGenres} id="genres" />
           <RightsFields id="rights" value={rights} onChange={setRights} />
+          {reviewed && (
+            <p className="text-[11px] leading-snug text-muted">
+              Somebody from Earshot listens to it before anybody else can. Until then it is “In review” below.
+            </p>
+          )}
         </fieldset>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button type="submit" variant="accent" disabled={busy || now !== null}>
@@ -361,7 +371,7 @@ function UploadRow({
           </p>
         </div>
         <Label>{now?.id === upload.id ? 'Sending' : stateOf(upload)}</Label>
-        {upload.status === 'published' && (
+        {(upload.status === 'published' || upload.status === 'reviewing') && (
           <Button
             variant="quiet"
             size="sm"
@@ -400,7 +410,9 @@ function UploadRow({
           <Genres id={`${form}-genres`} value={genres} onChange={setGenres} />
           <RightsFields id={`${form}-rights`} value={rights} onChange={setRights} />
           <p className="text-[11px] leading-snug text-muted">
-            {upload.withdrawn
+            {upload.status === 'reviewing'
+              ? 'Nobody can find or play it until it has been reviewed.'
+              : upload.withdrawn
               ? 'Nobody can find or play it now. Showing it puts it back where it was.'
               : 'Hiding it takes it out of the catalogue and search, and nobody can play it. It can be shown again.'}
           </p>
@@ -408,14 +420,16 @@ function UploadRow({
             <Button type="submit" variant="accent" disabled={busy || title.trim() === ''}>
               Save
             </Button>
-            <Button
-              variant="quiet"
-              className="ml-auto"
-              disabled={busy}
-              onClick={() => void change({ withdrawn: !upload.withdrawn })}
-            >
-              {upload.withdrawn ? 'Show' : 'Hide'}
-            </Button>
+            {upload.status === 'published' && (
+              <Button
+                variant="quiet"
+                className="ml-auto"
+                disabled={busy}
+                onClick={() => void change({ withdrawn: !upload.withdrawn })}
+              >
+                {upload.withdrawn ? 'Show' : 'Hide'}
+              </Button>
+            )}
           </div>
         </form>
       )}

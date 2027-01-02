@@ -16,8 +16,10 @@ import (
 
 	"github.com/urakovulugbek2006/earshot/pkg/meili"
 	"github.com/urakovulugbek2006/earshot/pkg/metrics"
+	"github.com/urakovulugbek2006/earshot/pkg/sign"
 	"github.com/urakovulugbek2006/earshot/pkg/storage"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/api"
+	"github.com/urakovulugbek2006/earshot/services/catalog/internal/review"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/search"
 	"github.com/urakovulugbek2006/earshot/services/catalog/internal/store"
 )
@@ -57,10 +59,24 @@ func main() {
 		die(fmt.Errorf("UPLOADERS: %w", err))
 	}
 
+	// Left out it is nobody, which is the safe one to forget. But then there has to
+	// be somewhere to review what they send, or it waits for ever.
+	var trusted api.Uploaders
+	if ids := os.Getenv("TRUSTED_UPLOADERS"); ids != "" {
+		if trusted, err = api.ParseUploaders(ids); err != nil {
+			die(fmt.Errorf("TRUSTED_UPLOADERS: %w", err))
+		}
+	}
+	reviewAt := os.Getenv("REVIEW_ADDR")
+	if reviewAt == "" && !trusted.Everyone() {
+		die(errors.New("uploads are going to be reviewed, and REVIEW_ADDR does not say where"))
+	}
+
 	catalogue := store.New(pool)
 	handler := api.New(catalogue, media)
 	handler.Signing = []byte(secret)
 	handler.Uploaders = uploaders
+	handler.Trusted = trusted
 	handler.MediaBase = env("MEDIA_URL", "http://127.0.0.1:4002")
 
 	go handler.Sweep(ctx, time.Hour, func(err error) {
@@ -81,6 +97,24 @@ func main() {
 				fmt.Fprintln(os.Stderr, "catalogd: metrics:", err)
 			}
 		}()
+	}
+
+	if reviewAt != "" {
+		moderators, err := review.ParseModerators(need("MODERATORS"))
+		if err != nil {
+			die(fmt.Errorf("MODERATORS: %w", err))
+		}
+		desk := review.Handler{
+			Store: catalogue, Moderators: moderators, Media: handler.MediaBase,
+			Listen: func(key string) string { return handler.PlaylistURL(key, sign.ExpiryFor(time.Now())) },
+		}
+		// Without it nothing new is published, and nobody would notice from here.
+		go func() {
+			srv := &http.Server{Addr: reviewAt, Handler: desk.Routes(),
+				ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}
+			die(fmt.Errorf("reviewing: %w", srv.ListenAndServe()))
+		}()
+		fmt.Printf("catalogd reviewing on %s\n", reviewAt)
 	}
 
 	addr := ":" + env("PORT", "4003")

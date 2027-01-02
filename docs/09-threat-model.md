@@ -70,7 +70,7 @@ protect data is not to hold it.**
 | **R** | "I never skipped that track" / "I never uploaded that" | Append-only event log with actor + timestamp (the outbox from ADR-0007 gives this for free) | ✅ designed |
 | **I** | XSS steals the session | Refresh token in an **httpOnly** cookie so JavaScript cannot read it; strict CSP; React escapes by default | 🟡 cookie designed, CSP not |
 | **D** | Request flood | Token bucket in Redis at the BFF; connection cap at Caddy | ⬜ week 7 |
-| **E** | A normal user reaches an admin action | Every endpoint checks authorisation *in the use case*, never only in the controller | ✅ pattern set |
+| **E** | A normal user reaches an admin action | Every endpoint checks authorisation *in the use case*, never only in the controller. Reviewing uploads is not behind this door at all: catalogd serves it on an address of its own, inside WireGuard, with a password per moderator ([ADR-0035](adr/0035-a-moderator-listens-first.md)) | ✅ pattern set; ⬜ WireGuard, week 8 |
 
 ### Boundary 2 — edge → BFF
 

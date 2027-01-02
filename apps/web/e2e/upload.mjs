@@ -1,16 +1,21 @@
 /**
  * A file sent from a browser, over a line that breaks and from a page that is
- * closed halfway, and the track it becomes: published, renamed, hidden and shown
- * again.
+ * closed halfway, and the track it becomes: reviewed, published, renamed, hidden,
+ * shown again and taken down.
  *
  * Usage: the whole stack must be up, worker and search engine included, with
- * UPLOADERS letting anybody in. It leaves its track hidden.
+ * UPLOADERS letting anybody in and TRUSTED_UPLOADERS not, so that what it sends
+ * is reviewed. MODERATOR is the name:password of one. It leaves nothing that can
+ * be heard.
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
+const DESK = process.env.REVIEW_URL ?? 'http://127.0.0.1:4007';
+// The one of .env.example.
+const MODERATOR = process.env.MODERATOR ?? 'dev:dev_only_moderator_password_32_chars';
 const SHOTS = process.env.SHOT_DIR ?? 'e2e-shots';
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
@@ -56,6 +61,7 @@ const browser = await chromium.launch({
   ...(executablePath ? { executablePath } : {}),
 });
 let page;
+let desk;
 /** What never got an answer, which the page only calls out of reach. */
 const lost = [];
 const shot = async (name) => {
@@ -76,6 +82,30 @@ async function arrive(who) {
   await page.getByLabel('Password').fill('correct horse battery');
   await button('Create account').click();
   await page.getByText('session open').waitFor();
+}
+
+/** A browser without a password, and then a moderator's. */
+async function openDesk() {
+  const stranger = await page.request.get(DESK).catch(() => null);
+  check(stranger?.status() === 401, `nobody reviews without a password (${stranger?.status()})`);
+  const at = MODERATOR.indexOf(':');
+  const context = await browser.newContext({
+    httpCredentials: { username: MODERATOR.slice(0, at), password: MODERATOR.slice(at + 1) },
+    viewport: { width: 375, height: 760 },
+  });
+  desk = await context.newPage();
+  desk.setDefaultTimeout(15000);
+  desk.on('console', (m) => m.type() === 'error' && console.log(`       desk: ${m.text()}`));
+}
+const waiting = (title) => desk.getByRole('article', { name: title, exact: true });
+async function decide(title, press, why) {
+  await desk.goto(DESK);
+  if ((await waiting(title).count()) === 0) await desk.goto(`${DESK}/?q=${encodeURIComponent(title)}`);
+  if (why !== undefined) await waiting(title).getByLabel('Why, for its uploader').fill(why);
+  const answered = desk.waitForResponse((r) => r.request().method() === 'POST');
+  await waiting(title).getByRole('button', { name: press, exact: true }).click();
+  const status = (await answered).status();
+  if (status !== 303) throw new Error(`${press} for ${title} got ${status}`);
 }
 
 async function sayItIsMine() {
@@ -147,8 +177,34 @@ try {
     `it says how much of it has gone (${[...new Set(sent)]})`
   );
   await shot('60-sent');
-  await row(DRAFT).getByText('Published').waitFor({ timeout: 60000 });
-  check(true, 'and, without being asked again, that it is published');
+  await row(DRAFT).getByText('In review').waitFor({ timeout: 60000 });
+  check(true, 'and, without being asked again, that it is being reviewed');
+
+  const anywhere = async (title) => {
+    const all = await page.request.get(`${BASE}/api/v1/tracks?limit=100`).then((r) => r.json());
+    const found = await page.request.get(`${BASE}/api/v1/search?q=${encodeURIComponent(title)}`).then((r) => r.json());
+    return [...all.items, ...found.tracks].some((t) => t.title === title);
+  };
+  check(!(await anywhere(DRAFT)), 'nobody else can see it');
+  await openDesk();
+  await desk.goto(DESK);
+  await waiting(DRAFT).waitFor();
+  const told = await waiting(DRAFT).textContent();
+  check(
+    told.includes(`${ARTIST} and friends`) && told.includes(`https://example.org/${stamp}?a=1&b=2`) && told.includes('CC BY-NC-SA 3.0'),
+    'a moderator sees whose it is said to be'
+  );
+  const audio = waiting(DRAFT).locator('audio');
+  await audio.evaluate((el) => el.play());
+  for (let i = 0; i < 100 && (await audio.evaluate((el) => el.currentTime)) < 1; i++) await desk.waitForTimeout(100);
+  const heard = await audio.evaluate((el) => [el.currentTime, el.webkitAudioDecodedByteCount]);
+  check(heard[0] >= 1 && heard[1] > 0, `and can listen to it (${heard[0].toFixed(1)} s, ${heard[1]} bytes decoded)`);
+  await desk.screenshot({ path: `${SHOTS}/66-review.png`, fullPage: true });
+  const wide = await desk.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  const edge = (await waiting(DRAFT).boundingBox()).x;
+  check(wide <= 0 && (await waiting(DRAFT).evaluate((el) => innerWidth - el.getBoundingClientRect().right)) === edge, 'on a telephone as well');
+  await decide(DRAFT, 'Publish');
+  check((await waiting(DRAFT).count()) === 0, 'once it is published it does not wait');
 
   console.log('2. one that is not music');
   await page.getByLabel('File').setInputFiles({ name: 'song.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('la la la') });
@@ -161,6 +217,8 @@ try {
   await shot('61-failed');
 
   console.log('3. what was wrong about it is put right');
+  await page.reload();
+  await row(DRAFT).getByText('Published').waitFor();
   check(await searchFinds(DRAFT, DRAFT, true), 'it is found by what it was first called');
   await button(`Edit ${DRAFT}`).click();
   const form = row(DRAFT).locator('form');
@@ -209,6 +267,11 @@ try {
   check(true, 'whoever liked it is told so');
   await setShown('Show', 'Published');
   check(await inTheCatalogue(), 'shown again, it is back');
+  await desk.goto(DESK);
+  const changed = await waiting(TITLE).textContent();
+  check(changed.includes(`It was: ${DRAFT}`), 'it was renamed, so somebody looks at it again');
+  await decide(TITLE, 'Leave it');
+  check((await waiting(TITLE).count()) === 0 && (await inTheCatalogue()), 'and it can be left as it is');
   await button(`Edit ${TITLE}`).click();
   const edit = row(TITLE).locator('form');
   check((await edit.getByLabel('Credit').inputValue()) === `${ARTIST} and friends`, 'the form has whose it is');
@@ -217,7 +280,12 @@ try {
   await button('Save').click();
   await row(TITLE).getByText('All rights reserved').waitFor();
   check(!(await row(TITLE).textContent()).includes('CC BY'), 'its licence can be put right as well');
-  await setShown('Hide', 'Hidden');
+  await decide(TITLE, 'Take down', 'It is somebody else’s');
+  await page.reload();
+  await row(TITLE).getByText('Taken down', { exact: true }).waitFor();
+  await row(TITLE).getByText('It is somebody else’s').waitFor();
+  await shot('67-taken-down');
+  check((await row(TITLE).getByRole('button').count()) === 0 && !(await inTheCatalogue()), 'taken down, it is not its uploader’s to put back');
 
   console.log('5. the line breaks, and the page is closed');
   // Two parts of five megabytes and one a little shorter, and two seconds for each.
@@ -271,8 +339,9 @@ try {
   check(true, 'another file is turned away');
   const before = tried.length;
   await again.setInputFiles(song);
-  await row(LONG).getByText('Published').waitFor({ timeout: 60000 });
+  await row(LONG).getByText('In review').waitFor({ timeout: 60000 });
   check(tried.slice(before).join() === '3', `and the right one goes on from there (sent ${tried.slice(before)})`);
+  await decide(LONG, 'Publish');
   await searchFinds(LONG, LONG, true);
   const mine = await page.request.get(`${BASE}/api/v1/search?q=${encodeURIComponent(LONG)}`).then((r) => r.json());
   check(mine.tracks[0]?.durationMs === 170000, `as long as the file was (${mine.tracks[0]?.durationMs} ms)`);

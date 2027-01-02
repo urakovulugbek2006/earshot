@@ -1301,9 +1301,21 @@ components:
         position: { type: integer, minimum: 1 }
         genres: { type: array, items: { $ref: '#/components/schemas/GenreName' } }
         rights: { $ref: '#/components/schemas/Rights' }
-        status: { type: string, enum: [uploading, received, transcoding, published, failed] }
-        failureReason: { type: string, description: 'For people, and there whenever `status` is `failed`.' }
-        trackId: { type: string, format: uuid, description: There whenever `status` is `published`. }
+        status:
+          type: string
+          enum: [uploading, received, transcoding, reviewing, published, failed, rejected, taken_down]
+          description: |
+            `reviewing` is a track that nobody can find or play until a moderator
+            has accepted it. `rejected` was not accepted and is not a track any
+            more. `taken_down` was being heard, and is not its uploader's to put
+            back.
+        failureReason:
+          type: string
+          description: For people, and there whenever `status` is `failed`, `rejected` or `taken_down`.
+        trackId:
+          type: string
+          format: uuid
+          description: There whenever `status` is `reviewing`, `published` or `taken_down`.
         withdrawn: { type: boolean }
         createdAt: { type: string, format: date-time }
         sending:
@@ -1327,13 +1339,18 @@ components:
 
     UploadPage:
       type: object
-      required: [items, nextCursor, mayUpload]
+      required: [items, nextCursor, mayUpload, reviewed]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/Upload' } }
         nextCursor: { type: [string, 'null'] }
         mayUpload:
           type: boolean
           description: Whether they may send any more. What they sent is theirs to change either way.
+        reviewed:
+          type: boolean
+          description: |
+            Whether a moderator listens to what they send before anybody else can,
+            and looks at what they change afterwards.
 
     Credentials:
       type: object

@@ -178,15 +178,22 @@ and licence afterwards, and set or clear `withdrawn_at`
 | `album_title`, `album_position` | text, integer | yes | both or neither, by check. Neither is a single |
 | `genres` | text[] | no | as the uploader said them, up to five, by check. Empty by default |
 | `licence`, `source_url`, `credit` | text | yes | as on a track, which has them once there is one |
-| `status` | text | no | check: `uploading`, `received`, `transcoding`, `published`, `failed`. The first only in parts |
-| `failure_reason` | text | yes | required when `status = 'failed'`, by check |
-| `track_id` | uuid | yes | set when publishing succeeds |
+| `status` | text | no | check: `uploading`, `received`, `transcoding`, `reviewing`, `published`, `failed`, `rejected`, `taken_down`. The first only in parts |
+| `failure_reason` | text | yes | required when `status` is `failed`, `rejected` or `taken_down`, by check |
+| `to_review` | boolean | no | a moderator has to look at it. Also when it is being heard, and was changed |
+| `track_id` | uuid | yes | set when there is a track, and gone with it when that is refused |
 | `created_at`, `updated_at` | timestamptz | no | |
 
 **`upload_parts`** (`upload_id`, `number`, `storage_key`, `sha256`), with the first
 two as the primary key, and gone with their upload. One that is sent again is
 another object, and the row says which counts
 ([ADR-0033](adr/0033-a-file-comes-in-parts.md)).
+
+**`reviews`** (`id`, `upload_id`, `moderator`, `accepted`, `reason`, `about`, `at`):
+what moderators decided, one row each time and never changed. `reason` is required
+unless it was accepted, by check. `about` is jsonb: what the track was called and on
+what terms it was here when they decided
+([ADR-0035](adr/0035-a-moderator-listens-first.md)).
 
 ### `playback`
 
@@ -364,6 +371,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/catalog/migrations/0005_genres_from_uploads.sql` | what genres an upload is |
 | `services/catalog/migrations/0006_uploads_in_parts.sql` | a file that comes in parts |
 | `services/catalog/migrations/0007_rights.sql` | on what terms a track is here |
+| `services/catalog/migrations/0008_review.sql` | what waits for a moderator, and what they decided |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |

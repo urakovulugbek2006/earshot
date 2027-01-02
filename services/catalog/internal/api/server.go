@@ -50,6 +50,8 @@ type Server struct {
 
 	// Nobody, until it is said who.
 	Uploaders Uploaders
+	// Those whose uploads are heard without a moderator listening first.
+	Trusted Uploaders
 
 	PartSize int64
 }
@@ -78,6 +80,9 @@ func ParseUploaders(s string) (Uploaders, error) {
 	}
 	return Uploaders{among: among}, nil
 }
+
+// Everyone is whether it is anybody with an account.
+func (u Uploaders) Everyone() bool { return u.everyone }
 
 func (u Uploaders) Has(user uuid.UUID) bool { return u.everyone || u.among[user] }
 
@@ -356,7 +361,7 @@ func (s *Server) myUploads(w http.ResponseWriter, r *http.Request) {
 	// find out. What they sent while they could is still theirs to change.
 	page(w, r, view, func(cursor string, limit int) ([]store.Upload, string, error) {
 		return s.store.UploadsBy(r.Context(), user.String(), cursor, limit)
-	}, map[string]any{"mayUpload": s.Uploaders.Has(user)})
+	}, map[string]any{"mayUpload": s.Uploaders.Has(user), "reviewed": !s.Trusted.Has(user)})
 }
 
 func (s *Server) editUpload(w http.ResponseWriter, r *http.Request) {
@@ -400,12 +405,12 @@ func (s *Server) editUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	upload, err := s.store.EditTrack(r.Context(), r.PathValue("id"), user.String(), edit)
+	upload, err := s.store.EditTrack(r.Context(), r.PathValue("id"), user.String(), s.Trusted.Has(user), edit)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		fail(w, http.StatusNotFound, "not_found", "No such upload")
 	case errors.Is(err, store.ErrNotPublished):
-		fail(w, http.StatusConflict, "not_published", "That is not a track yet")
+		fail(w, http.StatusConflict, "not_published", "There is no track to change")
 	case err != nil:
 		fail(w, http.StatusInternalServerError, "internal", "Could not change that")
 	default:
@@ -482,7 +487,10 @@ func (s *Server) published(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	trackID, err := s.store.Publish(r.Context(), r.PathValue("id"), body)
+	trackID, err := s.store.Publish(r.Context(), r.PathValue("id"), body, func(user string) bool {
+		id, err := uuid.Parse(user)
+		return err == nil && s.Trusted.Has(id)
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		// Either it does not exist or it is not being worked on. Publishing
 		// twice would make a second track from one set of bytes.
@@ -938,12 +946,16 @@ func (s *Server) playbackTicket(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"trackId": id,
-		"playlistUrl": fmt.Sprintf("%s/media/%s?%s", strings.TrimRight(s.MediaBase, "/"),
-			chosen.PlaylistKey, sign.Sign(s.Signing, chosen.PlaylistKey, expires)),
-		"expiresAt":  expires.UTC().Format(time.RFC3339),
-		"renditions": shape,
+		"trackId":     id,
+		"playlistUrl": s.PlaylistURL(chosen.PlaylistKey, expires),
+		"expiresAt":   expires.UTC().Format(time.RFC3339),
+		"renditions":  shape,
 	})
+}
+
+// PlaylistURL is where a playlist can be had until then.
+func (s *Server) PlaylistURL(key string, expires time.Time) string {
+	return fmt.Sprintf("%s/media/%s?%s", strings.TrimRight(s.MediaBase, "/"), key, sign.Sign(s.Signing, key, expires))
 }
 
 func isBadUUID(id string) bool {

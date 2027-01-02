@@ -1,0 +1,45 @@
+/* The colours are design/tokens.json's, which a test compares them with: this
+   page is not built, so they cannot come from there. */
+:root {
+  color-scheme: light dark;
+  --base: #E6DEF7;
+  --surface: #F1EBFB;
+  --hair: #C9BBE8;
+  --text: #16101F;
+  --muted: #5A5170;
+  --accent: #5B21B6;
+  --on-accent: #F1EBFB;
+  --warn: #954309;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --base: #0D0916;
+    --surface: #17122A;
+    --hair: #2C2442;
+    --text: #EFECF7;
+    --muted: #8D85A6;
+    --accent: #A78BFA;
+    --on-accent: #16102B;
+    --warn: #E0953A;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+/* Or the longest thing in it decides how wide the page is. */
+main, article, .verdict { grid-template-columns: minmax(0, 1fr); }
+body { background: var(--base); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 2rem 1rem; display: grid; gap: 1rem; }
+h1 { font-size: 22px; }
+h2 { font-size: 16px; }
+h2, p { overflow-wrap: anywhere; }
+a { color: inherit; }
+header p, .small, label { color: var(--muted); font-size: 12px; }
+article { background: var(--surface); border: 1px solid var(--hair); border-radius: 4px; padding: 1rem; display: grid; gap: .5rem; }
+audio { width: 100%; }
+.look { color: var(--warn); }
+.verdict { display: grid; gap: .5rem; margin-top: .5rem; }
+.row { display: flex; gap: .5rem; }
+.row input { flex: 1; min-width: 0; }
+input, button { min-height: 44px; padding: 0 .75rem; border: 1px solid var(--hair); border-radius: 4px; background: var(--base); color: inherit; font: inherit; }
+button { cursor: pointer; font-weight: 600; white-space: nowrap; }
+.yes { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

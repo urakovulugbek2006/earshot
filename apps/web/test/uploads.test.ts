@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 
 import { meaningOf, saidIn, typedOf } from '../app/lib/licences.ts';
-import { genresIn, readAgain, Refused, sendParts, shareThere, type Sending, type Upload } from '../app/lib/uploads.ts';
+import { genresIn, readAgain, Refused, sendParts, shareThere, stateOf, type Sending, type Upload } from '../app/lib/uploads.ts';
 
 describe('genres as they are typed', () => {
   for (const [typed, want] of [
@@ -51,6 +51,17 @@ describe('the list read again', () => {
       now.map((u) => `${u.id} ${u.status}`),
       ['c received', 'b published', 'a received', 'old published']
     );
+  });
+});
+
+describe('what the state of one is called', () => {
+  // Its uploader had hidden it before somebody took it down, and showing it is not
+  // theirs any more.
+  it('is not "Hidden" when it is not theirs to show', () => {
+    const states = (['published', 'reviewing', 'taken_down'] as const).map((status) =>
+      stateOf({ status, withdrawn: true } as Upload)
+    );
+    assert.deepEqual(states, ['Hidden', 'In review', 'Taken down']);
   });
 });
 
