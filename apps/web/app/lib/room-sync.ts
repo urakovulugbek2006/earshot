@@ -498,6 +498,9 @@ export class RoomSync {
     // The buffer barrier: the server put the start in the future so every
     // client could load and seek first. Seek now, start then.
     const waitMs = state.startedAtMs - this.serverNowMs;
+    // Stopped, if it was playing: moved and left running, it would be ahead of
+    // the room by the whole wait.
+    if (waitMs > 20) audio.pause();
     audio.currentTime = state.positionMs / 1000;
     if (waitMs > 20) {
       this.startTimer = setTimeout(() => {

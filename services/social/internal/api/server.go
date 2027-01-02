@@ -40,12 +40,14 @@ type Server struct {
 	// How much of a track is a play. plays.After, except in tests, which would
 	// otherwise have to listen for half a minute.
 	PlayAfter time.Duration
+
+	announced announcements
 }
 
 func New(s *store.Store, hub *rooms.Hub) *Server {
 	server := &Server{store: s, hub: hub, Now: time.Now}
 	hub.OnPeerPresence(func(roomID string) {
-		if msg := server.membersMessage(roomID); msg != nil {
+		if msg, _ := server.membersMessage(roomID); msg != nil {
 			hub.Tell(roomID, msg)
 		}
 	})

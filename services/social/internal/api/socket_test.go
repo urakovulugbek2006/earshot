@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -366,6 +367,41 @@ func TestAConnectionThatDropsAndReturnsIsNeverListedAsGone(t *testing.T) {
 	}
 	if waited := time.Since(dropped); waited < 300*time.Millisecond {
 		t.Fatalf("the guest was listed as gone after %v, inside the grace period", waited)
+	}
+}
+
+// Everybody comes in when the link is posted. Each arrival used to be a list for
+// everybody, and a room of a hundred cut its own people off.
+func TestACrowdArrivingAtOnceIsAnnouncedAFewTimesAndInFull(t *testing.T) {
+	srv, room, join := socketRoom(t, "open")
+	id := room["id"].(string)
+	a := dial(t, srv, id, join(room["hostUser"].(string)))
+	a.await("snapshot")
+
+	const crowd = 60
+	tokens := make([]string, crowd)
+	for i := range tokens {
+		tokens[i] = join(uuid.NewString())
+	}
+	guests := make([]*client, crowd)
+	var wg sync.WaitGroup
+	for i, token := range tokens {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			guests[i] = dial(t, srv, id, token)
+		}()
+	}
+	wg.Wait()
+
+	for who, c := range map[string]*client{"the host": a, "the first": guests[0], "the last": guests[crowd-1]} {
+		lists := 1
+		for len(c.await("members").Members) != crowd+1 {
+			lists++
+		}
+		if lists > crowd/4 {
+			t.Errorf("%s was sent %d lists for %d arrivals", who, lists, crowd)
+		}
 	}
 }
 

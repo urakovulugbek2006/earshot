@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 
 import { startLaggyProxy } from './lib/laggy-proxy.mjs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -44,6 +45,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 
 const proxy = await startLaggyProxy();
 
@@ -193,6 +195,25 @@ try {
   const adjusted2 = [a2, b2].map((r) => r.positionMs + (ref2 - r.at) * r.rate);
   const apart2 = Math.abs(adjusted2[0] - adjusted2[1]);
   check(apart2 < BUDGET_MS, `${apart2.toFixed(0)} ms apart eight seconds later`);
+
+  // Everybody gets a moment to load before it goes on. Whoever plays through
+  // that moment is ahead by all of it, and only one leap in five seconds is
+  // allowed to put it right: found by fifty rooms, and not by this one.
+  const restart = host.page.getByRole('button', { name: 'Restart' });
+  await restart.click();
+  await host.page.waitForTimeout(2000);
+  await restart.click();
+  await host.page.waitForTimeout(700);
+  const waiting = await Promise.all([read(host.page), read(guest.page)]);
+  check(waiting.every((r) => r.paused && r.positionMs < 50), 'started over, both wait for the start');
+  await host.page.waitForTimeout(1800);
+  const [a7, b7] = await Promise.all([read(host.page), read(guest.page)]);
+  const ref7 = Math.max(a7.at, b7.at);
+  const at7 = [a7, b7].map((r) => r.positionMs + (ref7 - r.at) * r.rate);
+  check(
+    Math.abs(at7[0] - at7[1]) < BUDGET_MS && at7.every((p) => p > 500 && p < 1500),
+    `and then are together, a second in (${at7.map((p) => p.toFixed(0)).join(' and ')} ms)`
+  );
 
   console.log('7. the guest\u2019s network goes bad, and the room holds');
   // Two clients on one machine is the floor, not a result: the loopback
@@ -430,6 +451,7 @@ try {
     await guest.page.waitForTimeout(500);
   }
   check(plays === playsBefore + 2, `it counts as one play each (${plays - playsBefore})`);
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await host.page.screenshot({ path: `${SHOTS}/29-failure-host.png`, scale: 'css' }).catch(() => {});

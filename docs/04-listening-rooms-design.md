@@ -741,6 +741,17 @@ through in one. A refused command is not counted, and costs the room nothing;
 an accepted one makes every client re-seek, which is what this protects.
 Commands that change nothing are counted too, since they are still announced.
 
+### What many people turned up
+
+[docs/17](17-load-test.md) has the numbers.
+
+- **Moved while playing, a page has to stop until the start.** It played through the
+  1500 ms that everybody gets to load, and was ahead by all of it.
+- **A member list is not sent for each arrival.** A room is told at once, and then
+  again once a moment is over that grows with the room: 100 ms, or 4 ms for each
+  person in it. So with 500 inside a departure can take two seconds to show, and so
+  can the controls passing to somebody else.
+
 ### Still open
 
 - **A message published while a pod's Redis subscription is down is lost, not
