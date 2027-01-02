@@ -7,7 +7,7 @@ import { SessionProvider } from './lib/session';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Earshot',
+  // Without a title: every page says its own (PageFrame).
   description: 'A music streaming service built around synchronized social listening.',
 };
 
@@ -21,6 +21,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en">
       <body>
+        {/* The player comes before every page and has a dozen stops. */}
+        <a
+          href="#main"
+          className="sr-only z-20 items-center bg-raised px-4 text-[12.5px] underline focus:not-sr-only focus:fixed focus:top-1 focus:left-1 focus:inline-flex"
+        >
+          Skip to the page
+        </a>
         {/* Above the router on purpose. A provider mounted inside a page
             unmounts on navigation, which would drop the access token, stop the
             audio and break off an upload. */}

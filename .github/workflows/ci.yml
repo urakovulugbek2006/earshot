@@ -354,6 +354,12 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
 
+      # Every page, by keyboard only.
+      - name: without a mouse
+        run: pnpm --filter @earshot/web e2e:access
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
       # Brings its own file, and sends it the way people do: everything above was
       # put in from a terminal, past the BFF.
       - name: upload something

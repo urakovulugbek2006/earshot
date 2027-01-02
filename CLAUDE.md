@@ -83,6 +83,7 @@ pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
                          # artist, named differently
 pnpm e2e:queue           # a queue, carried on with on another device
 pnpm e2e:album           # needs the album that docs/10 tells how to upload
+pnpm e2e:access          # every page from the keyboard alone, and axe: docs/18
 pnpm e2e:upload          # a file sent, over a line that breaks too, reviewed,
                          # published, renamed, hidden, taken down; brings its
                          # own music, needs UPLOADERS=* and TRUSTED_UPLOADERS not
@@ -94,6 +95,8 @@ pnpm e2e:room            # two browsers in one room
 
 NODE_NO_WARNINGS=1 node --experimental-strip-types ops/load/run.mts rooms
                          # many people at once: docs/17
+NODE_NO_WARNINGS=1 node --experimental-strip-types ops/load/queries.mts
+                         # which queries are slow, over ops/load/full.sql
 ```
 
 Services run from source: the TypeScript ones under
@@ -162,7 +165,8 @@ genres, to narrow the catalogue and a search to; and a page to upload from, and
 to rename, retag and hide what one uploaded, which goes on where it was when the
 connection breaks; and a licence on every track, with whose it is and where it is
 from; and a moderator who listens first, and can take a track down; and limits on how
-much one person may ask for, with a policy on what a page may run. Not built: the
+much one person may ask for, with a policy on what a page may run; and every page
+from the keyboard, though nobody has tried it with a screen reader. Not built: the
 production deployment. The current edge of
 the work is at the end of
 `docs/04-listening-rooms-design.md`.

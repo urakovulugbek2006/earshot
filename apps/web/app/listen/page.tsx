@@ -8,13 +8,14 @@
  * This is the first page where the whole system is doing something a person
  * would recognise as the product.
  */
-import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 
-import { Button, Field, Label, Panel, Select } from '@earshot/ui';
+import { Field, Label, Panel, Select } from '@earshot/ui';
 
 import { AddTrack } from '../lib/add-track';
 import type { Genre, Track } from '../lib/library';
+import { LinkButton } from '../lib/link-button';
+import { PageFrame } from '../lib/page-frame';
 import { PagedList } from '../lib/paged-list';
 import { usePlayer } from '../lib/player';
 import { SearchResults } from '../lib/search-results';
@@ -83,69 +84,63 @@ export default function Listen() {
   };
 
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Earshot</h1>
-            <p className="mt-1 text-[11.5px] text-muted">Everything published, newest first.</p>
-          </div>
-          <div className="flex gap-2">
-            <Link href="/library">
-              <Button variant="ghost">Library</Button>
-            </Link>
-            <Link href="/rooms">
-              <Button variant="ghost">Rooms</Button>
-            </Link>
-            <Link href="/">
-              <Button variant="quiet">{state.status === 'signed-in' ? 'Account' : 'Sign in'}</Button>
-            </Link>
-          </div>
-        </header>
+    <PageFrame
+      title="Listen"
+      heading="Earshot"
+      intro="Everything published, newest first."
+      actions={
+        <>
+          <LinkButton href="/library" variant="ghost">Library</LinkButton>
+          <LinkButton href="/rooms" variant="ghost">Rooms</LinkButton>
+          <LinkButton href="/" variant="quiet">
+            {state.status === 'signed-in' ? 'Account' : 'Sign in'}
+          </LinkButton>
+        </>
+      }
+    >
 
-        <form role="search" className="mb-6 flex gap-3" onSubmit={(e) => e.preventDefault()}>
-          <Field
-            id="search"
-            label="Search"
-            type="search"
-            autoComplete="off"
-            maxLength={200}
-            className="min-w-0 flex-1"
-            placeholder={state.status === 'signed-in' ? 'Tracks, artists, playlists' : 'Tracks and artists'}
-            value={typed}
-            onChange={(e) => lookFor(e.target.value, asked)}
-          />
-          {genres !== null && genres.length > 0 && (
-            <Select
-              id="genre"
-              label="Genre"
-              className="w-28 sm:w-44"
-              value={genre ?? ''}
-              onChange={(e) => lookFor(typed, e.target.value)}
-            >
-              <option value="">Any</option>
-              {genres.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </Select>
-          )}
-        </form>
-
-        {!ready ? (
-          <Panel title="Catalogue">
-            <p className="p-4 text-[11.5px] text-muted">Reading…</p>
-          </Panel>
-        ) : search.status === 'idle' ? (
-          // Made afresh for another genre, so that what is shown is never the
-          // last one's.
-          <Catalogue key={genre} genre={genre} row={row} />
-        ) : (
-          <SearchResults search={search} row={row} />
+      <form role="search" className="mb-6 flex gap-3" onSubmit={(e) => e.preventDefault()}>
+        <Field
+          id="search"
+          label="Search"
+          type="search"
+          autoComplete="off"
+          maxLength={200}
+          className="min-w-0 flex-1"
+          placeholder={state.status === 'signed-in' ? 'Tracks, artists, playlists' : 'Tracks and artists'}
+          value={typed}
+          onChange={(e) => lookFor(e.target.value, asked)}
+        />
+        {genres !== null && genres.length > 0 && (
+          <Select
+            id="genre"
+            label="Genre"
+            className="w-28 sm:w-44"
+            value={genre ?? ''}
+            onChange={(e) => lookFor(typed, e.target.value)}
+          >
+            <option value="">Any</option>
+            {genres.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </Select>
         )}
-      </div>
-    </main>
+      </form>
+
+      {!ready ? (
+        <Panel title="Catalogue">
+          <p className="p-4 text-[11.5px] text-muted">Reading…</p>
+        </Panel>
+      ) : search.status === 'idle' ? (
+        // Made afresh for another genre, so that what is shown is never the
+        // last one's.
+        <Catalogue key={genre} genre={genre} row={row} />
+      ) : (
+        <SearchResults search={search} row={row} />
+      )}
+    </PageFrame>
   );
 }
 

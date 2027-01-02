@@ -13,7 +13,7 @@
  */
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 import { Button, Num, StatusChip } from '@earshot/ui';
 
@@ -21,6 +21,7 @@ import { ArtistLinks } from './artist-links';
 import { isPlayable, mmss, nextPlayable, queueFrom, type Item, type Mode, type Track } from './library';
 import { RightsLine } from './rights';
 import { RequestFailed, useSession } from './session';
+import { VolumeControl } from './volume';
 
 /** `itemId` is null until the queue has answered; `atMs` is where it was when this was said. */
 type Playing = { track: Track; itemId: string | null; atMs: number };
@@ -559,7 +560,7 @@ function Strip({
   onSeek,
 }: {
   player: Exclude<PlayerState, { status: 'idle' }>;
-  audio: { current: HTMLAudioElement | null };
+  audio: RefObject<HTMLAudioElement | null>;
   mode: Mode;
   onMode: (to: Partial<Mode>) => void;
   note: string | null;
@@ -585,25 +586,38 @@ function Strip({
     return () => el.removeEventListener('timeupdate', tick);
   }, [player, status, audio]);
 
+  // A screen reader moves the handle without a key or a finger that is lifted.
+  const gripped = useRef(false);
+  const settle = useRef(() => {});
+  useEffect(() => {
+    if (held === null || gripped.current) return;
+    const soon = setTimeout(() => settle.current(), 500);
+    return () => clearTimeout(soon);
+  }, [held]);
+
   const letGo = () => {
+    gripped.current = false;
     if (held === null) return;
     setMs(held);
     setHeld(null);
     onSeek(held);
   };
+  settle.current = letGo;
   const at = Math.min(held ?? ms, track.durationMs);
 
   return (
     <section
       aria-label="Player"
-      className="sticky top-0 z-10 border-b border-hair bg-raised text-primary"
+      data-player
+      // Magnified, or on a phone on its side, it would be all there is to see.
+      className="z-10 border-b border-hair bg-raised text-primary [@media(min-height:30rem)]:sticky [@media(min-height:30rem)]:top-0"
     >
       <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
         <div className="min-w-32 flex-1">
           <p className="truncate text-[12.5px]" data-testid="now-playing">
             {track.title}
           </p>
-          <p className="truncate text-[11px] text-muted">
+          <p className="-m-1 truncate p-1 text-[11px] text-muted">
             <ArtistLinks of={track} />
           </p>
         </div>
@@ -637,7 +651,7 @@ function Strip({
         <div className="flex basis-full items-center gap-3 text-[11px]">
           <Button
             size="sm"
-            variant={mode.shuffled ? 'ghost' : 'quiet'}
+            variant={mode.shuffled ? 'on' : 'quiet'}
             aria-label="Shuffle"
             aria-pressed={mode.shuffled}
             onClick={() => onMode({ shuffled: !mode.shuffled })}
@@ -659,6 +673,9 @@ function Strip({
             // Moved while it is dragged, and played from where it is let go:
             // every step in between would be another segment fetched.
             onChange={(e) => setHeld(Number(e.target.value))}
+            onPointerDown={() => {
+              gripped.current = true;
+            }}
             onPointerUp={letGo}
             onKeyUp={letGo}
             onBlur={letGo}
@@ -667,7 +684,7 @@ function Strip({
           {/* Three states, which aria-pressed does not have, so the name says which. */}
           <Button
             size="sm"
-            variant={mode.repeat === 'off' ? 'quiet' : 'ghost'}
+            variant={mode.repeat === 'off' ? 'quiet' : 'on'}
             aria-label={`Repeat: ${mode.repeat}`}
             onClick={() => onMode({ repeat: AFTER[mode.repeat] })}
           >
@@ -675,8 +692,11 @@ function Strip({
             {mode.repeat === 'one' && '1'}
           </Button>
         </div>
-        <div className="basis-full">
+        <div className="flex basis-full flex-wrap items-center justify-between gap-x-3">
           <RightsLine of={track.rights} />
+          <span className="ml-auto">
+            <VolumeControl of={audio} />
+          </span>
         </div>
         {player.status === 'error' && (
           <p role="alert" data-testid="player-error" className="basis-full text-[11.5px] text-error">

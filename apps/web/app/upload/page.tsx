@@ -7,6 +7,8 @@ import { Button, Field, Label, Panel } from '@earshot/ui';
 
 import type { Page } from '../lib/library';
 import { saidIn, typedOf, type RightsSaid } from '../lib/licences';
+import { LinkButton } from '../lib/link-button';
+import { PageFrame } from '../lib/page-frame';
 import { PagedList } from '../lib/paged-list';
 import { RightsFields } from '../lib/rights';
 import { useSender } from '../lib/sender';
@@ -26,31 +28,24 @@ import {
 export default function UploadPage() {
   const { state } = useSession();
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Upload</h1>
-            <p className="mt-1 text-[11.5px] text-muted">Your own music, or what its maker lets everybody share.</p>
-          </div>
-          <Link href="/listen">
-            <Button variant="quiet">Catalogue</Button>
-          </Link>
-        </header>
-        {state.status === 'signed-in' ? (
-          <Mine />
-        ) : state.status === 'anonymous' ? (
-          <Panel title="Sign in first">
-            <p className="p-4 text-[11.5px] text-muted">
-              <Link href="/" className="text-accent underline">
-                Sign in
-              </Link>{' '}
-              to upload something.
-            </p>
-          </Panel>
-        ) : null}
-      </div>
-    </main>
+    <PageFrame
+      title="Upload"
+      intro="Your own music, or what its maker lets everybody share."
+      actions={<LinkButton href="/listen" variant="quiet">Catalogue</LinkButton>}
+    >
+      {state.status === 'signed-in' ? (
+        <Mine />
+      ) : state.status === 'anonymous' ? (
+        <Panel title="Sign in first">
+          <p className="p-4 text-[11.5px] text-muted">
+            <Link href="/" className="text-accent underline">
+              Sign in
+            </Link>{' '}
+            to upload something.
+          </p>
+        </Panel>
+      ) : null}
+    </PageFrame>
   );
 }
 
@@ -204,7 +199,7 @@ function NewUpload({ reviewed, onBegun }: { reviewed: boolean; onBegun: (upload:
   return (
     <Panel title="New track">
       <form onSubmit={begin} className="p-4">
-        <fieldset disabled={busy} className="grid gap-3 disabled:opacity-60">
+        <div className="grid gap-3">
           <div>
             <label htmlFor="file" className="mb-1.5 block">
               <Label>File</Label>
@@ -214,10 +209,11 @@ function NewUpload({ reviewed, onBegun }: { reviewed: boolean; onBegun: (upload:
               id="file"
               type="file"
               required
+              aria-describedby="file-hint"
               accept=".mp3,.flac,.wav,.m4a,audio/mpeg,audio/flac,audio/wav,audio/mp4"
               className="w-full text-[11.5px] text-muted file:mr-3 file:rounded-sm file:border file:border-hair file:bg-surface file:px-3 file:py-2 file:text-primary"
             />
-            <p className="mt-1.5 text-[11px] leading-snug text-muted">
+            <p id="file-hint" className="mt-1.5 text-[11px] leading-snug text-muted">
               MP3, FLAC, WAV or M4A, up to half an hour.
             </p>
           </div>
@@ -269,9 +265,9 @@ function NewUpload({ reviewed, onBegun }: { reviewed: boolean; onBegun: (upload:
               Somebody from Earshot listens to it before anybody else can. Until then it is “In review” below.
             </p>
           )}
-        </fieldset>
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="accent" disabled={busy || now !== null}>
+          <Button type="submit" variant="accent" busy={busy} disabled={now !== null}>
             Upload
           </Button>
           {error !== null ? (
@@ -321,6 +317,7 @@ function UploadRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const form = `edit-${upload.id}`;
+  const opener = useRef<HTMLButtonElement>(null);
 
   function toggle() {
     // As it is now, and not as it was when the page opened.
@@ -346,6 +343,8 @@ function UploadRow({
       });
       if (!res.ok) throw new Error((await readProblem(res)).title);
       onChanged((await res.json()) as Upload);
+      // The button that was pressed goes away with the form.
+      opener.current?.focus();
       setOpen(false);
     } catch {
       setError('That was not saved.');
@@ -373,6 +372,7 @@ function UploadRow({
         <Label>{now?.id === upload.id ? 'Sending' : stateOf(upload)}</Label>
         {(upload.status === 'published' || upload.status === 'reviewing') && (
           <Button
+            ref={opener}
             variant="quiet"
             size="sm"
             aria-label={`Edit ${upload.title}`}
@@ -417,14 +417,14 @@ function UploadRow({
               : 'Hiding it takes it out of the catalogue and search, and nobody can play it. It can be shown again.'}
           </p>
           <div className="flex items-center gap-2">
-            <Button type="submit" variant="accent" disabled={busy || title.trim() === ''}>
+            <Button type="submit" variant="accent" busy={busy} disabled={title.trim() === ''}>
               Save
             </Button>
             {upload.status === 'published' && (
               <Button
                 variant="quiet"
                 className="ml-auto"
-                disabled={busy}
+                busy={busy}
                 onClick={() => void change({ withdrawn: !upload.withdrawn })}
               >
                 {upload.withdrawn ? 'Show' : 'Hide'}

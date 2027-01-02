@@ -75,7 +75,8 @@ function TrackTitle({ track, onItsAlbum }: { track: Track; onItsAlbum: boolean }
           of leaving one letter of it. */}
       <div className="min-w-32 flex-1">
         <p className="truncate text-[12.5px]">{track.title}</p>
-        <p className="truncate text-[11px] text-muted">
+        {/* With an edge, or the ring round a link in it is cut off as well. */}
+        <p className="-m-1 truncate p-1 text-[11px] text-muted">
           <ArtistLinks of={track} />
           {/* A single would only say its own title again. */}
           {!onItsAlbum && track.album.kind !== 'single' && (

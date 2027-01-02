@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
 
@@ -9,7 +8,9 @@ import { Button, Panel } from '@earshot/ui';
 import { AddTrack } from '../../lib/add-track';
 import { KeepButton } from '../../lib/keep-button';
 import { MOST_IN_QUEUE, type Album, type Artist, type Page, type Track } from '../../lib/library';
+import { LinkButton } from '../../lib/link-button';
 import { LinkRow } from '../../lib/link-row';
+import { PageFrame } from '../../lib/page-frame';
 import { PagedList } from '../../lib/paged-list';
 import { usePlayer } from '../../lib/player';
 import { useSession } from '../../lib/session';
@@ -28,49 +29,42 @@ function OneArtist({ path }: { path: string }) {
   const { found: artist, problem } = useOne<Artist>(path);
 
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <h1 className="truncate text-[22px] font-semibold tracking-tight">
-              {artist?.name ?? 'Artist'}
-            </h1>
-            {artist?.followed !== undefined && (
-              <KeepButton
-                path={`${path}/follow`}
-                name={artist.name}
-                words={['Follow', 'Following']}
-                kept={artist.followed}
-              />
-            )}
-          </div>
-          <div className="flex gap-2">
-            <Link href="/library">
-              <Button variant="ghost">Library</Button>
-            </Link>
-            <Link href="/listen">
-              <Button variant="quiet">Catalogue</Button>
-            </Link>
-          </div>
-        </header>
-        {artist !== null ? (
-          <div className="grid gap-6">
-            <Albums path={`${path}/albums`} />
-            <Tracks path={`${path}/tracks`} />
-          </div>
-        ) : (
-          <Panel>
-            <p className="p-4 text-[11.5px] text-muted">
-              {problem === 'missing'
-                ? 'There is no such artist, or nothing of theirs can be heard any more.'
-                : problem === 'unreachable'
-                  ? 'Could not reach the catalogue.'
-                  : 'Reading…'}
-            </p>
-          </Panel>
-        )}
-      </div>
-    </main>
+    <PageFrame
+      title={artist?.name ?? 'Artist'}
+      beside={
+        artist?.followed !== undefined && (
+          <KeepButton
+            path={`${path}/follow`}
+            name={artist.name}
+            words={['Follow', 'Following']}
+            kept={artist.followed}
+          />
+        )
+      }
+      actions={
+        <>
+          <LinkButton href="/library" variant="ghost">Library</LinkButton>
+          <LinkButton href="/listen" variant="quiet">Catalogue</LinkButton>
+        </>
+      }
+    >
+      {artist !== null ? (
+        <div className="grid gap-6">
+          <Albums path={`${path}/albums`} />
+          <Tracks path={`${path}/tracks`} />
+        </div>
+      ) : (
+        <Panel>
+          <p className="p-4 text-[11.5px] text-muted">
+            {problem === 'missing'
+              ? 'There is no such artist, or nothing of theirs can be heard any more.'
+              : problem === 'unreachable'
+                ? 'Could not reach the catalogue.'
+                : 'Reading…'}
+          </p>
+        </Panel>
+      )}
+    </PageFrame>
   );
 }
 
@@ -125,7 +119,7 @@ function Tracks({ path }: { path: string }) {
       title="Tracks"
       aside={
         (tracks.items ?? []).length > 0 && (
-          <Button variant="accent" size="sm" disabled={busy} onClick={() => void playThemAll()}>
+          <Button variant="accent" size="sm" busy={busy} onClick={() => void playThemAll()}>
             Play all
           </Button>
         )

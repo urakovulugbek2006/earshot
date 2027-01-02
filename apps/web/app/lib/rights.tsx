@@ -16,7 +16,8 @@ function Away({ href, label, rel = '', children }: { href: string; label?: strin
       rel={`noopener noreferrer nofollow ugc ${rel}`}
       aria-label={label}
       draggable={false}
-      className="underline decoration-hair underline-offset-2 hover:decoration-current"
+      // As tall as a finger needs, in the smallest print there is.
+      className="inline-block min-h-6 leading-6 underline decoration-hair underline-offset-2 hover:decoration-current"
     >
       {children}
     </a>

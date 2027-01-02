@@ -378,7 +378,7 @@ there is somewhere to browse other people's, and both still need an account.
 An artist's name leads to their page, which anybody can open and whoever is
 signed in can follow them from.
 
-Nine browser suites, and they test different things:
+Ten browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
@@ -389,6 +389,7 @@ pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:album    # an album, in its own order
+pnpm --filter @earshot/web e2e:access   # every page from the keyboard alone, and what axe says (docs/18)
 pnpm --filter @earshot/web e2e:upload   # a file sent over a line that breaks, reviewed, renamed, hidden and taken down
 pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
@@ -400,7 +401,7 @@ pnpm --filter @earshot/web e2e:room     # two people playing the same track
 first, need a published track to exist. `e2e:library`, `e2e:search`
 and `e2e:queue` need two with different names by the same artist, since one
 thing has no order. `e2e:search` needs "Uzoq kecha" to be Folk and "Qurultoy"
-not to be. `e2e:album` needs the album it names at its top: Yulduzlar
+not to be. `e2e:album` and `e2e:access` need the album the first names at its top: Yulduzlar
 uploaded as its second track, and then Shabada as its first, both by Bobur.
 `e2e:queue`, `e2e:plays` and `e2e:room` need a long track, and the last two need
 nobody else to be playing it, since both look at how often it was played. So run

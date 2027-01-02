@@ -7,7 +7,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Button, Field, Label, Panel } from '@earshot/ui';
 
 import { isPlayable, moved, neighbours, type Item, type Playlist } from '../../lib/library';
+import { LinkButton } from '../../lib/link-button';
 import { OrderedTracks } from '../../lib/ordered-tracks';
+import { PageFrame } from '../../lib/page-frame';
 import { usePlayer } from '../../lib/player';
 import { useSession } from '../../lib/session';
 
@@ -88,103 +90,94 @@ export default function PlaylistPage() {
   const isMine = signedIn && playlist?.ownerId === state.user.id;
 
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="truncate text-[22px] font-semibold tracking-tight">
-              {playlist?.title ?? 'Playlist'}
-            </h1>
-            {playlist?.description != null && (
-              <p className="mt-1 whitespace-pre-line text-[11.5px] text-muted">
-                {playlist.description}
+    <PageFrame
+      title={playlist?.title ?? 'Playlist'}
+      intro={
+        playlist?.description != null && (
+          <span className="whitespace-pre-line">{playlist.description}</span>
+        )
+      }
+      actions={<LinkButton href="/library" variant="quiet">Library</LinkButton>}
+    >
+
+      {state.status === 'anonymous' ? (
+        <Panel title="Sign in first">
+          <p className="p-4 text-[11.5px] text-muted">
+            <Link href="/" className="text-accent underline">
+              Sign in
+            </Link>{' '}
+            to open this playlist.
+          </p>
+        </Panel>
+      ) : playlist === null ? (
+        <Panel>
+          <p className="p-4 text-[11.5px] text-muted">
+            {problem === 'missing'
+              ? 'There is no such playlist, or it is private.'
+              : problem === 'unreachable'
+                ? 'Could not reach your library.'
+                : 'Reading…'}
+          </p>
+        </Panel>
+      ) : (
+        <div className="grid gap-6">
+          <Panel
+            title="Tracks"
+            aside={
+              <span className="flex items-center gap-3">
+                <Label>{items.length === 1 ? '1 track' : `${items.length} tracks`}</Label>
+                {playable[0] !== undefined && (
+                  <Button
+                    variant="accent"
+                    size="sm"
+                    onClick={() => playFrom(null)}
+                  >
+                    Play all
+                  </Button>
+                )}
+              </span>
+            }
+          >
+            {error !== null && (
+              <p role="alert" className="px-4 pt-3 text-[11.5px] text-error">
+                {error}
               </p>
             )}
-          </div>
-          <Link href="/library">
-            <Button variant="quiet">Library</Button>
-          </Link>
-        </header>
-
-        {state.status === 'anonymous' ? (
-          <Panel title="Sign in first">
-            <p className="p-4 text-[11.5px] text-muted">
-              <Link href="/" className="text-accent underline">
-                Sign in
-              </Link>{' '}
-              to open this playlist.
-            </p>
-          </Panel>
-        ) : playlist === null ? (
-          <Panel>
-            <p className="p-4 text-[11.5px] text-muted">
-              {problem === 'missing'
-                ? 'There is no such playlist, or it is private.'
-                : problem === 'unreachable'
-                  ? 'Could not reach your library.'
-                  : 'Reading…'}
-            </p>
-          </Panel>
-        ) : (
-          <div className="grid gap-6">
-            <Panel
-              title="Tracks"
-              aside={
-                <span className="flex items-center gap-3">
-                  <Label>{items.length === 1 ? '1 track' : `${items.length} tracks`}</Label>
-                  {playable[0] !== undefined && (
-                    <Button
-                      variant="accent"
-                      size="sm"
-                      onClick={() => playFrom(null)}
-                    >
-                      Play all
-                    </Button>
-                  )}
-                </span>
-              }
-            >
-              {error !== null && (
-                <p role="alert" className="px-4 pt-3 text-[11.5px] text-error">
-                  {error}
-                </p>
-              )}
-              {items.length === 0 && (
-                <p className="p-4 text-[11.5px] text-muted">
-                  Empty. Tracks are added from the{' '}
-                  <Link href="/listen" className="text-accent underline">
-                    catalogue
-                  </Link>
-                  .
-                </p>
-              )}
-              <OrderedTracks
-                items={items}
-                onPlay={(item) => playFrom(item.id)}
-                edit={isMine ? { move, remove } : undefined}
-              />
-            </Panel>
-
-            {isMine && (
-              <Settings
-                playlist={playlist}
-                onSave={async (changes) => {
-                  setError(null);
-                  const res = await send('', 'PATCH', changes);
-                  if (res === null) return false;
-                  const now = (await res.json()) as Playlist;
-                  setPlaylist((p) => p && { ...p, ...now });
-                  return true;
-                }}
-                onDelete={async () => {
-                  if ((await send('', 'DELETE')) !== null) router.push('/library');
-                }}
-              />
+            {items.length === 0 && (
+              <p className="p-4 text-[11.5px] text-muted">
+                Empty. Tracks are added from the{' '}
+                <Link href="/listen" className="text-accent underline">
+                  catalogue
+                </Link>
+                .
+              </p>
             )}
-          </div>
-        )}
-      </div>
-    </main>
+            <OrderedTracks
+              items={items}
+              onPlay={(item) => playFrom(item.id)}
+              edit={isMine ? { move, remove } : undefined}
+            />
+          </Panel>
+
+          {isMine && (
+            <Settings
+              playlist={playlist}
+              onSave={async (changes) => {
+                setError(null);
+                const res = await send('', 'PATCH', changes);
+                if (res === null) return false;
+                const now = (await res.json()) as Playlist;
+                setPlaylist((p) => p && { ...p, ...now });
+                return true;
+              }}
+              onDelete={async () => {
+                if ((await send('', 'DELETE')) !== null) router.push('/library');
+              }}
+            />
+          )}
+        </div>
+      )}
+    </PageFrame>
   );
 }
 
@@ -253,7 +246,7 @@ function Settings({
           </div>
         </fieldset>
         <div className="mt-2 flex items-center gap-2">
-          <Button type="submit" variant="accent" disabled={busy || title.trim() === ''}>
+          <Button type="submit" variant="accent" busy={busy} disabled={title.trim() === ''}>
             Save
           </Button>
           <span role="status" className="text-[11px] text-muted">

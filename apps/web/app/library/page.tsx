@@ -7,7 +7,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Field, Label, Panel } from '@earshot/ui';
 
 import type { Artist, Page, Playlist, Track } from '../lib/library';
+import { LinkButton } from '../lib/link-button';
 import { LinkRow } from '../lib/link-row';
+import { PageFrame } from '../lib/page-frame';
 import { PagedList } from '../lib/paged-list';
 import { usePlayer } from '../lib/player';
 import { useSession } from '../lib/session';
@@ -17,45 +19,36 @@ import { usePages } from '../lib/use-pages';
 export default function Library() {
   const { state } = useSession();
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Library</h1>
-            <p className="mt-1 text-[11.5px] text-muted">What you kept.</p>
-          </div>
-          <div className="flex gap-2">
-            <Link href="/upload">
-              <Button variant="ghost">Upload</Button>
+    <PageFrame
+      title="Library"
+      intro="What you kept."
+      actions={
+        <>
+          <LinkButton href="/upload" variant="ghost">Upload</LinkButton>
+          <LinkButton href="/queue" variant="ghost">Queue</LinkButton>
+          <LinkButton href="/listen" variant="quiet">Catalogue</LinkButton>
+        </>
+      }
+    >
+      {state.status === 'signed-in' ? (
+        <div className="grid gap-6">
+          <Playlists />
+          <Recent />
+          <Likes />
+          <Following />
+        </div>
+      ) : state.status === 'anonymous' ? (
+        <Panel title="Sign in first">
+          <p className="p-4 text-[11.5px] text-muted">
+            A library belongs to somebody.{' '}
+            <Link href="/" className="text-accent underline">
+              Sign in
             </Link>
-            <Link href="/queue">
-              <Button variant="ghost">Queue</Button>
-            </Link>
-            <Link href="/listen">
-              <Button variant="quiet">Catalogue</Button>
-            </Link>
-          </div>
-        </header>
-        {state.status === 'signed-in' ? (
-          <div className="grid gap-6">
-            <Playlists />
-            <Recent />
-            <Likes />
-            <Following />
-          </div>
-        ) : state.status === 'anonymous' ? (
-          <Panel title="Sign in first">
-            <p className="p-4 text-[11.5px] text-muted">
-              A library belongs to somebody.{' '}
-              <Link href="/" className="text-accent underline">
-                Sign in
-              </Link>
-              .
-            </p>
-          </Panel>
-        ) : null}
-      </div>
-    </main>
+            .
+          </p>
+        </Panel>
+      ) : null}
+    </PageFrame>
   );
 }
 
@@ -96,7 +89,7 @@ function Playlists() {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
-        <Button type="submit" variant="accent" disabled={busy || title.trim() === ''}>
+        <Button type="submit" variant="accent" busy={busy} disabled={title.trim() === ''}>
           Create
         </Button>
       </form>

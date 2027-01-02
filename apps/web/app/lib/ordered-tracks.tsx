@@ -27,7 +27,7 @@ export function OrderedTracks({
   const [over, setOver] = useState<string | null>(null);
   const [said, setSaid] = useState('');
   const list = useRef<HTMLUListElement | null>(null);
-  const pressed = useRef<{ id: string; way: 'up' | 'down' } | null>(null);
+  const pressed = useRef<{ id: string; way: 'up' | 'down' | 'remove' } | null>(null);
 
   function put(itemId: string, to: number) {
     const from = items.findIndex((i) => i.id === itemId);
@@ -45,7 +45,12 @@ export function OrderedTracks({
     pressed.current = null;
     const find = (w: string) =>
       list.current?.querySelector<HTMLButtonElement>(`[data-move="${w} ${itemId}"]:enabled`);
-    (find(way) ?? find(way === 'up' ? 'down' : 'up'))?.focus();
+    if (way === 'remove') {
+      const its = list.current?.querySelector<HTMLButtonElement>(`[data-move="remove ${itemId}"]`);
+      // What is playing cannot be taken out, and after the last one there is no next.
+      const near = its?.disabled ? its.closest('li')?.querySelector('button') : its;
+      (near ?? document.getElementById('main'))?.focus();
+    } else (find(way) ?? find(way === 'up' ? 'down' : 'up'))?.focus();
   }, [items]);
 
   return (
@@ -74,11 +79,14 @@ export function OrderedTracks({
               <Button
                 variant="quiet"
                 size="sm"
+                data-move={`remove ${item.id}`}
                 aria-label={`Remove ${nameOf(item)}`}
                 // Then nobody could say what comes after it.
                 disabled={isCurrent === true}
                 onClick={() => {
                   setSaid(`${nameOf(item)} removed.`);
+                  const next = items[at + 1] ?? items[at - 1];
+                  pressed.current = { id: next?.id ?? '', way: 'remove' };
                   edit.remove(item);
                 }}
               >

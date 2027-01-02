@@ -10,6 +10,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { wrongWith } from './lib/access.mjs';
 import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -202,6 +203,8 @@ try {
   const heard = await audio.evaluate((el) => [el.currentTime, el.webkitAudioDecodedByteCount]);
   check(heard[0] >= 1 && heard[1] > 0, `and can listen to it (${heard[0].toFixed(1)} s, ${heard[1]} bytes decoded)`);
   await desk.screenshot({ path: `${SHOTS}/66-review.png`, fullPage: true });
+  const { wrong } = await wrongWith(desk);
+  check(wrong.length === 0, `who reviews can do it without seeing it, or a mouse ${wrong.join('\n         ')}`);
   const wide = await desk.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   const edge = (await waiting(DRAFT).boundingBox()).x;
   check(wide <= 0 && (await waiting(DRAFT).evaluate((el) => innerWidth - el.getBoundingClientRect().right)) === edge, 'on a telephone as well');

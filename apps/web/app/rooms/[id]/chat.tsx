@@ -24,7 +24,7 @@ export function Chat({
   unsay: (id: string) => void;
 }) {
   const [draft, setDraft] = useState('');
-  const list = useRef<HTMLOListElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
   // Follow the conversation only while the reader is at the end of it: being
   // pulled down mid-sentence because somebody else spoke is worse than having
   // to scroll.
@@ -46,18 +46,19 @@ export function Chat({
 
   return (
     <Panel title="Chat">
-      <ol
+      <div
         ref={list}
         role="log"
         aria-label="Room chat"
         tabIndex={0}
-        className="max-h-72 overflow-y-auto px-4 pt-4 text-[12px]"
+        className="max-h-72 overflow-y-auto px-4 pt-4 text-[12px] focus-visible:outline-offset-[-2px]"
         onScroll={(e) => {
           const el = e.currentTarget;
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}
       >
-        {lines.length === 0 && <li className="text-muted">Nobody has said anything yet.</li>}
+        {lines.length === 0 && <p className="text-muted">Nobody has said anything yet.</p>}
+        <ol>
         {lines.map((line) => (
           <li key={line.id} data-testid="chat-line" data-status={line.status} className="mb-2">
             {/* bdi: a right-to-left name must not reorder what follows it. */}
@@ -102,7 +103,8 @@ export function Chat({
             )}
           </li>
         ))}
-      </ol>
+        </ol>
+      </div>
       <form onSubmit={submit} className="flex items-end gap-2 p-4">
         <Field
           id="chat-message"
@@ -113,9 +115,7 @@ export function Chat({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <Button type="submit" disabled={draft.trim() === ''}>
-          Send
-        </Button>
+        <Button type="submit">Send</Button>
       </form>
     </Panel>
   );
