@@ -20,6 +20,7 @@ import { httpCatalogClient } from '../src/catalog-client.ts';
 
 const SECRET = 'test-secret-at-least-32-chars-long';
 const USER = '11111111-1111-4111-8111-111111111111';
+const UPLOAD = '22222222-2222-4222-8222-222222222222';
 const IDLE = 300;
 
 /** What the catalogue saw of one request. */
@@ -58,7 +59,7 @@ before(async () => {
       noticed();
     });
     req.on('end', () => {
-      res.writeHead(req.method === 'POST' ? 202 : 200, { 'content-type': 'application/json' });
+      res.writeHead(req.method === 'POST' ? 201 : 200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ id: 'an-upload', status: 'received' }));
     });
   });
@@ -95,70 +96,68 @@ after(async () => {
   catalogue.close();
 });
 
-const send = (path: string, body: Buffer | string, headers: Record<string, string> = {}) =>
-  fetch(new URL(`/api/v1${path}`, bff), {
-    method: 'POST',
+const PART = `/api/v1/uploads/${UPLOAD}/parts/2`;
+
+const send = (body: Buffer | string, headers: Record<string, string> = {}) =>
+  fetch(new URL(PART, bff), {
+    method: 'PUT',
     headers: { authorization: `Bearer ${token}`, ...headers },
     body,
   });
 
-describe('a file on its way to the catalogue', () => {
-  it('arrives whole, with what was said about it and who sent it', async () => {
+/** On a connection for this alone, which is how Next's proxy has them. */
+const answerTo = (body: Buffer, as = token) =>
+  new Promise<string>((done, fail) => {
+    const sender = request(new URL(PART, bff), {
+      method: 'PUT',
+      agent: false,
+      headers: { authorization: `Bearer ${as}` },
+    });
+    sender.on('error', fail);
+    let all = false;
+    sender.on('finish', () => (all = true));
+    sender.on('response', () => all || fail(new Error('answered before it had sent everything')));
+    sender.on('response', (res) => void res.toArray().then((said) => done(`${res.statusCode} ${Buffer.concat(said)}`)));
+    sender.end(body);
+  });
+
+describe('a part of a file on its way to the catalogue', () => {
+  it('arrives whole, and says whose it is', async () => {
     // Past the megabyte Fastify takes of a body it reads itself.
     const file = Buffer.alloc(3 << 20, 7);
-    const res = await send('/uploads?title=Q%26A&artist=Nazira&album=Yozgi+tun&position=2&genre=Folk&genre=Pop', file);
-    assert.equal(res.status, 202);
+    const res = await send(file);
+    assert.equal(res.status, 200);
     assert.equal(((await res.json()) as { id: string }).id, 'an-upload');
-    const [one] = seen;
     assert.deepEqual(
-      { bytes: one!.bytes, length: one!.length, user: one!.user },
-      { bytes: file.length, length: String(file.length), user: USER }
+      seen.map(({ method, url, bytes, length, user }) => ({ method, path: url.pathname, bytes, length, user })),
+      [{ method: 'PUT', path: `/uploads/${UPLOAD}/parts/2`, bytes: file.length, length: String(file.length), user: USER }]
     );
-    assert.equal(one!.url.searchParams.get('title'), 'Q&A');
-    assert.equal(one!.url.searchParams.get('position'), '2');
-    assert.deepEqual(one!.url.searchParams.getAll('genre'), ['Folk', 'Pop']);
   });
 
-  it('is a file whatever it says it is', async () => {
+  it('is bytes, whatever it says it is', async () => {
     for (const type of ['audio/wav', 'application/json', 'text/plain', '']) {
-      const res = await send('/uploads?title=Qurultoy&artist=Nazira&genre=Folk', Buffer.from('{not json'), {
-        'content-type': type,
-      });
-      assert.equal(res.status, 202, type);
+      assert.equal((await send(Buffer.from('{not json'), { 'content-type': type })).status, 200, type);
     }
     assert.ok(seen.every((s) => s.bytes === 9));
-    // One of something is not a list of them, and has to become one.
-    assert.deepEqual(seen[0]!.url.searchParams.getAll('genre'), ['Folk']);
   });
 
-  it('is not sent to a catalogue that does not want it', async () => {
-    refuse = { status: 403, code: 'forbidden' };
-    // And its sender hears why, once it has sent everything. The connection is
-    // for this alone, as the one from Next's proxy is, and ends with the answer:
-    // in the middle of the file the proxy finds it broken, and says 500.
-    const answer = await new Promise<string>((done, fail) => {
-      const sender = request(new URL('/api/v1/uploads?title=Qurultoy&artist=Nazira', bff), {
-        method: 'POST',
-        agent: false,
-        headers: { authorization: `Bearer ${token}` },
-      });
-      sender.on('error', fail);
-      let all = false;
-      sender.on('finish', () => (all = true));
-      sender.on('response', () => all || fail(new Error('answered before it had sent everything')));
-      sender.on('response', (res) => void res.toArray().then((body) => done(`${res.statusCode} ${Buffer.concat(body)}`)));
-      sender.end(Buffer.alloc(32 << 20));
-    });
-    assert.match(answer, /^403 .*forbidden/);
+  it('is not sent to a catalogue that does not want it, and its sender hears why', async () => {
+    refuse = { status: 409, code: 'already_sent' };
+    assert.match(await answerTo(Buffer.alloc(32 << 20)), /^409 .*already_sent/);
     assert.equal(seen[0]!.bytes, 0);
   });
 
-  it('is not half a file that looks like a whole one', async () => {
+  it('is told that the session is over, and not that the line broke', async () => {
+    assert.match(await answerTo(Buffer.alloc(32 << 20), 'expired'), /^401 .*session_expired/);
+    assert.equal(seen.length, 0);
+  });
+
+  it('is not half a part that looks like a whole one', async () => {
     // Somebody closes the tab in the middle. Were the catalogue told that that
     // was all of it, it would publish as much of the song as there was.
     const told = new Promise<void>((done) => (noticed = done));
-    const sender = request(new URL('/api/v1/uploads?title=Qurultoy&artist=Nazira', bff), {
-      method: 'POST',
+    const sender = request(new URL(PART, bff), {
+      method: 'PUT',
       // No length, which is when only the ending says that it ended.
       headers: { authorization: `Bearer ${token}`, 'transfer-encoding': 'chunked' },
     });
@@ -175,8 +174,8 @@ describe('a file on its way to the catalogue', () => {
   });
 
   it('can take its time, as long as it keeps coming', async () => {
-    const sender = request(new URL('/api/v1/uploads?title=Qurultoy&artist=Nazira', bff), {
-      method: 'POST',
+    const sender = request(new URL(PART, bff), {
+      method: 'PUT',
       headers: { authorization: `Bearer ${token}` },
     });
     const answered = new Promise<number>((done, fail) => {
@@ -188,21 +187,52 @@ describe('a file on its way to the catalogue', () => {
       await new Promise((later) => setTimeout(later, IDLE / 2));
     }
     sender.end();
-    assert.equal(await answered, 202);
+    assert.equal(await answered, 200);
     assert.equal(seen[0]!.bytes, 24);
-  });
-
-  it('needs somebody to be from, and a name', async () => {
-    const stranger = await send('/uploads?title=Qurultoy&artist=Nazira', 'x', { authorization: 'Bearer no' });
-    assert.equal(stranger.status, 401);
-    for (const query of ['', '?title=Qurultoy', '?title=&artist=Nazira', '?title=a&artist=b&position=first']) {
-      assert.equal((await send(`/uploads${query}`, 'x')).status, 422, query);
-    }
-    assert.equal(seen.length, 0);
   });
 });
 
 describe('what somebody uploaded', () => {
+  it('is begun with a name and a size', async () => {
+    const begin = (body: object, as = `Bearer ${token}`) =>
+      fetch(new URL('/api/v1/uploads', bff), {
+        method: 'POST',
+        headers: { authorization: as, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const about = { title: 'Q&A', artist: 'Nazira', size: 7_000_000 };
+    assert.equal((await begin({ ...about, album: 'Yozgi tun', position: 2, genres: ['Folk', 'Pop'] })).status, 201);
+    assert.deepEqual(
+      { user: seen[0]!.user, said: [...seen[0]!.url.searchParams] },
+      {
+        user: USER,
+        said: [
+          ['title', 'Q&A'],
+          ['artist', 'Nazira'],
+          ['size', '7000000'],
+          ['album', 'Yozgi tun'],
+          ['position', '2'],
+          ['genre', 'Folk'],
+          ['genre', 'Pop'],
+        ],
+      }
+    );
+    assert.equal((await begin(about, 'Bearer no')).status, 401);
+    for (const wrong of [{ title: '' }, { artist: undefined }, { size: undefined }, { size: 0 }, { position: 'first' }, { id: UPLOAD }]) {
+      assert.equal((await begin({ ...about, ...wrong })).status, 422, JSON.stringify(wrong));
+    }
+    assert.equal(seen.length, 1);
+  });
+
+  it('is given up in their name', async () => {
+    const giveUp = (as: string) =>
+      fetch(new URL(`/api/v1/uploads/${UPLOAD}`, bff), { method: 'DELETE', headers: { authorization: as } });
+    assert.equal((await giveUp(`Bearer ${token}`)).status, 200);
+    assert.deepEqual([seen[0]!.method, seen[0]!.url.pathname, seen[0]!.user], ['DELETE', `/uploads/${UPLOAD}`, USER]);
+    assert.equal((await giveUp('Bearer no')).status, 401);
+    assert.equal(seen.length, 1);
+  });
+
   it('is asked for and changed in their name', async () => {
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
     const list = await fetch(new URL('/api/v1/me/uploads?limit=5&cursor=abc', bff), { headers });

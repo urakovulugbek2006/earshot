@@ -27,6 +27,8 @@ var (
 type UploadStatus string
 
 const (
+	// StatusUploading is one that arrives in parts, and has not all of them.
+	StatusUploading   UploadStatus = "uploading"
 	StatusReceived    UploadStatus = "received"
 	StatusTranscoding UploadStatus = "transcoding"
 	StatusPublished   UploadStatus = "published"
@@ -34,11 +36,14 @@ const (
 )
 
 type Upload struct {
-	ID          string
-	UploadedBy  string
+	ID         string
+	UploadedBy string
+	// Where the file is, if it came in one piece. Otherwise see PartKeys.
 	OriginalKey string
-	Title       string
-	ArtistName  string
+	// How far it has come. Nil once all of it is here.
+	Sending    *Sending
+	Title      string
+	ArtistName string
 	// Where on an album it goes. Nil for a single.
 	On            *AlbumTrack
 	Genres        []string
@@ -54,27 +59,36 @@ type Upload struct {
 // An upload is asked about by whoever sent it, and to them it is the track it
 // became: once there is one, what it is called is what the track is called now.
 const uploadSelect = `
-	select u.id::text, u.uploaded_by::text, u.original_key, coalesce(t.title, u.title, ''),
+	select u.id::text, u.uploaded_by::text, coalesce(u.original_key, ''), coalesce(t.title, u.title, ''),
 	       coalesce(u.artist_name, ''), u.album_title, u.album_position,
 	       case when t.id is null then u.genres else array(
 	         select g.name from catalog.track_tags tt join catalog.tags g on g.id = tt.tag_id
 	          where tt.track_id = t.id and g.kind = 'genre' order by lower(g.name)) end,
 	       u.status, u.failure_reason, u.track_id::text, t.withdrawn_at is not null,
-	       u.created_at, u.updated_at
+	       u.created_at, u.updated_at, u.size_bytes, u.part_bytes,
+	       case when u.status = 'uploading' then array(
+	         select json_build_object('number', p.number, 'sha256', encode(p.sha256, 'hex'))
+	           from catalog.upload_parts p where p.upload_id = u.id order by p.number) end
 	  from catalog.uploads u left join catalog.tracks t on t.id = u.track_id`
 
 func scanUpload(row pgx.Row) (Upload, error) {
 	var u Upload
 	var album *string
 	var position *int
+	var size, partSize *int64
+	var arrived []Part
 	err := row.Scan(&u.ID, &u.UploadedBy, &u.OriginalKey, &u.Title,
 		&u.ArtistName, &album, &position, &u.Genres,
-		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.CreatedAt, &u.UpdatedAt)
+		&u.Status, &u.FailureReason, &u.TrackID, &u.Withdrawn, &u.CreatedAt, &u.UpdatedAt,
+		&size, &partSize, &arrived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Upload{}, ErrNotFound
 	}
 	if album != nil && position != nil {
 		u.On = &AlbumTrack{Title: *album, Position: *position}
+	}
+	if u.Status == StatusUploading {
+		u.Sending = &Sending{Size: *size, PartSize: *partSize, Arrived: arrived}
 	}
 	return u, err
 }
@@ -130,17 +144,8 @@ func (s *Store) CreateUpload(ctx context.Context, id, uploadedBy, originalKey, t
 		return Upload{}, err
 	}
 
-	payload, _ := json.Marshal(map[string]string{
-		"uploadId":    u.ID,
-		"originalKey": u.OriginalKey,
-		"uploadedBy":  u.UploadedBy,
-	})
-	if _, err := tx.Exec(ctx,
-		`insert into catalog.outbox_events (aggregate_type, aggregate_id, event_type, payload)
-		      values ('upload', $1, 'UploadReceived', $2)`,
-		u.ID, payload,
-	); err != nil {
-		return Upload{}, fmt.Errorf("writing the outbox event: %w", err)
+	if err := tellReceived(ctx, tx, u); err != nil {
+		return Upload{}, err
 	}
 
 	return u, tx.Commit(ctx)

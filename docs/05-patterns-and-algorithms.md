@@ -159,7 +159,7 @@ measured in [notes/shuffle.md](notes/shuffle.md).
 | 2 | ★ Rate limiting | **Token bucket** vs sliding-window log vs sliding-window counter — implement all three in Redis Lua and compare memory/accuracy | Redis hash, sorted set |
 | 2 | Password hashing cost tuning | argon2id parameter selection against a latency budget | — |
 | 3 | ★ Waveform peaks from PCM | min/max **decimation** over windows; then **LTTB** (Largest-Triangle-Three-Buckets) for visually honest downsampling | Fixed-size float array |
-| 3 | Resumable upload | chunk accounting, checksum verification | Bitmap of received chunks |
+| 3 | Resumable upload | chunk accounting, checksum verification | A row for each chunk that arrived, with its checksum ([ADR-0033](adr/0033-a-file-comes-in-parts.md)) |
 | 3 | Backoff scheduling | **decorrelated jitter** — compare against full jitter and fixed interval | Priority queue |
 | 4 | ★ Seek → HLS segment | **binary search** over cumulative segment durations | Sorted interval array |
 | 4 | ★ Client segment cache | **LRU** — hash map + doubly linked list, O(1) get and put. The canonical interview question, with a real purpose for once | Hash map + DLL |

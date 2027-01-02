@@ -63,6 +63,10 @@ func main() {
 	handler.Uploaders = uploaders
 	handler.MediaBase = env("MEDIA_URL", "http://127.0.0.1:4002")
 
+	go handler.Sweep(ctx, time.Hour, func(err error) {
+		fmt.Fprintln(os.Stderr, "catalogd: sweeping:", err)
+	})
+
 	// Without an engine everything but searching works. What there would have
 	// been to index waits in the outbox, and is there when one is.
 	if url := os.Getenv("MEILI_URL"); url != "" {

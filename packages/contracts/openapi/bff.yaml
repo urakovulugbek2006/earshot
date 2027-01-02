@@ -811,49 +811,87 @@ paths:
   /uploads:
     post:
       tags: [uploads]
-      summary: Send a file to become a track
-      operationId: upload
+      summary: Begin to send a file that is to become a track
+      operationId: beginUpload
       description: |
-        The body is the file and nothing else, whatever `Content-Type` says,
-        up to 512 MiB. What is said about it is in the address, so that it
-        can be refused before the file is sent on.
+        Says what it is and how big. The file follows in parts, each as big
+        as `sending.partSize` in the answer and the last as big as what is
+        left. One that no part has come of for a week is forgotten.
 
-        `202`, because there is no track yet: it is published once it has
-        been turned into what is streamed, or has failed with a reason, and
-        `GET /me/uploads` says which.
-
-        By invitation (ADR-0003). `mayUpload` there says who has one.
-      parameters:
-        - { name: title, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 300 } }
-        - name: artist
-          in: query
-          required: true
-          description: Found by name among uploaders' artists, or made.
-          schema: { type: string, minLength: 1, maxLength: 200 }
-        - name: album
-          in: query
-          description: With `position`, or neither, and then it is a single.
-          schema: { type: string, minLength: 1, maxLength: 300 }
-        - name: position
-          in: query
-          description: Its number on the album.
-          schema: { type: integer, minimum: 1, maximum: 100 }
-        - name: genre
-          in: query
-          description: Once for each, in the uploader's own words.
-          schema: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/GenreName' } }
+        By invitation (ADR-0003). `mayUpload` in `GET /me/uploads` says who has
+        one.
       requestBody:
         required: true
         content:
-          application/octet-stream: {}
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, artist, size]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 300 }
+                artist:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: Found by name among uploaders' artists, or made.
+                album:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+                  description: With `position`, or neither, and then it is a single.
+                position: { type: integer, minimum: 1, maximum: 100, description: Its number on the album. }
+                genres:
+                  type: array
+                  maxItems: 5
+                  items: { $ref: '#/components/schemas/GenreName' }
+                size: { type: integer, minimum: 1, description: 'Of the file, in bytes. Up to 512 MiB.' }
       responses:
-        '202':
-          description: Taken
+        '201':
+          description: Begun
           content:
             application/json: { schema: { $ref: '#/components/schemas/Upload' } }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '413': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /uploads/{uploadId}/parts/{number}:
+    put:
+      tags: [uploads]
+      summary: Send a part of the file
+      operationId: sendUploadPart
+      description: |
+        In any order, and as often as it takes: a part that is sent again
+        replaces itself. It is there whole or not at all, so what to do about a
+        connection that broke is to send that part again.
+
+        With the last one missing the answer says `received`, and the rest
+        happens without anybody: `GET /me/uploads` says what came of it. From
+        then on a part is `409`, and whoever did not hear the answer to the last
+        one learns from that that it arrived.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: number
+          in: path
+          required: true
+          description: From 1.
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        '200':
+          description: Arrived
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
 
   /uploads/{uploadId}:
@@ -894,6 +932,23 @@ paths:
         '404': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [uploads]
+      summary: Give up one that is not all there
+      operationId: discardUpload
+      description: |
+        What arrived of it is deleted. Once it is all there it is `409`, and
+        what can be done then is to withdraw the track.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Gone. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
 
   /me/uploads:
     get:
@@ -1169,6 +1224,7 @@ components:
             - search_unavailable
             - playing_elsewhere
             - not_published
+            - already_sent
 
     GenreName: { type: string, minLength: 1, maxLength: 60 }
 
@@ -1185,11 +1241,29 @@ components:
         album: { type: string, description: Absent for a single. }
         position: { type: integer, minimum: 1 }
         genres: { type: array, items: { $ref: '#/components/schemas/GenreName' } }
-        status: { type: string, enum: [received, transcoding, published, failed] }
+        status: { type: string, enum: [uploading, received, transcoding, published, failed] }
         failureReason: { type: string, description: 'For people, and there whenever `status` is `failed`.' }
         trackId: { type: string, format: uuid, description: There whenever `status` is `published`. }
         withdrawn: { type: boolean }
         createdAt: { type: string, format: date-time }
+        sending:
+          type: object
+          description: There while `status` is `uploading`.
+          required: [size, partSize, arrived]
+          properties:
+            size: { type: integer, minimum: 1 }
+            partSize: { type: integer, minimum: 1 }
+            arrived:
+              type: array
+              description: |
+                With checksums, so that whoever goes on can see that what they
+                have is the same file.
+              items:
+                type: object
+                required: [number, sha256]
+                properties:
+                  number: { type: integer, minimum: 1 }
+                  sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
 
     UploadPage:
       type: object

@@ -360,7 +360,7 @@ pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole
 pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
 pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
 pnpm --filter @earshot/web e2e:album    # an album, in its own order
-pnpm --filter @earshot/web e2e:upload   # a file sent, published, renamed and hidden
+pnpm --filter @earshot/web e2e:upload   # a file sent over a line that breaks, published, renamed and hidden
 pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```

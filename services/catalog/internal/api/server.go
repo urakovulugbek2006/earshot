@@ -49,6 +49,8 @@ type Server struct {
 
 	// Nobody, until it is said who.
 	Uploaders Uploaders
+
+	PartSize int64
 }
 
 // Uploaders is who may put music here. A list and not an account's own flag:
@@ -79,7 +81,7 @@ func ParseUploaders(s string) (Uploaders, error) {
 func (u Uploaders) Has(user uuid.UUID) bool { return u.everyone || u.among[user] }
 
 func New(s *store.Store, media storage.Store) *Server {
-	return &Server{store: s, media: media, Now: time.Now}
+	return &Server{store: s, media: media, Now: time.Now, PartSize: PartSize}
 }
 
 func (s *Server) Routes() *http.ServeMux {
@@ -91,6 +93,8 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /uploads", s.myUploads)
 	mux.HandleFunc("GET /uploads/{id}", s.getUpload)
 	mux.HandleFunc("PATCH /uploads/{id}", s.editUpload)
+	mux.HandleFunc("PUT /uploads/{id}/parts/{number}", s.addPart)
+	mux.HandleFunc("DELETE /uploads/{id}", s.discardUpload)
 
 	// The read path. Nothing here is per-user: the BFF authenticates and
 	// shapes, catalog answers what the catalogue contains.
@@ -151,9 +155,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // first can leave a row pointing at nothing, which is a worker that fails
 // forever on a file that was never there.
 //
-// Everything that can be refused is refused before the body is read. The BFF
-// waits to be asked for it (`Expect: 100-continue`), so a file nobody wants does
-// not cross the network to be told so.
+// Everything that can be refused is refused before the body is read.
+//
+// With a `size` there is no body: the file is going to come in parts, and that is
+// how the BFF sends every one. In one piece is for a terminal (docs/10).
 func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 	uploader, ok := who(w, r)
 	if !ok {
@@ -195,6 +200,20 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	size, inParts, ok := beginning(w, r)
+	if !ok {
+		return
+	}
+	if inParts {
+		upload, err := s.store.BeginUpload(r.Context(), uuid.NewString(), uploader.String(), title, artist, on, genres, size, s.PartSize)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "internal", "Could not record that")
+			return
+		}
+		writeJSON(w, http.StatusCreated, view(upload))
+		return
+	}
+
 	// What it claims to be is enough to refuse it on, and not enough to let it
 	// in on: the cap is on what is read as well.
 	if r.ContentLength > MaxUpload {
@@ -208,10 +227,7 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 	key := fmt.Sprintf("uploads/%s/%s/source", uploadID[:2], uploadID)
 
 	err := s.media.Put(r.Context(), key, "application/octet-stream", body)
-	// The server's deadline for answering counts from when the request began, and
-	// a phone is still sending by then. Without this its file is taken and it is
-	// told nothing, and so sends it again. A recorder in a test has no deadline.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
+	answerable(w)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -235,6 +251,14 @@ func (s *Server) createUpload(w http.ResponseWriter, r *http.Request) {
 	// the event when there is one to wait for.
 	w.Header().Set("Location", "/uploads/"+upload.ID)
 	writeJSON(w, http.StatusAccepted, view(upload))
+}
+
+// answerable moves the server's deadline for answering on. It counts from when
+// the request began, and a phone is still sending by then: without this its bytes
+// are taken and it is told nothing, and so sends them again. A recorder in a test
+// has no deadline.
+func answerable(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
 }
 
 func tooLarge(w http.ResponseWriter) {
@@ -346,10 +370,11 @@ func (s *Server) getUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 type claimView struct {
-	UploadID    string `json:"uploadId"`
-	OriginalKey string `json:"originalKey"`
-	Title       string `json:"title"`
-	ArtistName  string `json:"artistName"`
+	UploadID string `json:"uploadId"`
+	// One after the other they are the file.
+	OriginalKeys []string `json:"originalKeys"`
+	Title        string   `json:"title"`
+	ArtistName   string   `json:"artistName"`
 }
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
@@ -364,11 +389,20 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "internal", "Could not claim work")
 		return
 	}
+	keys := []string{upload.OriginalKey}
+	if upload.OriginalKey == "" {
+		// Nobody is told that it was claimed if this fails, and it is given out
+		// again when it looks abandoned.
+		if keys, err = s.store.PartKeys(r.Context(), upload.ID); err != nil {
+			fail(w, http.StatusInternalServerError, "internal", "Could not claim work")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, claimView{
-		UploadID:    upload.ID,
-		OriginalKey: upload.OriginalKey,
-		Title:       upload.Title,
-		ArtistName:  upload.ArtistName,
+		UploadID:     upload.ID,
+		OriginalKeys: keys,
+		Title:        upload.Title,
+		ArtistName:   upload.ArtistName,
 	})
 }
 
@@ -445,6 +479,14 @@ type uploadView struct {
 	TrackID       *string  `json:"trackId,omitempty"`
 	Withdrawn     bool     `json:"withdrawn"`
 	CreatedAt     string   `json:"createdAt"`
+
+	Sending *sendingView `json:"sending,omitempty"`
+}
+
+type sendingView struct {
+	Size     int64        `json:"size"`
+	PartSize int64        `json:"partSize"`
+	Arrived  []store.Part `json:"arrived"`
 }
 
 // view is deliberately narrower than the row. originalKey is a storage
@@ -457,6 +499,9 @@ func view(u store.Upload) uploadView {
 	}
 	if u.On != nil {
 		v.Album, v.Position = &u.On.Title, &u.On.Position
+	}
+	if u.Sending != nil {
+		v.Sending = (*sendingView)(u.Sending)
 	}
 	return v
 }

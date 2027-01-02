@@ -6,10 +6,19 @@ export type Upload = {
   album?: string;
   position?: number;
   genres: string[];
-  status: 'received' | 'transcoding' | 'published' | 'failed';
+  status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
   failureReason?: string;
   trackId?: string;
   withdrawn: boolean;
+  /** While it is `uploading`. */
+  sending?: Sending;
+};
+
+/** How far a file has come that is sent in parts. */
+export type Sending = {
+  size: number;
+  partSize: number;
+  arrived: { number: number; sha256: string }[];
 };
 
 export const MOST_GENRES = 5;
@@ -40,5 +49,77 @@ export function readAgain(had: readonly Upload[], top: readonly Upload[]): Uploa
 
 export function stateOf(u: Upload): string {
   if (u.status === 'published') return u.withdrawn ? 'Hidden' : 'Published';
-  return { received: 'Waiting', transcoding: 'Processing', failed: 'Failed' }[u.status];
+  return { uploading: 'Unfinished', received: 'Waiting', transcoding: 'Processing', failed: 'Failed' }[u.status];
+}
+
+const partOf = (file: Blob, { partSize }: Sending, number: number) =>
+  file.slice((number - 1) * partSize, number * partSize);
+
+export function shareThere({ size, partSize, arrived }: Sending): number {
+  const there = arrived.map(({ number }) => Math.min(partSize, size - (number - 1) * partSize));
+  return there.reduce((sum, bytes) => sum + bytes, 0) / size;
+}
+
+async function sha256(part: Blob): Promise<string | null> {
+  // Not there on a page that came over plain http, other than from localhost.
+  if (globalThis.crypto?.subtle === undefined) return null;
+  const sum = await crypto.subtle.digest('SHA-256', await part.arrayBuffer());
+  return Array.from(new Uint8Array(sum), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The parts that are not there, or are of something else. A song exported again
+ * has the same name and length, and half of each would be published as one.
+ */
+async function missingOf(file: Blob, sending: Sending): Promise<number[]> {
+  const sums = new Map(sending.arrived.map((p) => [p.number, p.sha256]));
+  const missing = [];
+  for (let n = 1; (n - 1) * sending.partSize < sending.size; n++) {
+    const there = sums.get(n);
+    if (there === undefined || there !== (await sha256(partOf(file, sending, n)))) missing.push(n);
+  }
+  return missing;
+}
+
+/** An answer that sending it again will not change. */
+export class Refused extends Error {}
+
+/**
+ * Sends what is missing, one part after the other, and a part that did not get
+ * there until it does. Two at once would only share the line between them, and
+ * the line is what is slow.
+ */
+export async function sendParts(
+  file: Blob,
+  sending: Sending,
+  how: {
+    put: (number: number, part: Blob, onSent: (share: number) => void) => Promise<Response>;
+    onShare: (share: number) => void;
+    /** Before the next try, after so many that failed. */
+    pause: (tries: number) => Promise<void>;
+    signal: AbortSignal;
+  }
+): Promise<void> {
+  const missing = await missingOf(file, sending);
+  let there = sending.size - missing.reduce((sum, n) => sum + partOf(file, sending, n).size, 0);
+  for (const number of missing) {
+    const part = partOf(file, sending, number);
+    for (let tries = 0; ; tries++) {
+      how.signal.throwIfAborted();
+      how.onShare(there / sending.size);
+      const res = await how
+        .put(number, part, (sent) => how.onShare((there + sent * part.size) / sending.size))
+        .catch(() => null);
+      if (res?.ok) break;
+      // All of it is there: the last part arrived, and the answer to it did not.
+      if (res?.status === 409) return;
+      if (res && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        const problem = (await res.json().catch(() => ({}))) as { title?: string };
+        throw new Refused(problem.title ?? 'That did not work.');
+      }
+      how.signal.throwIfAborted();
+      await how.pause(tries);
+    }
+    there += part.size;
+  }
 }

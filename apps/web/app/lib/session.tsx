@@ -64,14 +64,17 @@ type Ctx = {
   signOut(): Promise<void>;
   /** Calls the API with the access token, refreshing once if it has expired. */
   authedFetch(path: string, init?: RequestInit): Promise<Response>;
-  /** POSTs a file, saying as it goes what share of it has gone. */
-  sendFile(path: string, file: Blob, onSent: (share: number) => void): Promise<Response>;
+  /** PUTs a piece of a file, saying as it goes what share of it has gone. */
+  sendPart(path: string, part: Blob, on: { onSent: (share: number) => void; signal: AbortSignal }): Promise<Response>;
 };
 
 const SessionContext = createContext<Ctx | null>(null);
 
 /** Same origin: next.config.ts rewrites /api/v1 to the BFF, so the cookie just works. */
 const API = '/api/v1';
+
+/** How long a part that is being sent may make no progress. */
+const SILENCE = 30_000;
 
 export async function readProblem(res: Response): Promise<Problem> {
   try {
@@ -170,24 +173,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [refresh, forget]
   );
 
-  const sendFile = useCallback(
-    async (path: string, file: Blob, onSent: (share: number) => void) => {
-      // Before, and not after a 401 like everything else: after, the whole file
-      // has gone for nothing and goes again.
+  const sendPart = useCallback<Ctx['sendPart']>(
+    async (path, part, { onSent, signal }) => {
+      // Not fetch, which does not say how much of a body has gone.
+      const send = () =>
+        new Promise<Response>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          // A phone that leaves the house keeps its connection open and hears
+          // nothing on it, for minutes. This is when to believe that it is gone.
+          let silence: ReturnType<typeof setTimeout>;
+          const heard = () => {
+            clearTimeout(silence);
+            silence = setTimeout(() => xhr.abort(), SILENCE);
+          };
+          const abort = () => xhr.abort();
+          xhr.open('PUT', `${API}${path}`);
+          xhr.setRequestHeader('authorization', `Bearer ${token.current}`);
+          xhr.upload.onprogress = (e) => {
+            heard();
+            onSent(e.loaded / e.total);
+          };
+          xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status }));
+          xhr.onerror = xhr.onabort = () => reject(new Error('the connection was lost'));
+          xhr.onloadend = () => {
+            clearTimeout(silence);
+            signal.removeEventListener('abort', abort);
+          };
+          signal.addEventListener('abort', abort);
+          heard();
+          xhr.send(part);
+        });
+
+      const first = await send();
+      if (first.status !== 401) return first;
       if (!(await refresh())) {
         forget();
-        return new Response(null, { status: 401 });
+        return first;
       }
-      // Not fetch, which does not say how much of a body has gone.
-      return new Promise<Response>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${API}${path}`);
-        xhr.setRequestHeader('authorization', `Bearer ${token.current}`);
-        xhr.upload.onprogress = (e) => onSent(e.loaded / e.total);
-        xhr.onload = () => resolve(new Response(xhr.responseText, { status: xhr.status }));
-        xhr.onerror = () => reject(new Error('the connection was lost'));
-        xhr.send(file);
-      });
+      return send();
     },
     [refresh, forget]
   );
@@ -225,9 +248,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       },
 
       authedFetch,
-      sendFile,
+      sendPart,
     }),
-    [state, open, forget, authedFetch, sendFile]
+    [state, open, forget, authedFetch, sendPart]
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

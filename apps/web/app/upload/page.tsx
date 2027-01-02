@@ -7,6 +7,7 @@ import { Button, Field, Label, Panel } from '@earshot/ui';
 
 import type { Page } from '../lib/library';
 import { PagedList } from '../lib/paged-list';
+import { useSender } from '../lib/sender';
 import { readProblem, useSession } from '../lib/session';
 import {
   genresIn,
@@ -14,7 +15,9 @@ import {
   MOST_BYTES,
   MOST_GENRES,
   readAgain,
+  shareThere,
   stateOf,
+  type Sending,
   type Upload,
 } from '../lib/uploads';
 
@@ -51,7 +54,11 @@ export default function UploadPage() {
 
 function Mine() {
   const { authedFetch } = useSession();
-  const [items, setItems] = useState<Upload[] | null>(null);
+  const { now, sent } = useSender();
+  const [read, setItems] = useState<Upload[] | null>(null);
+  // Or it would be unfinished again, and empty, until the list has been read.
+  const items =
+    read?.map((u) => (u.id === sent?.id && u.status === 'uploading' ? sent : u)) ?? null;
   const [cursor, setCursor] = useState<string | null>(null);
   const [mayUpload, setMayUpload] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -79,7 +86,8 @@ function Mine() {
     },
     [authedFetch]
   );
-  useEffect(() => void load(null), [load]);
+  // Again when one starts or ends: how far it came is on the list.
+  useEffect(() => void load(null), [load, now?.id]);
 
   // Asked about while there is something to hear of, and only then. Further down
   // than what is read again there is nothing to hear.
@@ -93,7 +101,7 @@ function Mine() {
   return (
     <div className="grid gap-6">
       {mayUpload ? (
-        <NewUpload onSent={(upload) => setItems((had) => readAgain(had ?? [], [upload]))} />
+        <NewUpload onBegun={(upload) => setItems((had) => readAgain(had ?? [], [upload]))} />
       ) : (
         items !== null && (
           <Panel title="New track">
@@ -116,6 +124,7 @@ function Mine() {
               onChanged={(now) =>
                 setItems((had) => had?.map((u) => (u.id === now.id ? now : u)) ?? null)
               }
+              onGone={() => setItems((had) => had?.filter((u) => u.id !== upload.id) ?? null)}
             />
           ))}
         </PagedList>
@@ -124,70 +133,66 @@ function Mine() {
   );
 }
 
-function NewUpload({ onSent }: { onSent: (upload: Upload) => void }) {
-  const { sendFile } = useSession();
+function NewUpload({ onBegun }: { onBegun: (upload: Upload) => void }) {
+  const { authedFetch } = useSession();
+  const { now, send } = useSender();
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [album, setAlbum] = useState('');
   const [position, setPosition] = useState('1');
   const [genres, setGenres] = useState('');
-  const [sent, setSent] = useState<number | null>(null);
-  const [said, setSaid] = useState<{ tone: 'error' | 'muted'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
 
-  const busy = sent !== null;
-  useEffect(() => {
-    if (!busy) return;
-    const stay = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', stay);
-    return () => window.removeEventListener('beforeunload', stay);
-  }, [busy]);
-
-  async function send(e: FormEvent) {
+  async function begin(e: FormEvent) {
     e.preventDefault();
     const file = picker.current?.files?.[0];
-    if (file === undefined || busy) return;
-    if (file.size > MOST_BYTES) {
-      setSaid({ tone: 'error', text: 'That file is too large.' });
+    if (file === undefined || busy || now !== null) return;
+    if (file.size === 0 || file.size > MOST_BYTES) {
+      setError(file.size === 0 ? 'That file is empty.' : 'That file is too large.');
       return;
     }
     const named = genresIn(genres);
     if (named.length > MOST_GENRES) {
-      setSaid({ tone: 'error', text: `A track has up to ${MOST_GENRES} genres.` });
+      setError(`A track has up to ${MOST_GENRES} genres.`);
       return;
     }
-    const about = new URLSearchParams({ title, artist });
-    if (album.trim() !== '') {
-      about.set('album', album);
-      about.set('position', position);
-    }
-    for (const genre of named) about.append('genre', genre);
-
-    setSaid(null);
-    setSent(0);
+    setError(null);
+    setBusy(true);
     try {
-      const res = await sendFile(`/uploads?${about}`, file, setSent);
+      const res = await authedFetch('/uploads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          artist,
+          genres: named,
+          size: file.size,
+          ...(album.trim() === '' ? {} : { album, position: Number(position) }),
+        }),
+      });
       if (!res.ok) {
-        setSaid({ tone: 'error', text: (await readProblem(res)).title ?? 'That did not work.' });
+        setError((await readProblem(res)).title ?? 'That did not work.');
         return;
       }
-      onSent((await res.json()) as Upload);
-      setSaid({ tone: 'muted', text: `${title.trim()} has been sent. What becomes of it is said below.` });
+      const upload = (await res.json()) as Upload;
+      onBegun(upload);
+      send(upload, file);
       // What the next track of the same album would have again is left.
       setTitle('');
       setPosition(String(Number(position) + 1));
       if (picker.current) picker.current.value = '';
     } catch {
-      setSaid({ tone: 'error', text: 'The connection was lost. Nothing was kept, so send it again.' });
+      setError('Could not reach Earshot. Nothing was sent.');
     } finally {
-      setSent(null);
+      setBusy(false);
     }
   }
 
-  const percent = Math.round((sent ?? 0) * 100);
   return (
     <Panel title="New track">
-      <form onSubmit={send} className="p-4">
+      <form onSubmit={begin} className="p-4">
         <fieldset disabled={busy} className="grid gap-3 disabled:opacity-60">
           <div>
             <label htmlFor="file" className="mb-1.5 block">
@@ -249,27 +254,17 @@ function NewUpload({ onSent }: { onSent: (upload: Upload) => void }) {
           <Genres value={genres} onChange={setGenres} id="genres" />
         </fieldset>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="accent" disabled={busy}>
+          <Button type="submit" variant="accent" disabled={busy || now !== null}>
             Upload
           </Button>
-          {busy && (
-            <>
-              <progress
-                aria-label="Sent"
-                max={100}
-                value={percent}
-                className="h-1.5 min-w-0 flex-1 accent-accent"
-              />
-              <span className="font-mono text-[11px] tabular-nums text-muted">{percent}%</span>
-            </>
-          )}
-          {said !== null && (
-            <p
-              role={said.tone === 'error' ? 'alert' : 'status'}
-              className={`min-w-0 flex-1 text-[11.5px] ${said.tone === 'error' ? 'text-error' : 'text-muted'}`}
-            >
-              {said.text}
+          {error !== null ? (
+            <p role="alert" className="min-w-0 flex-1 text-[11.5px] text-error">
+              {error}
             </p>
+          ) : (
+            now !== null && (
+              <p className="min-w-0 flex-1 text-[11.5px] text-muted">One at a time. The next can go when this one is there.</p>
+            )
           )}
         </div>
       </form>
@@ -291,8 +286,17 @@ function Genres({ id, value, onChange }: { id: string; value: string; onChange: 
   );
 }
 
-function UploadRow({ upload, onChanged }: { upload: Upload; onChanged: (now: Upload) => void }) {
+function UploadRow({
+  upload,
+  onChanged,
+  onGone,
+}: {
+  upload: Upload;
+  onChanged: (now: Upload) => void;
+  onGone: () => void;
+}) {
   const { authedFetch } = useSession();
+  const { now } = useSender();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [genres, setGenres] = useState('');
@@ -346,7 +350,7 @@ function UploadRow({ upload, onChanged }: { upload: Upload; onChanged: (now: Upl
               .join(' · ')}
           </p>
         </div>
-        <Label>{stateOf(upload)}</Label>
+        <Label>{now?.id === upload.id ? 'Sending' : stateOf(upload)}</Label>
         {upload.status === 'published' && (
           <Button
             variant="quiet"
@@ -360,6 +364,9 @@ function UploadRow({ upload, onChanged }: { upload: Upload; onChanged: (now: Upl
           </Button>
         )}
       </div>
+      {upload.sending !== undefined && (
+        <Unfinished upload={upload} sending={upload.sending} onGone={onGone} />
+      )}
       {upload.failureReason !== undefined && (
         <p className="mt-1 text-[11.5px] text-error">{upload.failureReason}</p>
       )}
@@ -407,5 +414,99 @@ function UploadRow({ upload, onChanged }: { upload: Upload; onChanged: (now: Upl
         </p>
       )}
     </li>
+  );
+}
+
+function Unfinished({
+  upload,
+  sending,
+  onGone,
+}: {
+  upload: Upload;
+  sending: Sending;
+  onGone: () => void;
+}) {
+  const { authedFetch } = useSession();
+  const { now, trouble, send, stop } = useSender();
+  const [error, setError] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const going = now?.id === upload.id ? now : null;
+  const percent = Math.floor((going?.share ?? shareThere(sending)) * 100);
+  const wrong = error ?? (trouble?.id === upload.id ? trouble.text : null);
+
+  function goOn(file: File | undefined) {
+    if (file === undefined) return;
+    if (file.size !== sending.size) {
+      setError('That is another file. This one goes on with the file it was begun with.');
+      return;
+    }
+    setError(null);
+    send(upload, file);
+  }
+
+  async function discard() {
+    setError(null);
+    try {
+      const res = await authedFetch(`/uploads/${upload.id}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw new Error(String(res.status));
+      // After, since the list is read again when it stops, and would have it.
+      stop(upload.id);
+      onGone();
+    } catch {
+      setError('That was not discarded.');
+    }
+  }
+
+  return (
+    <>
+      <div className="mt-2 flex items-center gap-3">
+        <progress
+          aria-label={`Sent of ${upload.title}`}
+          max={100}
+          value={percent}
+          className="h-1.5 min-w-0 flex-1 appearance-none overflow-hidden rounded-full border-0 bg-base [&::-moz-progress-bar]:bg-accent [&::-webkit-progress-bar]:bg-base [&::-webkit-progress-value]:bg-accent"
+        />
+        <span className="font-mono text-[11px] tabular-nums text-muted">{percent}%</span>
+        {going === null && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              hidden
+              aria-label={`The file of ${upload.title}`}
+              onChange={(e) => {
+                goOn(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-label={`Go on with ${upload.title}`}
+              disabled={now !== null}
+              onClick={() => picker.current?.click()}
+            >
+              Go on
+            </Button>
+          </>
+        )}
+        <Button variant="quiet" size="sm" aria-label={`Discard ${upload.title}`} onClick={discard}>
+          Discard
+        </Button>
+      </div>
+      {wrong !== null ? (
+        <p role="alert" className="mt-1 text-[11.5px] text-error">
+          {wrong}
+        </p>
+      ) : (
+        (going === null || going.waiting) && (
+          <p className="mt-1 text-[11px] leading-snug text-muted">
+            {going === null
+              ? 'Choose the same file again, and it goes on from here.'
+              : 'Interrupted. It goes on by itself.'}
+          </p>
+        )
+      )}
+    </>
   );
 }

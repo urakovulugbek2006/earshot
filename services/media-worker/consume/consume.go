@@ -29,10 +29,11 @@ import (
 )
 
 type Work struct {
-	UploadID    string `json:"uploadId"`
-	OriginalKey string `json:"originalKey"`
-	Title       string `json:"title"`
-	ArtistName  string `json:"artistName"`
+	UploadID string `json:"uploadId"`
+	// Where the file is, in as many pieces as it was sent in.
+	OriginalKeys []string `json:"originalKeys"`
+	Title        string   `json:"title"`
+	ArtistName   string   `json:"artistName"`
 }
 
 type rendition struct {
@@ -127,7 +128,7 @@ func (w *Worker) Do(ctx context.Context, work Work) error {
 func (w *Worker) process(ctx context.Context, work Work) (string, error) {
 	// ffmpeg reads files, not readers, so the source comes down to disk
 	// first. It goes away whatever happens next.
-	local, cleanup, err := w.fetch(ctx, work.OriginalKey)
+	local, cleanup, err := w.fetch(ctx, work.OriginalKeys)
 	if err != nil {
 		return "", fmt.Errorf("fetching the upload: %w", err)
 	}
@@ -172,13 +173,7 @@ func (w *Worker) process(ctx context.Context, work Work) (string, error) {
 	return trackID, nil
 }
 
-func (w *Worker) fetch(ctx context.Context, key string) (string, func(), error) {
-	rc, err := w.Store.Get(ctx, key)
-	if err != nil {
-		return "", nil, err
-	}
-	defer rc.Close()
-
+func (w *Worker) fetch(ctx context.Context, keys []string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "earshot-source-*")
 	if err != nil {
 		return "", nil, err
@@ -191,16 +186,28 @@ func (w *Worker) fetch(ctx context.Context, key string) (string, func(), error) 
 		cleanup()
 		return "", nil, err
 	}
-	if _, err := io.Copy(f, rc); err != nil {
-		_ = f.Close()
-		cleanup()
-		return "", nil, err
+	for _, key := range keys {
+		if err := w.append(ctx, f, key); err != nil {
+			_ = f.Close()
+			cleanup()
+			return "", nil, err
+		}
 	}
 	if err := f.Close(); err != nil {
 		cleanup()
 		return "", nil, err
 	}
 	return path, cleanup, nil
+}
+
+func (w *Worker) append(ctx context.Context, to io.Writer, key string) error {
+	rc, err := w.Store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(to, rc)
+	return err
 }
 
 func (w *Worker) claim(ctx context.Context) (Work, bool, error) {

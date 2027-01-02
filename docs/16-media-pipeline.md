@@ -177,9 +177,14 @@ names a row that rolled back.
 The size cap is applied **while reading**, not after. `Content-Length` is a
 claim; the reader stops at the limit either way.
 
-From outside it is `POST /api/v1/uploads` on the BFF, and the page that uses it is
-`/upload`. Who may is `UPLOADERS`, and why it goes this way is
-[ADR-0032](adr/0032-a-file-goes-through-the-bff.md).
+That is a file in one request, which is how a terminal sends one. **From outside
+it comes in parts**: `POST /api/v1/uploads` on the BFF says what it is and how big,
+and `PUT /api/v1/uploads/{id}/parts/{n}` brings five megabytes of it at a time. A
+connection that breaks costs the part that was on its way. The server says which
+parts it has and what their checksums are, and the page `/upload` sends the rest,
+by itself or after somebody has chosen the file again. Why it goes this way is
+[ADR-0032](adr/0032-a-file-goes-through-the-bff.md) and
+[ADR-0033](adr/0033-a-file-comes-in-parts.md). Who may is `UPLOADERS`.
 
 One thing worth copying elsewhere: **the storage key contains the row's id.**
 The first version generated a uuid for the key and let Postgres generate
@@ -196,6 +201,9 @@ the morning, so there is now one id and a test that says so.
 | A body over the cap is refused and nothing is kept | Go test asserting zero rows afterwards |
 | A failed upload cannot be recorded without a reason | Go test: the check constraint refuses it |
 | A file that takes longer than the server's patience is still answered | Go test with a slow body, and 200 MB in 40 s through Next, the BFF and catalogd |
+| Parts in any order, one of them wrong at first, are the file that was sent | Go test: cut up, sent backwards, and published by the real worker |
+| The last two parts at once make it work once | Go test, twenty rounds, counting the events |
+| A line that breaks costs one part, and a page that is closed no more | Chromium, taken offline and reloaded in the third part of three |
 | A sender who goes away in the middle leaves nothing behind | TypeScript test over real sockets: the connection onwards breaks and does not end |
 
 ## Part 8 — publishing

@@ -11,7 +11,6 @@
 import { request } from 'node:http';
 import { json } from 'node:stream/consumers';
 import type { Readable } from 'node:stream';
-import { finished } from 'node:stream/promises';
 
 import type { Answer } from './identity-client.ts';
 
@@ -69,17 +68,29 @@ export type Upload = {
   album?: string;
   position?: number;
   genres: string[];
-  status: 'received' | 'transcoding' | 'published' | 'failed';
+  status: 'uploading' | 'received' | 'transcoding' | 'published' | 'failed';
   failureReason?: string;
   trackId?: string;
   withdrawn: boolean;
   createdAt: string;
+  /** While it is `uploading`. */
+  sending?: { size: number; partSize: number; arrived: { number: number; sha256: string }[] };
 };
 export type UploadPage = { items: Upload[]; nextCursor: string | null; mayUpload: boolean };
 
-export type Sent = {
+export type NewUpload = {
+  title: string;
+  artist: string;
+  album?: string;
+  position?: number;
+  genres?: string[];
+  size: number;
+};
+
+export type SentPart = {
   userId: string;
-  about: { title: string; artist: string; album?: string; position?: number; genre?: string[] };
+  uploadId: string;
+  number: string;
   file: Readable;
   /** As the sender gives it. Catalog counts for itself. */
   length: string | undefined;
@@ -102,54 +113,50 @@ export interface CatalogClient {
   search(query: SearchQuery): Promise<Answer<CatalogFound>>;
   /** Newest first, and whether they may send any more. */
   uploads(userId: string, query: { cursor?: string; limit?: number }): Promise<Answer<UploadPage>>;
-  upload(sent: Sent): Promise<Answer<Upload>>;
+  beginUpload(userId: string, about: NewUpload): Promise<Answer<Upload>>;
+  /** With the last of them, it is on its way to being a track. */
+  sendPart(part: SentPart): Promise<Answer<Upload>>;
+  /** Only while it is not all there. */
+  discardUpload(userId: string, uploadId: string): Promise<Answer<null>>;
   editUpload(userId: string, uploadId: string, changes: object): Promise<Answer<Upload>>;
   track(trackId: string): Promise<Answer<Track>>;
   playback(trackId: string): Promise<Answer<PlaybackTicket>>;
 }
 
 /**
- * Passes a file on as it comes in.
+ * Passes a part of a file on as it comes in.
  *
  * Not `fetch`, for the sake of one header. With `Expect: 100-continue` catalog
- * is asked first and the file goes only once it says go on, so one it refuses
- * (too large, nobody invited them) is never sent to it.
+ * is asked first and the part goes only once it says go on, so one it refuses is
+ * never sent to it.
  */
-function passOn(baseUrl: string, { userId, about, file, length }: Sent, idleMs: number): Promise<Answer<Upload>> {
-  const query = new URLSearchParams();
-  for (const [name, said] of Object.entries(about)) {
-    for (const one of [said].flat()) query.append(name, String(one));
-  }
+function passOn(to: URL, { userId, file, length }: SentPart, idleMs: number): Promise<Answer<Upload>> {
   return new Promise((resolve, reject) => {
-    const to = request(new URL(`/uploads?${query}`, baseUrl), {
-      method: 'POST',
+    const onward = request(to, {
+      method: 'PUT',
       headers: {
         'x-earshot-user': userId,
         expect: '100-continue',
         ...(length === undefined ? {} : { 'content-length': length }),
       },
-      // Of silence, and not in all: a file takes as long as the phone it is on.
+      // Of silence, and not in all: a part takes as long as the phone it is on.
       timeout: idleMs,
     });
-    // Whatever is left of it is read and dropped, and answered only then. An
-    // answer in the middle closes the connection on somebody who is still
-    // sending, and all that they see is that it broke.
-    const noMore = () => {
-      file.unpipe(to);
-      file.resume();
-      return finished(file, { signal: AbortSignal.timeout(idleMs) }).catch(() => {});
-    };
     const goneAway = () => {
-      if (!file.readableEnded) to.destroy(new Error('whoever was sending it went away'));
+      if (!file.readableEnded) onward.destroy(new Error('whoever was sending it went away'));
     };
     file.once('error', goneAway);
     file.once('close', goneAway);
-    to.once('continue', () => file.pipe(to));
-    to.once('timeout', () => to.destroy(new Error('catalog-svc went quiet')));
-    to.on('error', (err) => void noMore().then(() => reject(err)));
-    to.once('response', async (res) => {
-      const [body] = await Promise.all([json(res).catch(() => null), noMore()]);
-      if (!to.writableFinished) to.destroy();
+    onward.once('continue', () => file.pipe(onward));
+    onward.once('timeout', () => onward.destroy(new Error('catalog-svc went quiet')));
+    onward.on('error', (err) => {
+      file.unpipe(onward);
+      reject(err);
+    });
+    onward.once('response', async (res) => {
+      file.unpipe(onward);
+      const body = await json(res).catch(() => null);
+      if (!onward.writableFinished) onward.destroy();
       const status = res.statusCode ?? 502;
       resolve(
         status < 300 ? { ok: true, status, body: body as Upload } : { ok: false, status, problem: body }
@@ -163,10 +170,11 @@ export function httpCatalogClient(
   timeoutMs = 2000,
   uploadIdleMs = 60_000
 ): CatalogClient {
-  const call = async <T>(path: string, asked: { userId?: string; change?: object } = {}): Promise<Answer<T>> => {
+  const call = async <T>(path: string, asked: { userId?: string; method?: 'POST' | 'DELETE'; change?: object } = {}): Promise<Answer<T>> => {
     // Every call bounded. A BFF that waits forever takes the whole site down
     // with one slow dependency (docs/11-networking.md, Part 5).
     const res = await fetch(new URL(path, baseUrl), {
+      ...(asked.method === undefined ? {} : { method: asked.method }),
       ...(asked.change === undefined ? {} : { method: 'PATCH', body: JSON.stringify(asked.change) }),
       headers: {
         accept: 'application/json',
@@ -212,7 +220,20 @@ export function httpCatalogClient(
       return call<CatalogFound>(`/search?${query}`);
     },
     uploads: (userId, query) => paged<UploadPage>('/uploads', query, userId),
-    upload: (sent) => passOn(baseUrl, sent, uploadIdleMs),
+    beginUpload: (userId, { genres, ...about }) => {
+      const query = new URLSearchParams();
+      for (const [name, said] of Object.entries(about)) query.append(name, String(said));
+      for (const genre of genres ?? []) query.append('genre', genre);
+      return call(`/uploads?${query}`, { userId, method: 'POST' });
+    },
+    sendPart: (part) =>
+      passOn(
+        new URL(`/uploads/${encodeURIComponent(part.uploadId)}/parts/${encodeURIComponent(part.number)}`, baseUrl),
+        part,
+        uploadIdleMs
+      ),
+    discardUpload: (userId, uploadId) =>
+      call(`/uploads/${encodeURIComponent(uploadId)}`, { userId, method: 'DELETE' }),
     editUpload: (userId, uploadId, change) =>
       call(`/uploads/${encodeURIComponent(uploadId)}`, { userId, change }),
     track: (trackId) => call<Track>(`/tracks/${encodeURIComponent(trackId)}`),

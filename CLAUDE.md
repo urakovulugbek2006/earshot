@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 32 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 33 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -82,8 +82,9 @@ pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
                          # artist, named differently
 pnpm e2e:queue           # a queue, carried on with on another device
 pnpm e2e:album           # needs the album that docs/10 tells how to upload
-pnpm e2e:upload          # a file sent, published, renamed, hidden; brings its
-                         # own music, needs UPLOADERS=*
+pnpm e2e:upload          # a file sent, over a line that breaks too, published,
+                         # renamed, hidden; brings its own music, needs
+                         # UPLOADERS=*
 pnpm e2e:plays           # how often a track was played; nobody else may be
                          # playing it, so not at the same time as e2e:room
 pnpm e2e:search          # needs MEILI_URL, and the same two tracks,
@@ -149,7 +150,7 @@ playlists; artist pages and following; search; the queue, shuffle, repeat,
 cross-device resume and recently played; album pages, with an upload saying
 which album it is on; how often a track was played, alone or in a room; and
 genres, to narrow the catalogue and a search to; and a page to upload from, and
-to rename, retag and hide what one uploaded. Not built: the production
-deployment, a review queue, licences and resumable uploads. The current edge of
-the work is at the end of
+to rename, retag and hide what one uploaded, which goes on where it was when the
+connection breaks. Not built: the production deployment, a review queue and
+licences. The current edge of the work is at the end of
 `docs/04-listening-rooms-design.md`.

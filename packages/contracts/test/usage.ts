@@ -35,6 +35,7 @@ type Code = Schemas['Problem']['code'];
 const describeFailure = (code: Code): string => {
   switch (code) {
     case 'not_published': return 'still being processed';
+    case 'already_sent': return 'all of it is here already';
     case 'email_taken': return 'that address already has an account';
     case 'invalid_credentials': return 'wrong email or password';
     case 'session_expired': return 'signed out — sign in again';

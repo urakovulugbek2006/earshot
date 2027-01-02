@@ -1,6 +1,7 @@
 /**
- * A file sent from a browser, and the track it becomes: published, renamed,
- * hidden and shown again.
+ * A file sent from a browser, over a line that breaks and from a page that is
+ * closed halfway, and the track it becomes: published, renamed, hidden and shown
+ * again.
  *
  * Usage: the whole stack must be up, worker and search engine included, with
  * UPLOADERS letting anybody in. It leaves its track hidden.
@@ -122,7 +123,7 @@ try {
   const sent = await page.evaluate(() => window.sent);
   check(
     sent.some((v) => v > 0 && v < 100) && sent.every((v, i) => i === 0 || v >= sent[i - 1]),
-    'it says how much of it has gone'
+    `it says how much of it has gone (${[...new Set(sent)]})`
   );
   await shot('60-sent');
   await row(DRAFT).getByText('Published').waitFor({ timeout: 60000 });
@@ -176,7 +177,86 @@ try {
   check(await inTheCatalogue(), 'shown again, it is back');
   await setShown('Hide', 'Hidden');
 
-  console.log('5. it is nobody else’s');
+  console.log('5. the line breaks, and the page is closed');
+  // Three parts of five megabytes, and two seconds for each.
+  const LONG = `Uzun ${stamp}`;
+  const song = { name: 'uzun.wav', mimeType: 'audio/wav', buffer: wav(120) };
+  const tried = [];
+  const arrived = [];
+  const partOf = (r) => /\/parts\/(\d+)$/.exec(r.url())?.[1];
+  page.on('request', (r) => partOf(r) && tried.push(partOf(r)));
+  page.on('response', (r) => r.ok() && partOf(r.request()) && arrived.push(partOf(r.request())));
+  page.on('dialog', (d) => void d.accept());
+  const until = async (so) => {
+    for (let i = 0; i < 300 && !so(); i++) await page.waitForTimeout(50);
+    check(so(), `got as far as it should (tried ${tried}, arrived ${arrived})`);
+  };
+  // The token runs out with the first of them.
+  await page.route('**/parts/1', (route) =>
+    route.fulfill({ status: 401, contentType: 'application/problem+json', body: '{"code":"session_expired"}' }), { times: 1 });
+  await upstream(2_500_000);
+  await page.getByLabel('File').setInputFiles(song);
+  await page.getByLabel('Title').fill(LONG);
+  await page.getByLabel('Artist').fill(ARTIST);
+  await button('Upload').click();
+  await row(LONG).getByText('Sending').waitFor();
+  await link('Catalogue').click();
+  await page.getByLabel('Genre').waitFor();
+  await until(() => arrived.length === 1 && tried.length === 3);
+  check(true, 'it goes on while its sender is on another page');
+
+  const connected = (on) =>
+    cdp.send('Network.emulateNetworkConditions', { offline: !on, latency: 0, downloadThroughput: -1, uploadThroughput: 2_500_000 });
+  await link('Library').click();
+  await link('Upload').click();
+  await row(LONG).getByText('Sending').waitFor();
+  await connected(false);
+  await row(LONG).getByText('It goes on by itself').waitFor();
+  await shot('63-interrupted');
+  await connected(true);
+  await until(() => arrived.length === 2);
+  check(arrived.join() === '1,2', 'the line breaks, and it goes on by itself with the part that was lost');
+
+  await page.reload();
+  await row(LONG).getByText('Unfinished').waitFor();
+  const there = Number(await row(LONG).getByRole('progressbar').getAttribute('value'));
+  check(there > 90 && there < 100, `after a reload it says how much is there (${there}%)`);
+  await shot('64-unfinished');
+  const again = page.getByLabel(`The file of ${LONG}`);
+  await again.setInputFiles({ ...song, buffer: wav(119) });
+  await row(LONG).getByText('That is another file').waitFor();
+  check(true, 'another file is turned away');
+  const before = tried.length;
+  await again.setInputFiles(song);
+  await row(LONG).getByText('Published').waitFor({ timeout: 60000 });
+  check(tried.slice(before).join() === '3', `and the right one goes on from there (sent ${tried.slice(before)})`);
+  await searchFinds(LONG, LONG, true);
+  const mine = await page.request.get(`${BASE}/api/v1/search?q=${encodeURIComponent(LONG)}`).then((r) => r.json());
+  check(mine.tracks[0]?.durationMs === 120000, `as long as the file was (${mine.tracks[0]?.durationMs} ms)`);
+
+  // A line that is not broken but dead: nothing comes back, and nobody says so.
+  await page.clock.install();
+  await page.reload();
+  await page.route('**/parts/1', () => {}, { times: 1 });
+  await page.getByLabel('File').setInputFiles(song);
+  await page.getByLabel('Title').fill('Changed my mind');
+  await page.getByLabel('Artist').fill(ARTIST);
+  await button('Upload').click();
+  await row('Changed my mind').getByText('Sending').waitFor();
+  await page.clock.fastForward(31_000);
+  await row('Changed my mind').getByText('It goes on by itself').waitFor();
+  check(true, 'half a minute of silence counts as a break');
+  await button('Discard Changed my mind').click();
+  await row('Changed my mind').waitFor({ state: 'detached' });
+  await upstream(-1);
+  await page.reload();
+  await row(LONG).waitFor();
+  check((await row('Changed my mind').count()) === 0, 'one that is discarded is gone');
+  await button(`Edit ${LONG}`).click();
+  await button('Hide').click();
+  await row(LONG).getByText('Hidden', { exact: true }).waitFor();
+
+  console.log('6. it is nobody else’s');
   await arrive('other');
   await page.goto(`${BASE}/upload`);
   await page.getByText('Nothing yet.', { exact: true }).waitFor();

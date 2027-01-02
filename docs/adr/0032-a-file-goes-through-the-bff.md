@@ -68,17 +68,16 @@ taken and its sender got no answer.
 
 ## Consequences
 
-- **A dropped connection starts the file again.** docs/08 has resumable uploads as
-  a must, and they are not built. They come with B.
+- A dropped connection started the file again, until
+  [ADR-0033](0033-a-file-comes-in-parts.md).
 - Nobody confirms that the music is theirs, and no track says its licence.
   ADR-0003 calls both non-negotiable before this is open to people we do not know.
 - Hiding a track does not stop whoever is listening to it: a ticket lives for up
   to seven hours and is not asked about again. Nor does it delete the file.
-- **A file has five minutes to get here.** `next start` passes `/api` on to the
+- **A request has five minutes to get here.** `next start` passes `/api` on to the
   BFF, and Node's server under it ends any request at 300 s: measured, a 408 after
-  303 s. That is 40 MB at 1.1 Mbit/s, which a bad phone connection does not have.
-  Next has no setting for it. In production `/api` should go to the BFF without
-  passing through Next; what is left then is catalogd's ten minutes.
+  303 s. Next has no setting for it. For a whole file that was too little, and for
+  a part of one (ADR-0033) it is enough.
 
 **What would change this decision:** object storage, for how the file gets in. An
 administrator, for who may.

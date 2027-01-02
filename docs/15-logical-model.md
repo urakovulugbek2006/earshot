@@ -169,14 +169,20 @@ afterwards, and set or clear `withdrawn_at`
 |---|---|---|---|
 | `id` | uuid | no | |
 | `uploaded_by` | uuid | no | a user id **with no foreign key** — Part 3 |
-| `original_key` | text | no | |
+| `original_key` | text | yes | where the file is, if it came in one piece. By check, this or the next two |
+| `size_bytes`, `part_bytes` | bigint, integer | yes | of the file, and of each of its parts but the last |
 | `title`, `artist_name` | text | yes | as the uploader said them with the file, checked at the endpoint. Once there is a track, what it is called is the track's |
 | `album_title`, `album_position` | text, integer | yes | both or neither, by check. Neither is a single |
 | `genres` | text[] | no | as the uploader said them, up to five, by check. Empty by default |
-| `status` | text | no | check: `received`, `transcoding`, `published`, `failed` |
+| `status` | text | no | check: `uploading`, `received`, `transcoding`, `published`, `failed`. The first only in parts |
 | `failure_reason` | text | yes | required when `status = 'failed'`, by check |
 | `track_id` | uuid | yes | set when publishing succeeds |
 | `created_at`, `updated_at` | timestamptz | no | |
+
+**`upload_parts`** (`upload_id`, `number`, `storage_key`, `sha256`), with the first
+two as the primary key, and gone with their upload. One that is sent again is
+another object, and the row says which counts
+([ADR-0033](adr/0033-a-file-comes-in-parts.md)).
 
 ### `playback`
 
@@ -352,6 +358,7 @@ Written and applied on 2026-12-06, against PostgreSQL 16 and against PGlite:
 | `services/catalog/migrations/0001_catalog.sql` | artists, albums, tracks, track_artists, tags, renditions, uploads, the outbox |
 | `services/catalog/migrations/0004_albums_from_uploads.sql` | which album an upload is for, and where on it |
 | `services/catalog/migrations/0005_genres_from_uploads.sql` | what genres an upload is |
+| `services/catalog/migrations/0006_uploads_in_parts.sql` | a file that comes in parts |
 | `services/playback/migrations/0001_playback.sql` | queues, queue_items, play_states, recently_played, the outbox |
 | `services/playback/migrations/0002_playback_order_and_history.sql` | sort keys compared by bytes, one row per track in the history |
 | `services/playback/migrations/0003_shuffle_and_repeat.sql` | how a queue is played, and the shuffled order |
