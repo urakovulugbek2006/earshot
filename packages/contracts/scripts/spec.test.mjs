@@ -19,8 +19,11 @@ const operations = Object.entries(spec.paths).flatMap(([path, item]) =>
 
 /** The handful of operations a signed-out browser is allowed to reach. */
 const PUBLIC = new Set([
+  'get /genres',
   'post /auth/register',
   'post /auth/login',
+  // Of the cookie, whether or not the access token has run out.
+  'post /auth/logout',
   'post /auth/refresh',
 ]);
 
@@ -45,13 +48,8 @@ describe('the public API description', () => {
     for (const { path, method, op } of operations) {
       for (const [status, res] of Object.entries(op.responses)) {
         if (!/^[45]/.test(status)) continue;
-        const inline = res.content ? Object.keys(res.content) : null;
-        // A $ref to the shared Problem response is the normal case; an inline
-        // body has to declare the media type itself.
-        if (inline === null) {
-          assert.ok(res.$ref?.endsWith('/Problem'), `${method} ${path} ${status}: odd error response`);
-          continue;
-        }
+        const { content } = res.$ref ? spec.components.responses[res.$ref.split('/').at(-1)] : res;
+        const inline = Object.keys(content ?? {});
         assert.deepEqual(
           inline,
           ['application/problem+json'],
@@ -69,6 +67,21 @@ describe('the public API description', () => {
       .map(({ method, path }) => `${method} ${path}`)
       .sort();
     assert.deepEqual(open, [...PUBLIC].sort());
+  });
+
+  it('says which operations a token changes the answer of without being needed', () => {
+    const optional = operations
+      .filter(({ op }) => op.security?.some((s) => Object.keys(s).length === 0))
+      .map(({ method, path }) => `${method} ${path}`);
+    assert.deepEqual(optional.sort(), [
+      'get /albums/{albumId}',
+      'get /artists/{artistId}',
+      'get /artists/{artistId}/albums',
+      'get /artists/{artistId}/tracks',
+      'get /search',
+      'get /tracks',
+      'get /tracks/{trackId}',
+    ]);
   });
 
   it('never puts a refresh token in a response body', () => {

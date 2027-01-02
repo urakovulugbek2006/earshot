@@ -129,7 +129,7 @@ export function RoomStrip({
         </Num>
       </div>
 
-      <div className="flex shrink-0 items-center gap-4 px-4 py-2.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
         <ul className="flex gap-1">
           {members.slice(0, 3).map((m) => (
             <li

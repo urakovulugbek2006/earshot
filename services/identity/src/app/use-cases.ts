@@ -5,6 +5,7 @@
  * rotated" is a rule and lives in `domain/session.ts`. "Look it up, ask the
  * domain, revoke on reuse, otherwise rotate" is workflow and lives here.
  */
+import { DisplayName } from '../domain/display-name.ts';
 import { Email } from '../domain/email.ts';
 import { Password } from '../domain/password.ts';
 import {
@@ -47,17 +48,24 @@ export type IssuedSession = {
 
 export async function registerUser(
   deps: Deps,
-  input: { email: string; password: string; userAgent?: string | null }
+  input: {
+    email: string;
+    password: string;
+    displayName?: string | undefined;
+    userAgent?: string | null;
+  }
 ): Promise<IssuedSession> {
   const email = Email.parse(input.email);
   const password = Password.parse(input.password);
+  const displayName =
+    input.displayName === undefined ? null : DisplayName.parse(input.displayName);
 
   const passwordHash = await deps.hasher.hash(password.expose());
 
   // No "does this email exist?" check first. That would be a race: two
   // concurrent registrations could both pass it. The unique index is the
   // authority, and the repository turns its violation into this error.
-  const user = await deps.users.insert({ email, passwordHash });
+  const user = await deps.users.insert({ email, passwordHash, displayName });
 
   return openSession(deps, user, input.userAgent ?? null);
 }
@@ -90,6 +98,8 @@ export async function signIn(
 
 /* ── refresh ──────────────────────────────────────────────────────────── */
 
+const MOST_AT_ONCE = 10;
+
 export async function refreshSession(
   deps: Deps,
   input: { refreshToken: string }
@@ -103,46 +113,41 @@ export async function refreshSession(
 }> {
   const now = deps.clock.now();
   const presentedHash = deps.tokens.hashOf(input.refreshToken);
-  const stored = await deps.sessions.findTokenByHash(presentedHash);
-
-  const outcome = decideRotation(stored, now);
-
-  if (outcome.kind === 'reuse-detected') {
-    // Revoke first, then refuse. If this threw before revoking, a thief could
-    // keep replaying the same leaked token against an intact family.
-    await deps.sessions.revokeSession(outcome.revokeSession, now);
-    throw new RefreshTokenReused(outcome.revokeSession);
-  }
-
   const next = deps.tokens.mint();
   const expiresAt = refreshExpiryFrom(now);
 
-  const rotated = await deps.sessions.rotate({
-    spendTokenId: outcome.spend,
-    sessionId: outcome.sessionId,
-    nextTokenHash: next.hash,
-    at: now,
-    expiresAt,
-  });
+  for (let tries = 0; ; tries++) {
+    const outcome = decideRotation(await deps.sessions.findTokenByHash(presentedHash), now);
 
-  // Null means another request spent this token between our read and our
-  // write. Two live clients cannot both hold it, so this is the same leak
-  // signal as a replay, just detected a few milliseconds earlier.
-  if (rotated === null) {
-    await deps.sessions.revokeSession(outcome.sessionId, now);
-    throw new RefreshTokenReused(outcome.sessionId);
+    // As many at once with one token are not tabs of one browser.
+    if (outcome.kind === 'reuse-detected' || tries === MOST_AT_ONCE) {
+      // Revoke first, then refuse. If this threw before revoking, a thief could
+      // keep replaying the same leaked token against an intact family.
+      const session = outcome.kind === 'rotate' ? outcome.sessionId : outcome.revokeSession;
+      await deps.sessions.revokeSession(session, now);
+      throw new RefreshTokenReused(session);
+    }
+
+    const rotated = await deps.sessions.rotate({
+      spendTokenId: outcome.spend,
+      nextTokenHash: next.hash,
+      at: now,
+      expiresAt,
+    });
+    // Another request with this token was between our read and our write. What
+    // that makes of this one is for the rule to say, and not for the race.
+    if (rotated === null) continue;
+
+    const access = await deps.access.mint(rotated.userId, now);
+    return {
+      sessionId: outcome.sessionId,
+      refreshToken: next.value,
+      refreshExpiresAt: expiresAt,
+      userId: rotated.userId,
+      accessToken: access.token,
+      accessExpiresAt: access.expiresAt,
+    };
   }
-
-  const access = await deps.access.mint(rotated.userId, now);
-
-  return {
-    sessionId: outcome.sessionId,
-    refreshToken: next.value,
-    refreshExpiresAt: expiresAt,
-    userId: rotated.userId,
-    accessToken: access.token,
-    accessExpiresAt: access.expiresAt,
-  };
 }
 
 /* ── sign out ─────────────────────────────────────────────────────────── */
@@ -151,6 +156,15 @@ export async function signOut(deps: Deps, input: { refreshToken: string }): Prom
   const stored = await deps.sessions.findTokenByHash(deps.tokens.hashOf(input.refreshToken));
   if (stored === null) return; // already gone; signing out twice is not an error
   await deps.sessions.revokeSession(stored.sessionId, deps.clock.now());
+}
+
+/* ── names ────────────────────────────────────────────────────────────── */
+
+export async function renameUser(
+  deps: Deps,
+  input: { userId: string; displayName: string }
+): Promise<User | null> {
+  return deps.users.rename(input.userId, DisplayName.parse(input.displayName), deps.clock.now());
 }
 
 /* ── shared ───────────────────────────────────────────────────────────── */

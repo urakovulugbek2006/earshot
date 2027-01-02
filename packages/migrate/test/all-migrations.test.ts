@@ -380,6 +380,22 @@ describe('identity schema, second migration', () => {
 
 /* ── the rule the whole decomposition rests on ────────────────────────── */
 
+describe('every foreign key', () => {
+  // Postgres makes an index for what is referred to and none for what refers to
+  // it. Nothing is wrong with a few rows. With many, each one deleted is looked
+  // for in the whole of the other table: 1.3 s to replace a long queue (docs/17).
+  it('can be followed back without reading the whole table', async () => {
+    const { rows } = await sql.query<{ found: string }>(`
+      select c.conrelid::regclass || '.' || a.attname as found
+        from pg_constraint c
+        join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+       where c.contype = 'f'
+         and not exists (select 1 from pg_index i
+                          where i.indrelid = c.conrelid and i.indkey[0] = c.conkey[1] and i.indpred is null)`);
+    assert.deepEqual(rows.map((r) => r.found), []);
+  });
+});
+
 describe('ADR-0005', () => {
   it('has no foreign key crossing a schema boundary', async () => {
     const { rows } = await sql.query<{ child: string; parent: string }>(

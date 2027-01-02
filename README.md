@@ -77,6 +77,8 @@ Start here. The documents are the project at this stage.
 | [Data modelling](docs/13-data-modelling.md) | Conceptual → logical → physical, where the model lives across five schemas, and the four decisions Earshot's model has to make |
 | [Conceptual model](docs/14-conceptual-model.md) | The entities, who owns them, what schema-per-service costs, and six open questions |
 | [API contract](packages/contracts/openapi/bff.yaml) | Every endpoint the browser may call, and the three checks that keep it honest |
+| [Load test](docs/17-load-test.md) | 500 people in one room, 500 listening, a big database, and the faults that turned up |
+| [Accessibility](docs/18-accessibility.md) | Every page without a mouse, and what has not been tried |
 | [Media pipeline](docs/16-media-pipeline.md) | Upload to playable audio: why everything is re-encoded, the ladder, and what is actually verified |
 | [Logical model](docs/15-logical-model.md) | Fields, types, what may be empty, what the database refuses, and the thirteen columns with no foreign key |
 | [Threat model](docs/09-threat-model.md) | STRIDE over the trust boundaries of the C4 drawing, ranked assets, the controls already in place |
@@ -133,8 +135,8 @@ apps/web/             Next.js 15 — the client, and the browser test that prove
 services/identity/    TypeScript — accounts, sessions, refresh-token rotation, HTTP
 services/bff/         TypeScript — the only public door; holds the session cookie
 services/catalog/     Go — artists, albums, tracks, and the upload endpoint
-services/playback/    Go (migrations only so far) — queues, now playing
-services/social/      Go (migrations only so far) — rooms, chat, the library
+services/playback/    Go — the queue, the place in it across devices, recently played
+services/social/      Go — rooms, chat, the library
 services/media-worker/ Go — probe, transcode to HLS, store
 pkg/                  Go code shared between services: storage, URL signing
 packages/migrate/     The migration runner every service shares
@@ -144,8 +146,6 @@ packages/contracts/   OpenAPI description of the public API + generated types
 ```
 
 Two services are TypeScript and the rest are Go ([ADR-0002](docs/adr/0002-backend-stack.md)).
-The Go ones currently hold nothing but their migrations — the schema is
-decided and applied before the code that uses it is written, not after.
 
 Getting it running: [docs/10-local-setup.md](docs/10-local-setup.md).
 

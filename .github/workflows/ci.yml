@@ -59,7 +59,7 @@ jobs:
   # could not tell us the SQL is portable. This job is what makes PGlite
   # trustworthy for the fast path above.
   real-postgres:
-    name: schema + identity · against real postgres
+    name: schema, identity and limits · against real postgres and redis
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -73,6 +73,14 @@ jobs:
           --health-cmd "pg_isready -U earshot"
           --health-interval 5s
           --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +113,12 @@ jobs:
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
 
+      # Half of these skip where there is no Redis, which is in the job above.
+      - name: the BFF, and what it counts
+        run: pnpm --filter @earshot/bff test
+        env:
+          REDIS_URL: redis://localhost:6379/0
+
   # Driven by a real browser against the whole chain: Chromium -> Next ->
   # BFF -> identity and catalog -> Postgres, plus audio that ffmpeg really
   # encoded, served by the real media origin. Everything else in this file
@@ -126,20 +140,75 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Rooms live here, so that two social services can serve one.
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      # The version docker-compose.yml pins: what is found is the engine's doing.
+      meilisearch:
+        image: getmeili/meilisearch:v1.11
+        env:
+          MEILI_MASTER_KEY: ci_only_master_key
+          MEILI_NO_ANALYTICS: 'true'
+        ports: ['7700:7700']
+        options: >-
+          --health-cmd "curl -sf http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      # Plays are counted in it, and that one sent twice is one play is its doing.
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        env:
+          CLICKHOUSE_USER: earshot
+          CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports: ['8123:8123']
+        options: >-
+          --health-cmd "wget -q -O - http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
+      MEILI_URL: http://localhost:7700
+      CLICKHOUSE_URL: http://localhost:8123
+      CLICKHOUSE_USER: earshot
+      CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+      CLICKHOUSE_DB: earshot_analytics
+      MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
       ACCESS_TOKEN_SECRET: ci_only_access_secret_at_least_32_chars
       MEDIA_SIGNING_SECRET: ci_only_media_secret_at_least_32_chars
       MEDIA_ROOT: /tmp/earshot-media
+      UPLOADERS: '*'
+      # Who the curl below uploads as. Whoever uploads from a browser is reviewed.
+      TRUSTED_UPLOADERS: 11111111-1111-4111-8111-111111111111
+      REVIEW_ADDR: 127.0.0.1:4007
+      MODERATORS: ci:ci_only_moderator_password_32_chars
+      MODERATOR: ci:ci_only_moderator_password_32_chars
       IDENTITY_URL: http://127.0.0.1:4001
       CATALOG_URL: http://127.0.0.1:4003
-      SOCIAL_URL: http://127.0.0.1:4004
+      # The BFF talks to one pod directly; only the browser's socket goes
+      # through the balancer (below). That makes it deterministic which pod the
+      # host and the guest land on -- one each -- where sending the BFF's
+      # connections through the balancer as well would shift the rotation by
+      # however many of them it happened to open.
+      SOCIAL_URL: http://127.0.0.1:4014
+      PLAYBACK_URL: http://127.0.0.1:4005
+      ANALYTICS_URL: http://127.0.0.1:4006
       ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
+      REDIS_URL: redis://localhost:6379/0
+      TRUST_PROXY: loopback
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.27'
           cache-dependency-path: go.sum
       - uses: pnpm/action-setup@v4
         with:
@@ -178,10 +247,21 @@ jobs:
           node --experimental-strip-types services/bff/src/bin/serve.ts &
           go run ./services/catalog/cmd/catalogd &
           go run ./services/media-worker/cmd/mediad &
+          go run ./services/playback/cmd/playbackd &
+          go run ./services/analytics/cmd/analyticsd &
           go run ./services/media-worker/cmd/worker -loop -store "$MEDIA_ROOT" &
-          go run ./services/social/cmd/sociald &
+          # Two social services over one Redis, behind a balancer that hands
+          # each new connection to the next. The browser suite cannot tell it
+          # from one pod, which is the point: it is the same suite, and the
+          # host and the guest end up on different pods.
+          PORT=4014 METRICS_ADDR=127.0.0.1:9414 POD_NAME=pod-a go run ./services/social/cmd/sociald &
+          PORT=4015 METRICS_ADDR=127.0.0.1:9415 POD_NAME=pod-b go run ./services/social/cmd/sociald &
+          for url in localhost:4014/health localhost:4015/health; do
+            for i in $(seq 1 60); do curl -sf "$url" >/dev/null && break; sleep 1; done
+          done
+          node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &
           (cd apps/web && pnpm exec next start --port 3000 &)
-          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4004/health localhost:3000; do
+          for url in localhost:4001/health localhost:4000/api/v1/health localhost:4003/health localhost:4005/health localhost:4006/health localhost:4014/health localhost:4015/health localhost:3000; do
             for i in $(seq 1 60); do
               curl -sf "$url" >/dev/null && break
               [ "$i" = 60 ] && { echo "::error::$url never came up"; exit 1; }
@@ -199,7 +279,7 @@ jobs:
         run: |
           ffmpeg -v error -f lavfi -i "sine=frequency=330:duration=14,volume=0.4" \
                  -ac 2 -ar 44100 /tmp/seed.wav -y
-          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
                -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
                --data-binary @/tmp/seed.wav
           for i in $(seq 1 60); do
@@ -223,7 +303,7 @@ jobs:
         run: |
           ffmpeg -v error -f lavfi -i "sine=frequency=220:duration=240,volume=0.4" \
                  -ac 2 -ar 44100 /tmp/long.wav -y
-          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Uzoq%20kecha&artist=Nazira" \
+          curl -sf -X POST "http://127.0.0.1:4003/uploads?title=Uzoq%20kecha&artist=Nazira&genre=Folk&licence=CC-BY-4.0" \
                -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
                --data-binary @/tmp/long.wav
           for i in $(seq 1 120); do
@@ -232,6 +312,67 @@ jobs:
             [ "$i" = 120 ] && { echo "::error::the worker never published the long track"; exit 1; }
             sleep 1
           done
+
+      # After the second track, because an order needs two things to be in it.
+      - name: keep some of it
+        run: pnpm --filter @earshot/web e2e:library
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      - name: line it up
+        run: pnpm --filter @earshot/web e2e:queue
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      - name: find it
+        run: pnpm --filter @earshot/web e2e:search
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # The second track of it first, so that an album shown in the order it
+      # arrived in is an album shown wrong.
+      - name: publish an album
+        run: |
+          on_album() {
+            ffmpeg -v error -f lavfi -i "sine=frequency=$3:duration=6,volume=0.4" \
+                   -ac 2 -ar 44100 "/tmp/$1.wav" -y
+            curl -sf -X POST "http://127.0.0.1:4003/uploads?title=$1&artist=Bobur&album=Yozgi%20tun&position=$2&licence=CC-BY-4.0" \
+                 -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
+                 --data-binary "@/tmp/$1.wav"
+            for i in $(seq 1 60); do
+              n=$(curl -sf http://127.0.0.1:4000/api/v1/tracks | grep -c "$1" || true)
+              [ "$n" != "0" ] && { echo "published $1"; return; }
+              sleep 1
+            done
+            echo "::error::the worker never published $1"; exit 1
+          }
+          on_album Yulduzlar 2 440
+          on_album Shabada 1 392
+
+      - name: play an album
+        run: pnpm --filter @earshot/web e2e:album
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # Every page, by keyboard only.
+      - name: without a mouse
+        run: pnpm --filter @earshot/web e2e:access
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # Brings its own file, and sends it the way people do: everything above was
+      # put in from a terminal, past the BFF.
+      - name: upload something
+        run: pnpm --filter @earshot/web e2e:upload
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+
+      # One after the other, since both look at how often the long track was
+      # played.
+      - name: count a play
+        run: pnpm --filter @earshot/web e2e:plays
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
 
       # Two browser contexts in one room, and the only test in the project
       # that can answer the product's actual question: do two people hear
@@ -246,14 +387,32 @@ jobs:
       # heartbeat to exported counter -- rather than that the file compiles.
       - name: the metrics saw it happen
         run: |
-          m=$(curl -sf 127.0.0.1:9404/metrics)
-          echo "$m" | grep -E '^earshot_' | grep -vE '_bucket|_created'
-          resumed=$(echo "$m" | awk -F' ' '/^earshot_room_joins_total\{kind="current"\}/ {print $2}')
-          [ -n "$resumed" ] && [ "${resumed%.*}" -ge 1 ] || {
-            echo "::error::no reconnect was counted as resumed"; exit 1; }
-          drift=$(echo "$m" | awk -F' ' '/^earshot_room_sync_drift_seconds_count/ {print $2}')
-          [ -n "$drift" ] && [ "${drift%.*}" -ge 1 ] || {
-            echo "::error::no client ever reported its drift"; exit 1; }
+          a=$(curl -sf 127.0.0.1:9414/metrics)
+          b=$(curl -sf 127.0.0.1:9415/metrics)
+          echo "== pod-a"; echo "$a" | grep -E '^earshot_' | grep -vE '_bucket|_created'
+          echo "== pod-b"; echo "$b" | grep -E '^earshot_' | grep -vE '_bucket|_created'
+          # Added across the pods: which of them took which client is the
+          # balancer's business, and the claims below are about the fleet.
+          sum() { printf '%s\n%s\n' "$a" "$b" | awk -v re="$1" '$0 ~ re {s += $2} END {print s + 0}'; }
+          resumed=$(sum '^earshot_room_joins_total\{kind="current"\}')
+          [ "$resumed" -ge 1 ] || { echo "::error::no reconnect was counted as resumed"; exit 1; }
+          drift=$(sum '^earshot_room_sync_drift_seconds_count')
+          [ "$drift" -ge 1 ] || { echo "::error::no client ever reported its drift"; exit 1; }
+          # The number LeadMs is meant to be chosen from. Reported separately
+          # from drift, so it can break separately: a client that stops timing
+          # `canplay` would leave every other metric green.
+          ready=$(sum '^earshot_room_ready_seconds_count')
+          [ "$ready" -ge 1 ] || { echo "::error::no client ever reported how long it took to be ready"; exit 1; }
+          # The claim this job now exists to make: the suite ran across two
+          # pods, not on one with a second one idling beside it.
+          for pod in a b; do
+            m=$([ "$pod" = a ] && echo "$a" || echo "$b")
+            fresh=$(echo "$m" | awk '/^earshot_room_joins_total\{kind="fresh"\}/ {s += $2} END {print s + 0}')
+            [ "$fresh" -ge 1 ] || { echo "::error::pod-$pod never took a client, so this did not test two pods"; exit 1; }
+          done
+          # And Redis misbehaving shows up as a rate, so a green run says it did not.
+          errors=$(sum '^earshot_room_backplane_errors_total')
+          [ "$errors" -eq 0 ] || { echo "::error::$errors calls to the shared state failed"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -262,8 +421,9 @@ jobs:
           path: apps/web/e2e-shots/
           if-no-files-found: ignore
 
-  # Every Go package, with the two things its tests genuinely need: a real
-  # ffmpeg and a real Postgres. Without the database the catalog tests skip
+  # Every Go package, with what its tests genuinely need: a real ffmpeg, a real
+  # Postgres and a real Redis (the second pod is only a second pod if they
+  # share one). Without the database the catalog tests skip
   # themselves, and a suite that silently skips is a suite that passes while
   # testing nothing.
   go:
@@ -282,13 +442,54 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      meilisearch:
+        image: getmeili/meilisearch:v1.11
+        env:
+          MEILI_MASTER_KEY: ci_only_master_key
+          MEILI_NO_ANALYTICS: 'true'
+        ports: ['7700:7700']
+        options: >-
+          --health-cmd "curl -sf http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      # Plays are counted in it, and that one sent twice is one play is its doing.
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8-alpine
+        env:
+          CLICKHOUSE_USER: earshot
+          CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        ports: ['8123:8123']
+        options: >-
+          --health-cmd "wget -q -O - http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
+      MEILI_URL: http://localhost:7700
+      CLICKHOUSE_URL: http://localhost:8123
+      CLICKHOUSE_USER: earshot
+      CLICKHOUSE_PASSWORD: ci_only_clickhouse_password
+      CLICKHOUSE_DB: earshot_analytics
+      MEILI_MASTER_KEY: ci_only_master_key
       DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
+      # Without it the multi-pod tests would skip -- and in CI they fail
+      # instead, which is the point of putting it here.
+      REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.27'
           cache-dependency-path: go.sum
 
       # The tests transcode real audio. Mocking ffmpeg would test that we can
@@ -317,4 +518,15 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+          docker compose --profile metrics config --quiet
           echo "compose file is valid"
+
+      # The rules are code that decides whether an alert fires, so they get a
+      # test like any other. promtool ships in the distribution's prometheus
+      # package; nothing here needs the daemon to run.
+      - name: the recording rules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends prometheus
+          promtool check rules ops/prometheus/rules.yml
+          promtool test rules ops/prometheus/rules_test.yml

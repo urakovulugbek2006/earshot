@@ -5,7 +5,7 @@
  * border-hair, bg-accent — which resolves through design/tokens.json. That is
  * why five palette changes cost one file each (ADR-0015).
  */
-import type { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes } from 'react';
+import type { ReactNode, Ref, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes } from 'react';
 
 /* ── Num ──────────────────────────────────────────────────────────────────
    Every number in the product: BPM, key, timecode, milliseconds, LUFS,
@@ -57,28 +57,47 @@ export function Label({ children, className = '' }: { children: ReactNode; class
    live and is never a button (design/README.md). The visual control may be
    36px; the 44px hit area comes from theme.css base rules, not from here. */
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'accent' | 'ghost' | 'quiet';
-  size?: 'sm' | 'md';
-};
+export type ButtonLook = { variant?: 'accent' | 'on' | 'ghost' | 'quiet'; size?: 'sm' | 'md' };
 
-export function Button({
-  variant = 'ghost',
-  size = 'md',
-  className = '',
-  children,
-  ...rest
-}: ButtonProps) {
+/** For a link that looks like a button. One inside the other is two stops for Tab. */
+export function buttonClass({ variant = 'ghost', size = 'md' }: ButtonLook = {}) {
   const variants = {
     accent: 'border-accent bg-accent text-on-accent',
+    // Something that stays pressed. Not by a hairline, which is there to be missed.
+    on: 'border-accent bg-surface text-accent',
     ghost: 'border-hair bg-surface text-primary',
     quiet: 'border-transparent bg-transparent text-muted',
   } as const;
   const sizes = { sm: 'h-8 px-3 text-[10.5px]', md: 'h-9 px-4 text-[11.5px]' } as const;
+  return `inline-flex shrink-0 items-center justify-center gap-2 rounded-sm border font-mono font-bold uppercase tracking-[0.07em] disabled:opacity-50 aria-disabled:opacity-50 ${variants[variant]} ${sizes[size]}`;
+}
+
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
+  ButtonLook & {
+    /**
+     * Doing what it was pressed for. Not `disabled`, which takes the focus away
+     * from whoever pressed it, to the top of the page.
+     */
+    busy?: boolean;
+    ref?: Ref<HTMLButtonElement>;
+  };
+
+export function Button({
+  variant = 'ghost',
+  size = 'md',
+  busy = false,
+  className = '',
+  onClick,
+  children,
+  ...rest
+}: ButtonProps) {
   return (
     <button
       type="button"
-      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-sm border font-mono font-bold uppercase tracking-[0.07em] ${variants[variant]} ${sizes[size]} ${className}`}
+      className={`${buttonClass({ variant, size })} ${className}`}
+      aria-disabled={busy || undefined}
+      // Enter in a form is a click on its button too, so this stops both.
+      onClick={busy ? (e) => e.preventDefault() : onClick}
       {...rest}
     >
       {children}
@@ -143,7 +162,9 @@ export function Panel({
     <section className={`overflow-hidden rounded-sm border border-hair bg-surface ${className}`}>
       {title ? (
         <header className="flex items-center gap-3 border-b border-hair px-4 py-2.5">
-          <Label>{title}</Label>
+          <h2 className="flex">
+            <Label>{title}</Label>
+          </h2>
           {aside ? <div className="ml-auto">{aside}</div> : null}
         </header>
       ) : null}
@@ -176,10 +197,35 @@ export function Field({
       </label>
       <input
         id={id}
-        className={`w-full rounded-sm border border-hair bg-base px-3 py-2.5 text-[13px] text-primary ${mono ? 'font-mono tabular-nums' : ''}`}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        className={`w-full rounded-sm border border-control bg-base px-3 py-2.5 text-[13px] text-primary placeholder:text-muted ${mono ? 'font-mono tabular-nums' : ''}`}
         {...rest}
       />
-      {hint ? <p className="mt-1.5 text-[11px] leading-snug text-muted">{hint}</p> : null}
+      {hint ? <p id={`${id}-hint`} className="mt-1.5 text-[11px] leading-snug text-muted">{hint}</p> : null}
+    </div>
+  );
+}
+
+/** One of a few, in the browser's own control: on a phone that is the better one. */
+export function Select({
+  id,
+  label,
+  className = '',
+  children,
+  ...rest
+}: SelectHTMLAttributes<HTMLSelectElement> & { id: string; label: string }) {
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="mb-1.5 block">
+        <Label>{label}</Label>
+      </label>
+      <select
+        id={id}
+        className="w-full rounded-sm border border-control bg-base px-3 py-2.5 text-[13px] text-primary"
+        {...rest}
+      >
+        {children}
+      </select>
     </div>
   );
 }

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +32,10 @@ type frame struct {
 	Type        string `json:"type"`
 	State       *state `json:"state"`
 	Members     []string
+	Away        []string
+	Messages    []chatLine
+	Ref         string
+	Host        string
 	You         string
 	T0          float64
 	T1          int64
@@ -37,6 +43,12 @@ type frame struct {
 	Code        string
 	Detail      string
 	Resumed     bool
+}
+
+type chatLine struct {
+	ID, Author, Body string
+	AtMs             int64
+	Removed          bool
 }
 
 type state struct {
@@ -110,7 +122,15 @@ func (c *client) await(kind string) frame {
 // socketRoom opens a room and returns a live server plus a joiner.
 func socketRoom(t *testing.T, permission string) (*httptest.Server, map[string]any, func(user string) string) {
 	t.Helper()
-	s := newServer(t)
+	srv, _, room, join := socketRoomWithHub(t, permission)
+	return srv, room, join
+}
+
+// socketRoomWithHub also returns the hub, for a test that needs to shorten a
+// grace period it would otherwise have to wait out.
+func socketRoomWithHub(t *testing.T, permission string) (*httptest.Server, *rooms.Hub, map[string]any, func(user string) string) {
+	t.Helper()
+	s, hub, _ := newServerWithMetrics(t)
 	srv := httptest.NewServer(s.Routes())
 	t.Cleanup(srv.Close)
 
@@ -128,7 +148,7 @@ func socketRoom(t *testing.T, permission string) (*httptest.Server, map[string]a
 		_ = json.Unmarshal(res.Body.Bytes(), &ticket)
 		return ticket["socketToken"].(string)
 	}
-	return srv, room, join
+	return srv, hub, room, join
 }
 
 func TestTheSocketRefusesEveryoneWithoutAValidTicket(t *testing.T) {
@@ -292,11 +312,95 @@ func TestPresenceArrivesAndLeaves(t *testing.T) {
 		}
 	}
 
-	_ = b.ws.CloseNow()
+	// Saying goodbye is believed at once. A bare CloseNow is not goodbye -- it
+	// is what a dead network looks like from here -- and is the next test.
+	_ = b.ws.Close(websocket.StatusNormalClosure, "")
 	for {
 		f := a.await("members")
 		if len(f.Members) == 1 && f.Members[0] == host {
 			return
+		}
+	}
+}
+
+// A blink is not a departure. The guest's connection dies with no close frame
+// and comes back; the host must never be shown a list without them. Written
+// from the flap: before the presence grace, the host saw "1 here" in between.
+func TestAConnectionThatDropsAndReturnsIsNeverListedAsGone(t *testing.T) {
+	srv, hub, room, join := socketRoomWithHub(t, "open")
+	hub.PresenceGrace = 400 * time.Millisecond
+	id := room["id"].(string)
+	host := room["hostUser"].(string)
+	guest := uuid.NewString()
+
+	a := dial(t, srv, id, join(host))
+	a.await("snapshot")
+	b := dial(t, srv, id, join(guest))
+	b.await("snapshot")
+	for len(a.await("members").Members) != 2 {
+	}
+
+	_ = b.ws.CloseNow()
+	// The host is told at once that something is wrong with the guest's
+	// connection -- still in the room, not in touch -- rather than being shown
+	// somebody who is there and hears nothing.
+	if f := a.await("members"); len(f.Members) != 2 || !slices.Equal(f.Away, []string{guest}) {
+		t.Fatalf("after the drop: members %v, away %v; want both listed and the guest away", f.Members, f.Away)
+	}
+	back := dialResuming(t, srv, id, join(guest), "1")
+	if f := back.await("snapshot"); len(f.Members) != 2 || len(f.Away) != 0 {
+		t.Fatalf("on returning: members %v, away %v", f.Members, f.Away)
+	}
+	if f := a.await("members"); len(f.Members) != 2 || len(f.Away) != 0 {
+		t.Fatalf("after the return the host was told members %v, away %v", f.Members, f.Away)
+	}
+
+	// And it is not forever: dropped for good, the guest is listed as gone
+	// once the grace has run out, and not before.
+	dropped := time.Now()
+	_ = back.ws.CloseNow()
+	for {
+		f := a.await("members")
+		if len(f.Members) == 1 && f.Members[0] == host {
+			break
+		}
+	}
+	if waited := time.Since(dropped); waited < 300*time.Millisecond {
+		t.Fatalf("the guest was listed as gone after %v, inside the grace period", waited)
+	}
+}
+
+// Everybody comes in when the link is posted. Each arrival used to be a list for
+// everybody, and a room of a hundred cut its own people off.
+func TestACrowdArrivingAtOnceIsAnnouncedAFewTimesAndInFull(t *testing.T) {
+	srv, room, join := socketRoom(t, "open")
+	id := room["id"].(string)
+	a := dial(t, srv, id, join(room["hostUser"].(string)))
+	a.await("snapshot")
+
+	const crowd = 60
+	tokens := make([]string, crowd)
+	for i := range tokens {
+		tokens[i] = join(uuid.NewString())
+	}
+	guests := make([]*client, crowd)
+	var wg sync.WaitGroup
+	for i, token := range tokens {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			guests[i] = dial(t, srv, id, token)
+		}()
+	}
+	wg.Wait()
+
+	for who, c := range map[string]*client{"the host": a, "the first": guests[0], "the last": guests[crowd-1]} {
+		lists := 1
+		for len(c.await("members").Members) != crowd+1 {
+			lists++
+		}
+		if lists > crowd/4 {
+			t.Errorf("%s was sent %d lists for %d arrivals", who, lists, crowd)
 		}
 	}
 }
@@ -420,6 +524,22 @@ func TestTheHeartbeatCarriesTheClientsOwnNumbers(t *testing.T) {
 	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 0 {
 		t.Fatalf("a bare heartbeat recorded %d drift samples", n)
 	}
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_ready_seconds"); n != 0 {
+		t.Fatalf("a bare heartbeat recorded %d ready samples", n)
+	}
+
+	// A track loaded while paused has a ready time and no drift to report, so
+	// the two must be independent: a ready time that rode on a drift report
+	// would never be recorded for exactly the case it exists to measure.
+	c.send(map[string]any{"type": "heartbeat", "readyMs": 900.0})
+	c.send(map[string]any{"type": "ping", "t0": 3})
+	c.await("pong")
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_ready_seconds"); n != 1 {
+		t.Fatalf("ready samples = %d, want 1", n)
+	}
+	if n := metricstest.HistogramCount(t, reg, "earshot_room_sync_drift_seconds"); n != 0 {
+		t.Fatalf("a ready report recorded %d drift samples", n)
+	}
 
 	c.send(map[string]any{"type": "heartbeat", "driftMs": -180.0, "rttMs": 24.0, "action": "nudge"})
 	c.send(map[string]any{"type": "ping", "t0": 2})
@@ -479,4 +599,58 @@ func TestCommandsAreCountedByOutcome(t *testing.T) {
 	if got := metricstest.Counter(t, reg, "earshot_room_joins_total", "fresh"); got != 2 {
 		t.Errorf("fresh joins = %v, want 2", got)
 	}
+}
+
+// The failure: the host's laptop closes and the room is left with a
+// disabled play button for everybody, until somebody opens a new room. Over a
+// real socket, the guest is told it is now in charge and then actually is.
+func TestWhenTheHostLeavesTheLongestPresentTakesTheControls(t *testing.T) {
+	srv, room, join := socketRoom(t, "host_only")
+	id := room["id"].(string)
+	host := room["hostUser"].(string)
+	guest := uuid.NewString()
+
+	a := dial(t, srv, id, join(host))
+	if snap := a.await("snapshot"); snap.Host != host {
+		t.Fatalf("a fresh room is controlled by %q, want its owner", snap.Host)
+	}
+	b := dial(t, srv, id, join(guest))
+	if snap := b.await("snapshot"); snap.Host != host {
+		t.Fatalf("the guest was told %q holds the controls, want the host", snap.Host)
+	}
+
+	// Still the host's: the guest is refused, as it always was.
+	b.send(map[string]any{"type": "load", "trackId": "t1"})
+	if e := b.await("error"); e.Code != "forbidden" {
+		t.Fatalf("a guest steered while the host was present: %q", e.Code)
+	}
+
+	_ = a.ws.Close(websocket.StatusNormalClosure, "")
+	for {
+		f := b.await("members")
+		if f.Host == guest {
+			break
+		}
+		if len(f.Members) == 1 && f.Host == host {
+			t.Fatal("the host left and the list says the controls are still with them")
+		}
+	}
+	b.send(map[string]any{"type": "load", "trackId": "t1"})
+	if f := b.await("state"); f.State == nil || f.State.TrackID != "t1" {
+		t.Fatalf("the new controller's load did not take effect: %+v", f.State)
+	}
+
+	// The owner comes back and takes the room back.
+	a2 := dial(t, srv, id, join(host))
+	if snap := a2.await("snapshot"); snap.Host != host {
+		t.Fatalf("the owner returned and is told %q holds the controls", snap.Host)
+	}
+}
+
+// jsonField reads one string field out of a JSON object.
+func jsonField(data []byte, name string) string {
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	v, _ := m[name].(string)
+	return v
 }

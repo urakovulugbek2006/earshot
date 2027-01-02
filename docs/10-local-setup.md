@@ -6,7 +6,7 @@
 |---|---|---|
 | Node | 22+ | the web app, BFF and identity service |
 | pnpm | 10+ | workspaces across the monorepo |
-| Go | 1.24+ | catalog, playback, social, media-worker, analytics |
+| Go | 1.25+ | catalog, playback, social, media-worker, analytics |
 | Docker + Compose | recent | the six data stores |
 
 ```bash
@@ -63,7 +63,8 @@ sudo -u postgres psql -c "create role earshot login password 'earshot_dev_only' 
 sudo -u postgres createdb -O earshot earshot
 ```
 
-That covers everything needed up to week 5.
+That covers everything needed up to week 5, and ClickHouse is for the play
+counts alone.
 
 Redpanda and ClickHouse publish apt repositories, so they install without
 Docker too. Docker is still the better choice locally: five services with
@@ -177,21 +178,81 @@ go run ./services/catalog/cmd/catalogd    # :4003 — uploads and the catalogue
 go run ./services/media-worker/cmd/mediad # :4002 — the media origin
 go run ./services/media-worker/cmd/worker -loop   # transcodes whatever arrives
 go run ./services/social/cmd/sociald      # :4004 — rooms, and the sync socket
+go run ./services/playback/cmd/playbackd  # :4005 — the queue, and where you are in it
+go run ./services/analytics/cmd/analyticsd # :4006 — how often things were played
 ```
 
-The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`
-and `SOCIAL_URL` as well as `IDENTITY_URL`, and catalogd needs
+The worker needs `ffmpeg` and `ffprobe` on PATH. The BFF needs `CATALOG_URL`,
+`SOCIAL_URL`, `PLAYBACK_URL` and `ANALYTICS_URL` as well as `IDENTITY_URL`, and
+catalogd needs
 `MEDIA_SIGNING_SECRET` — the same value mediad verifies with, because catalog
 mints the playback tickets
-([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)). sociald needs
+([ADR-0021](adr/0021-who-mints-the-playback-ticket.md)) — and `UPLOADERS`, which
+is who may put music in: `*` for anybody with an account, or their ids with commas
+between them ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)). Unless
+`TRUSTED_UPLOADERS` is everybody, it also needs `REVIEW_ADDR` and `MODERATORS`, see
+*Reviewing* below. If your `.env` is older than that, add them. sociald needs
 `ROOM_TICKET_SECRET`, which nothing else needs: it both mints and checks that
 ticket. All of these are in `.env.example`.
+
+analyticsd needs ClickHouse and makes its own table in it. Nothing else does, and
+everything else runs without analyticsd: pages say nothing about plays, and what
+was played in the meantime is counted when it is back.
 
 `:4004` is the one exception to "only the BFF is public". The browser opens
 the sync socket on it directly, because a WebSocket proxied through the BFF
 would double the round trip the whole feature is measured on
 ([ADR-0022](adr/0022-the-sync-socket-skips-the-bff.md)). The REST half of the
 same service — opening a room, joining by code — still goes through the BFF.
+
+By default sociald keeps its rooms in its own memory. Set `REDIS_URL` (the
+data layer's Redis is `redis://127.0.0.1:6379/0`) and they are kept in Redis
+instead, so a second sociald can serve the same rooms
+([ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md)).
+To see two pods share one room, give each its own ports and put a balancer in
+front of the public one — the browser suite then cannot tell it from a single
+pod, which is the test:
+
+```bash
+export REDIS_URL=redis://127.0.0.1:6379/0
+PORT=4014 METRICS_ADDR=127.0.0.1:9414 POD_NAME=pod-a go run ./services/social/cmd/sociald &
+PORT=4015 METRICS_ADDR=127.0.0.1:9415 POD_NAME=pod-b go run ./services/social/cmd/sociald &
+node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &   # :4004 -> alternately 4014, 4015
+```
+
+Point the BFF's `SOCIAL_URL` at one pod directly (`:4014`) and leave the browser
+on `:4004`; that way the host and the guest land one on each. `POD_NAME` is
+optional and only a label for the logs and keys: a random suffix is added.
+The BFF uses the same variable for how much each person has asked for
+([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)), and counts by itself without
+it. It counts you as well: after thirty new accounts in half an hour `POST
+/auth/register` answers `429`. To start from nothing:
+
+```bash
+redis-cli --scan --pattern 'earshot:limit:*' | xargs -r redis-cli del
+```
+
+`TRUST_PROXY=loopback` has it believe the web app about where somebody is. Without it
+everybody who comes through `:3000` is one address, and its log says so.
+
+The Go tests that need Redis skip without `REDIS_URL` — and fail, not skip, when
+`CI` is set.
+
+Searching needs Meilisearch, which `pnpm up` starts, and `MEILI_URL` with
+`MEILI_MASTER_KEY` for both catalogd and sociald
+([ADR-0027](adr/0027-each-service-indexes-its-own-things.md)). Without them, or
+with the engine down, everything else works and `/search` answers `503`; what
+was published meanwhile is indexed when it comes back. To start the index over,
+delete it, and it is filled again within a second or so:
+
+```bash
+curl -X DELETE 127.0.0.1:7700/indexes/tracks_v1 -H "Authorization: Bearer $MEILI_MASTER_KEY"
+curl -s 127.0.0.1:9403/metrics | grep outbox    # how far behind it is, in seconds
+```
+
+The Go tests that need it skip without `MEILI_URL`, and fail when `CI` is set.
+Each makes indexes with a name of its own and deletes them, so they can run
+against the engine you develop with.
 
 sociald also serves Prometheus metrics, on `127.0.0.1:9404` by default
 (`METRICS_ADDR`). On a second port precisely *because* `:4004` is public:
@@ -204,6 +265,34 @@ The interesting ones are `earshot_room_sync_drift_seconds`, which is the
 product's central claim as a number, and `earshot_room_joins_total{kind=…}`,
 where `current` counts reconnects that missed nothing. Both are fed by the
 clients: the server cannot measure whether two browsers agree.
+
+To have something read them instead of `curl`, there is a Prometheus in the
+compose file, behind a profile so `pnpm up` does not depend on it:
+
+```bash
+METRICS_ADDR=0.0.0.0:9404 go run ./services/social/cmd/sociald
+docker compose --profile metrics up -d prometheus      # http://localhost:9090
+```
+
+The `0.0.0.0` is the catch. The container reaches the host as
+`host.docker.internal`, which is not loopback, and the default binds loopback
+precisely so the room and listener counts are not published. Setting it for a
+session on a development machine is fine; setting it anywhere else is the
+mistake the default exists to prevent.
+
+The rules in `ops/prometheus/rules.yml` turn the histograms into the three
+numbers worth watching, and have their own tests:
+
+```bash
+promtool test rules ops/prometheus/rules_test.yml
+```
+
+- `earshot:room_sync_within_budget:ratio_rate5m` — the share of drift readings
+  inside 250 ms. This is the product's claim as a single number; it is absent,
+  not zero, when nobody is reporting.
+- `earshot:room_sync_drift_seconds:p95_rate5m` — the tail, for when the ratio
+  drops and the question is by how much.
+- `earshot:room_ready_seconds:p95_rate1h` — what `LeadMs` should be set from.
 
 Check it is alive:
 
@@ -230,18 +319,27 @@ open <http://localhost:3000>, create an account, and you are signed in.
 
 ### Hearing it work
 
-With catalogd, mediad and the worker up as well, put a real file in:
+With catalogd, mediad and the worker up as well, put a real file in at
+<http://localhost:3000/upload>, which is also where its title, genres and licence
+are changed afterwards and where it is hidden. Or from a terminal, as somebody who
+does not exist, which is enough for listening to it:
 
 ```bash
 ffmpeg -f lavfi -i "sine=frequency=330:duration=14" -ac 2 -ar 44100 song.wav
-curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
-     -H "X-Earshot-User: $(python3 -c 'import uuid;print(uuid.uuid4())')" \
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
+     -H "X-Earshot-User: 11111111-1111-4111-8111-111111111111" \
      --data-binary @song.wav
 ```
 
 A second or two later it is at <http://localhost:3000/listen>, and pressing
-Play streams it. Browsing that page needs no account; playing does, because
-a ticket is bandwidth and bandwidth is a bill.
+Play streams it. A file is a single unless it says which album it is on and
+where, with `&album=Yozgi+tun&position=2` after the artist. `&genre=Folk` says
+what genre it is, up to five times over, and the page can then be narrowed to it.
+Without a licence nothing is taken. What there is to choose from is `Licence` in
+`packages/contracts/openapi/bff.yaml`, and `&source=https://…` is for what somebody
+else made.
+Browsing that page needs no account; playing does, because a ticket is bandwidth
+and bandwidth is a bill.
 
 ### Listening together
 
@@ -257,21 +355,61 @@ That is not debug clutter left behind: both of the real bugs in the sync code
 were found by watching those three numbers disagree with the network the
 browser was actually on.
 
-Three browser suites, and they test different things:
+### Reviewing
+
+What you send from `/upload` waits until a moderator has listened to it. That is a
+page of catalogd's: <http://127.0.0.1:4007>, as `dev`, with the password in
+`.env.example`. It has what waits, and finds any track by its title or artist, to take
+it down or put it back. Open it in Chrome or Safari, since Firefox does not play it.
+
+What the `curl` above sends is heard at once, because `TRUSTED_UPLOADERS` has the id
+it uploads as. Put your own account's there, or `*`, to skip the page
+([ADR-0035](adr/0035-a-moderator-listens-first.md)).
+
+`REVIEW_ADDR` is never to be a public address. On a server it is one inside WireGuard.
+
+### Keeping things
+
+Signed in, a track on `/listen` can be liked or added to a playlist, and
+<http://localhost:3000/library> has both. A playlist is private until its owner
+says otherwise; "everyone" and "anyone with the link" are the same thing until
+there is somewhere to browse other people's, and both still need an account.
+
+An artist's name leads to their page, which anybody can open and whoever is
+signed in can follow them from.
+
+Ten browser suites, and they test different things:
 
 ```bash
 pnpm --filter @earshot/web build
 (cd apps/web && pnpm exec next start --port 3000 &)
 pnpm --filter @earshot/web e2e          # signing in
 pnpm --filter @earshot/web e2e:listen   # playing a track
+pnpm --filter @earshot/web e2e:library  # likes, follows, and a playlist's whole life
+pnpm --filter @earshot/web e2e:search   # finding things with a typo in them
+pnpm --filter @earshot/web e2e:queue    # a queue, carried on with on another device
+pnpm --filter @earshot/web e2e:album    # an album, in its own order
+pnpm --filter @earshot/web e2e:access   # every page from the keyboard alone, and what axe says (docs/18)
+pnpm --filter @earshot/web e2e:upload   # a file sent over a line that breaks, reviewed, renamed, hidden and taken down
+pnpm --filter @earshot/web e2e:plays    # half a minute of a track, and its count
 pnpm --filter @earshot/web e2e:room     # two people playing the same track
 ```
 
-The last two need a published track to exist first, and `e2e:room` needs a
-long one — it plays continuously while it waits for the guest to notice a
-degraded link, which can take a couple of minutes, so seed it with something
-like `duration=240` rather than the 14-second file above. It launches two
-browser contexts and puts the guest behind a deliberately slow proxy
+`e2e:upload` brings its own music and needs `UPLOADERS=*`, and a
+`TRUSTED_UPLOADERS` that is not. It is a moderator too: `MODERATOR` is the
+`name:password` of one, if it is not the one in `.env.example`. The others, but for the
+first, need a published track to exist. `e2e:library`, `e2e:search`
+and `e2e:queue` need two with different names by the same artist, since one
+thing has no order. `e2e:search` needs "Uzoq kecha" to be Folk and "Qurultoy"
+not to be. `e2e:album` and `e2e:access` need the album the first names at its top: Yulduzlar
+uploaded as its second track, and then Shabada as its first, both by Bobur.
+`e2e:queue`, `e2e:plays` and `e2e:room` need a long track, and the last two need
+nobody else to be playing it, since both look at how often it was played. So run
+them one after the other. `e2e:queue` goes a minute into it, and
+`e2e:room` wants four: it plays continuously while it waits for the guest to
+notice a degraded link, which can take a couple of minutes, so seed it with
+something like `duration=240` rather than the 14-second file above. It launches
+two browser contexts and puts the guest behind a deliberately slow proxy
 (`apps/web/e2e/lib/laggy-proxy.mjs`), which can also **cut** the connection
 outright. Nine phases, and the three that matter: the room holds together on
 a bad link, the host is never dragged down to the guest's connection, and a

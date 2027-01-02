@@ -2,6 +2,7 @@ import type { NextConfig } from 'next';
 
 const config: NextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   // @earshot/ui ships TypeScript source rather than a build output. One less
   // build step, and the app's own compiler is the single source of truth for
   // how the components are transpiled.
@@ -21,6 +22,23 @@ const config: NextConfig = {
   async rewrites() {
     const bff = process.env.BFF_URL ?? 'http://127.0.0.1:4000';
     return [{ source: '/api/v1/:path*', destination: `${bff}/api/v1/:path*` }];
+  },
+
+  // What does not change from page to page. The rest is in middleware.ts, and
+  // the BFF has its own.
+  async headers() {
+    return [
+      {
+        source: '/((?!api/).*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          // A room's address is its invitation.
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()' },
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        ],
+      },
+    ];
   },
 };
 

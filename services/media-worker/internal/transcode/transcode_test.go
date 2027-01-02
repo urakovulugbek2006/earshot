@@ -2,6 +2,7 @@ package transcode_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -69,6 +70,59 @@ func TestProbeRefusesWhatIsNotAudio(t *testing.T) {
 	}
 	if _, err := transcode.Probe(context.Background(), path); err == nil {
 		t.Fatal("a text file was accepted as audio")
+	}
+}
+
+func TestEverythingThatCanBeUploadedCanBeRead(t *testing.T) {
+	// What is let in is a list of ffmpeg's names, and a wrong one on it refuses
+	// every file of its kind.
+	wav := tone(t, 2)
+	for ext, codec := range map[string]string{"mp3": "libmp3lame", "flac": "flac", "m4a": "aac", "wav": "pcm_s16le"} {
+		file := filepath.Join(t.TempDir(), "song."+ext)
+		if out, err := exec.Command("ffmpeg", "-v", "error", "-i", wav, "-c:a", codec, file).CombinedOutput(); err != nil {
+			t.Fatalf("making an %s: %v: %s", ext, err, out)
+		}
+		if _, err := transcode.Probe(context.Background(), file); err != nil {
+			t.Errorf("an %s was refused: %v", ext, err)
+		}
+	}
+}
+
+func TestNothingElseIsOpened(t *testing.T) {
+	// Good audio, every one of them, and what is refused is the format. ffmpeg
+	// has three hundred, some of which are lists of other files to open.
+	wav := tone(t, 2)
+	for ext, codec := range map[string]string{"ogg": "flac", "ts": "aac", "aiff": "pcm_s16be"} {
+		file := filepath.Join(t.TempDir(), "song."+ext)
+		if out, err := exec.Command("ffmpeg", "-v", "error", "-i", wav, "-c:a", codec, file).CombinedOutput(); err != nil {
+			t.Fatalf("making an %s: %v: %s", ext, err, out)
+		}
+		if info, err := transcode.Probe(context.Background(), file); err == nil {
+			t.Errorf("an %s was let in: %+v", ext, info)
+		}
+	}
+}
+
+func TestWhatIsSaidAboutARefusedFileIsForItsUploader(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "source")
+	if err := os.WriteFile(file, []byte("just some words"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := transcode.Probe(context.Background(), file)
+	var refused transcode.Refused
+	if !errors.As(err, &refused) {
+		t.Errorf("a file that is not audio was not said to be the trouble: %v", err)
+	}
+
+	// And a worker that is being stopped has not found anything out about it.
+	// Stopped at different moments, since ffprobe may be anywhere by then.
+	good := tone(t, 2)
+	for ms := range 12 {
+		stopped, cancel := context.WithTimeout(context.Background(), time.Duration(ms)*time.Millisecond)
+		if _, err := transcode.Probe(stopped, good); errors.As(err, &refused) {
+			t.Errorf("a good file was refused because the worker was stopping: %v", err)
+		}
+		cancel()
 	}
 }
 

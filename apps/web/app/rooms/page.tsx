@@ -13,6 +13,8 @@ import { useState, type FormEvent } from 'react';
 
 import { Button, Field, Panel } from '@earshot/ui';
 
+import { LinkButton } from '../lib/link-button';
+import { PageFrame } from '../lib/page-frame';
 import { useSession } from '../lib/session';
 
 export default function Rooms() {
@@ -71,84 +73,76 @@ export default function Rooms() {
   }
 
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Rooms</h1>
-            <p className="mt-1 text-[11.5px] text-muted">
-              Listen to the same thing, at the same moment.
-            </p>
-          </div>
-          <Link href="/listen">
-            <Button variant="quiet">Catalogue</Button>
-          </Link>
-        </header>
+    <PageFrame
+      title="Rooms"
+      intro="Listen to the same thing, at the same moment."
+      width="max-w-xl"
+      actions={<LinkButton href="/listen" variant="quiet">Catalogue</LinkButton>}
+    >
 
-        {!signedIn ? (
-          <Panel title="Sign in first">
-            <p className="p-4 text-[11.5px] text-muted">
-              A room needs to know who is in it.{' '}
-              <Link href="/" className="text-accent underline">
-                Sign in
-              </Link>
-              .
-            </p>
+      {!signedIn ? (
+        <Panel title="Sign in first">
+          <p className="p-4 text-[11.5px] text-muted">
+            A room needs to know who is in it.{' '}
+            <Link href="/" className="text-accent underline">
+              Sign in
+            </Link>
+            .
+          </p>
+        </Panel>
+      ) : (
+        <div className="grid gap-6">
+          <Panel title="Open a room">
+            <form onSubmit={openRoom} className="p-4">
+              <Field
+                id="room-name"
+                label="Name"
+                required
+                maxLength={80}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <label className="mt-3 flex items-center gap-2 text-[11.5px] text-muted">
+                <input
+                  type="checkbox"
+                  checked={everyone}
+                  onChange={(e) => setEveryone(e.target.checked)}
+                />
+                Let everyone control playback
+              </label>
+              <div className="mt-5">
+                <Button type="submit" variant="accent" busy={busy} disabled={name.trim() === ''}>
+                  {busy ? 'Working…' : 'Open'}
+                </Button>
+              </div>
+            </form>
           </Panel>
-        ) : (
-          <div className="grid gap-6">
-            <Panel title="Open a room">
-              <form onSubmit={openRoom} className="p-4">
-                <Field
-                  id="room-name"
-                  label="Name"
-                  required
-                  maxLength={80}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <label className="mt-3 flex items-center gap-2 text-[11.5px] text-muted">
-                  <input
-                    type="checkbox"
-                    checked={everyone}
-                    onChange={(e) => setEveryone(e.target.checked)}
-                  />
-                  Let everyone control playback
-                </label>
-                <div className="mt-5">
-                  <Button type="submit" variant="accent" disabled={busy || name.trim() === ''}>
-                    {busy ? 'Working…' : 'Open'}
-                  </Button>
-                </div>
-              </form>
-            </Panel>
 
-            <Panel title="Join one">
-              <form onSubmit={joinRoom} className="p-4">
-                <Field
-                  id="invite-code"
-                  label="Invite code"
-                  hint="The host has it. It is long on purpose."
-                  required
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                />
-                <div className="mt-5">
-                  <Button type="submit" variant="ghost" disabled={busy || code.trim() === ''}>
-                    Join
-                  </Button>
-                </div>
-              </form>
-            </Panel>
+          <Panel title="Join one">
+            <form onSubmit={joinRoom} className="p-4">
+              <Field
+                id="invite-code"
+                label="Invite code"
+                hint="The host has it. It is long on purpose."
+                required
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+              <div className="mt-5">
+                <Button type="submit" variant="ghost" busy={busy} disabled={code.trim() === ''}>
+                  Join
+                </Button>
+              </div>
+            </form>
+          </Panel>
 
-            {error !== null && (
-              <p role="alert" className="text-[11.5px] text-error">
-                {error}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-    </main>
+          {error !== null && (
+            <p role="alert" className="text-[11.5px] text-error">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </PageFrame>
   );
 }

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,8 +23,14 @@ import (
 // ffmpeg. The transcode is tested elsewhere; these tests are about reading.
 func publishTrack(t *testing.T, mux *http.ServeMux, title, artist string) string {
 	t.Helper()
+	return publishOn(t, mux, title, artist, "")
+}
+
+// publishOn is publishTrack with where on an album it goes, in query form.
+func publishOn(t *testing.T, mux *http.ServeMux, title, artist, album string) string {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost,
-		"/uploads?title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist),
+		"/uploads?licence=CC-BY-4.0&title="+url.QueryEscape(title)+"&artist="+url.QueryEscape(artist)+album,
 		strings.NewReader("pretend this is a wav"))
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	rec := httptest.NewRecorder()
@@ -83,7 +91,7 @@ func TestTheListingShowsAPublishedTrackWholeAndHidesTheRest(t *testing.T) {
 	// An upload that never finished must not appear. The whole point of
 	// published_at is that a half-made track is invisible, not special-cased
 	// on every screen.
-	req := httptest.NewRequest(http.MethodPost, "/uploads?title=Unfinished&artist=Nobody",
+	req := httptest.NewRequest(http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Unfinished&artist=Nobody",
 		strings.NewReader("x"))
 	req.Header.Set("X-Earshot-User", uuid.NewString())
 	mux.ServeHTTP(httptest.NewRecorder(), req)
@@ -368,5 +376,262 @@ func TestAnUnconfiguredServerRefusesToMintTickets(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "m3u8") {
 		t.Errorf("it handed out a URL anyway: %s", rec.Body)
+	}
+}
+
+func TestTracksCanBeAskedForByIDAndTheMissingAreLeftOut(t *testing.T) {
+	mux, _ := newServer(t)
+	kept, other, gone := publishTrack(t, mux, "Kept", "A"), publishTrack(t, mux, "Other", "A"), publishTrack(t, mux, "Gone", "B")
+	if _, err := pool.Exec(context.Background(),
+		`update catalog.tracks set withdrawn_at = now() where id = $1`, gone); err != nil {
+		t.Fatal(err)
+	}
+	res := get(t, mux, "/tracks?ids="+strings.Join([]string{kept, gone, uuid.NewString()}, ","))
+	var page trackPage
+	_ = json.Unmarshal(res.Body.Bytes(), &page)
+	if res.Code != http.StatusOK || len(page.Items) != 1 || page.Items[0].ID != kept || page.Items[0].ID == other {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	for _, bad := range []string{"nonsense", strings.Repeat(kept+",", 100) + kept} {
+		if res := get(t, mux, "/tracks?ids="+bad); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("got %d", res.Code)
+		}
+	}
+}
+
+type artistView struct{ ID, Name string }
+
+// performer is the id of whoever a published track says made it.
+func performer(t *testing.T, trackID string) (id string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`select artist_id from catalog.track_artists where track_id = $1 and role = 'primary'`, trackID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAnArtistsTracksAreTheirsNewestFirstAPageAtATime(t *testing.T) {
+	mux, _ := newServer(t)
+	old := publishTrack(t, mux, "Old", "Nazira")
+	featured := publishTrack(t, mux, "Somebody else's", "Bobur")
+	publishTrack(t, mux, "Not hers", "Bobur")
+	recent := publishTrack(t, mux, "Recent", "nazira")
+	gone := publishTrack(t, mux, "Gone", "Nazira")
+	nazira := performer(t, old)
+	sql(t, `insert into catalog.track_artists (track_id, artist_id, role) values ($1, $2, 'featured')`, featured, nazira)
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, gone)
+
+	var got []string
+	for cursor := ""; ; {
+		res := get(t, mux, "/artists/"+nazira+"/tracks?limit=1&cursor="+cursor)
+		var page trackPage
+		_ = json.Unmarshal(res.Body.Bytes(), &page)
+		if res.Code != http.StatusOK || len(page.Items) != 1 {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		got = append(got, page.Items[0].ID)
+		if page.Items[0].ID == featured && len(page.Items[0].Artists) != 2 {
+			t.Errorf("the one she is featured on forgot whose it is: %v", page.Items[0].Artists)
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if want := []string{recent, featured, old}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestAnArtistIsThereForAsLongAsSomethingOfTheirsIs(t *testing.T) {
+	mux, _ := newServer(t)
+	track := publishTrack(t, mux, "Qurultoy", "Nazira")
+	id := performer(t, track)
+	other := performer(t, publishTrack(t, mux, "Other", "Bobur"))
+
+	res := get(t, mux, "/artists/"+id)
+	var a artistView
+	_ = json.Unmarshal(res.Body.Bytes(), &a)
+	if res.Code != http.StatusOK || a != (artistView{id, "Nazira"}) {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	among := func() (names []string) {
+		res := get(t, mux, "/artists?ids="+strings.Join([]string{id, other, uuid.NewString()}, ","))
+		var page struct{ Items []artistView }
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || res.Code != http.StatusOK {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		for _, a := range page.Items {
+			names = append(names, a.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got := among(); !slices.Equal(got, []string{"Bobur", "Nazira"}) {
+		t.Fatalf("among: %v", got)
+	}
+
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, track)
+	if got := among(); !slices.Equal(got, []string{"Bobur"}) {
+		t.Errorf("among, once her only track is withdrawn: %v", got)
+	}
+	for _, path := range []string{id, id + "/tracks", uuid.NewString(), uuid.NewString() + "/tracks", "nonsense", "nonsense/tracks"} {
+		if res := get(t, mux, "/artists/"+path); res.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d", path, res.Code)
+		}
+	}
+	for _, bad := range []string{"", "?ids=", "?ids=nonsense", "?ids=" + strings.Repeat(id+",", 100) + id} {
+		if res := get(t, mux, "/artists"+bad); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%.20s: got %d", bad, res.Code)
+		}
+	}
+}
+
+type albumView struct {
+	ID, Title, Kind string
+	Artist          artistView
+	Tracks          []struct {
+		ID       string
+		Position int
+	}
+}
+
+func album(t *testing.T, mux *http.ServeMux, id string) (a albumView, tracks []string) {
+	t.Helper()
+	res := get(t, mux, "/albums/"+id)
+	if err := json.Unmarshal(res.Body.Bytes(), &a); err != nil || res.Code != http.StatusOK {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	for _, tr := range a.Tracks {
+		tracks = append(tracks, tr.ID)
+	}
+	return a, tracks
+}
+
+func albumOf(t *testing.T, trackID string) (id string) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(),
+		`select album_id from catalog.tracks where id = $1`, trackID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAnAlbumIsInItsOwnOrderAndNotTheOneItArrivedIn(t *testing.T) {
+	mux, _ := newServer(t)
+	// None of these three is on it: a single of the same name, somebody else's
+	// album of the same name, and another of hers.
+	single := publishTrack(t, mux, "Yozgi tun", "Nazira")
+	third := publishOn(t, mux, "Oxiri", "Nazira", "&album=Yozgi+tun&position=3")
+	first := publishOn(t, mux, "Boshi", "nazira", "&album=yozgi+tun&position=1")
+	second := publishOn(t, mux, "Oʻrtasi", "Nazira", "&album=Yozgi+tun&position=2")
+	publishOn(t, mux, "Boshqa", "Bobur", "&album=Yozgi+tun&position=1")
+	other := publishOn(t, mux, "Qishki", "Nazira", "&album=Qish&position=1")
+
+	id := albumOf(t, first)
+	a, got := album(t, mux, id)
+	if want := []string{first, second, third}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if a.Title != "Yozgi tun" || a.Kind != "album" || a.Artist.Name != "Nazira" || a.Tracks[2].Position != 3 {
+		t.Errorf("%+v", a)
+	}
+	if a, got := album(t, mux, albumOf(t, single)); a.Kind != "single" || !slices.Equal(got, []string{single}) {
+		t.Errorf("a single is an album of one: %+v", a)
+	}
+
+	nazira := performer(t, first)
+	var albums []string
+	for cursor := ""; ; {
+		res := get(t, mux, "/artists/"+nazira+"/albums?limit=1&cursor="+cursor)
+		var page struct {
+			Items      []albumView
+			NextCursor *string
+		}
+		_ = json.Unmarshal(res.Body.Bytes(), &page)
+		if res.Code != http.StatusOK || len(page.Items) != 1 {
+			t.Fatalf("%d %s", res.Code, res.Body)
+		}
+		albums = append(albums, page.Items[0].ID)
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if want := []string{albumOf(t, other), id}; !slices.Equal(albums, want) {
+		t.Errorf("her albums: %v, want %v", albums, want)
+	}
+
+	// It is there for as long as something on it is.
+	sql(t, `update catalog.tracks set withdrawn_at = now() where id = $1`, second)
+	if _, got := album(t, mux, id); !slices.Equal(got, []string{first, third}) {
+		t.Errorf("with one withdrawn: %v", got)
+	}
+	sql(t, `update catalog.tracks set withdrawn_at = now() where album_id = $1`, id)
+	for _, path := range []string{"/albums/" + id, "/albums/" + uuid.NewString(), "/albums/nonsense",
+		"/artists/" + uuid.NewString() + "/albums", "/artists/nonsense/albums"} {
+		if res := get(t, mux, path); res.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d", path, res.Code)
+		}
+	}
+	if res := get(t, mux, "/artists/"+nazira+"/albums"); strings.Contains(res.Body.String(), id) {
+		t.Errorf("still listed: %s", res.Body)
+	}
+	if res := get(t, mux, "/artists/"+nazira+"/albums?cursor=nonsense"); res.Code != http.StatusUnprocessableEntity {
+		t.Errorf("a bad cursor: got %d", res.Code)
+	}
+}
+
+func TestTwoTracksCannotHaveOnePlaceOnAnAlbum(t *testing.T) {
+	mux, _ := newServer(t)
+	first := publishOn(t, mux, "Boshi", "Nazira", "&album=Yozgi+tun&position=1")
+	id := uuid.NewString()
+	sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name, album_title, album_position)
+		values ($1, $1, 'k', 'transcoding', 'Yana boshi', 'Nazira', 'Yozgi tun', 1)`, id)
+	res := post(t, mux, "/internal/uploads/"+id+"/published", fmt.Sprintf(`{"trackId":%q,"durationMs":9000,"renditions":[
+		{"bitrateKbps":128,"segmentSeconds":4,"playlistKey":"k","durationMs":9000}]}`, uuid.NewString()))
+	// The worker says why it failed in the words of this answer.
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "already has a track") {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	}
+	if _, got := album(t, mux, albumOf(t, first)); !slices.Equal(got, []string{first}) {
+		t.Errorf("the album has %v", got)
+	}
+}
+
+// Two workers finishing two tracks by somebody new. Made twice, an artist has
+// two pages with half of everything on each, and so does an album.
+func TestTracksFinishedAtOnceShareOneArtistAndOneAlbum(t *testing.T) {
+	mux, _ := newServer(t)
+	for round := range 10 {
+		name := fmt.Sprintf("Somebody new %d", round)
+		var wg sync.WaitGroup
+		for i := range 6 {
+			id := uuid.NewString()
+			sql(t, `insert into catalog.uploads (id, uploaded_by, original_key, status, title, artist_name, album_title, album_position)
+				values ($1, $1, 'k', 'transcoding', $2, $3, 'First', $4)`, id, fmt.Sprintf("Track %d", i), name, i+1)
+			body := fmt.Sprintf(`{"trackId":%q,"durationMs":9000,"renditions":[
+				{"bitrateKbps":128,"segmentSeconds":4,"playlistKey":"k","durationMs":9000}]}`, uuid.NewString())
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/uploads/"+id+"/published", strings.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Errorf("publish: %d %s", rec.Code, rec.Body)
+				}
+			}()
+		}
+		wg.Wait()
+		var artists, albums int
+		if err := pool.QueryRow(context.Background(),
+			`select count(distinct ar.id), count(al.id) from catalog.artists ar
+			   join catalog.albums al on al.artist_id = ar.id where ar.name = $1`, name).Scan(&artists, &albums); err != nil {
+			t.Fatal(err)
+		}
+		if artists != 1 || albums != 1 {
+			t.Fatalf("%s was made %d times and the album %d", name, artists, albums)
+		}
 	}
 }

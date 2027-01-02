@@ -3,9 +3,11 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,15 +37,19 @@ func TestMain(m *testing.M) {
 	pool = p
 
 	// Every migration, in order -- the same files `pnpm migrate catalog`
-	// applies. A test that runs against 0001 alone passes until the day a
-	// column it needs moves into 0002.
-	for _, f := range []string{"0001_catalog.sql", "0002_upload_metadata.sql"} {
-		schema, err := os.ReadFile("../../migrations/" + f)
+	// applies. Found rather than listed: a list is one migration short from the
+	// day somebody forgets it, and only a database nobody has migrated notices.
+	files, err := filepath.Glob("../../migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		panic(fmt.Sprintf("no migrations found (%v)", err))
+	}
+	for _, f := range files {
+		schema, err := os.ReadFile(f)
 		if err != nil {
 			panic(err)
 		}
 		if _, err := pool.Exec(ctx, string(schema)); err != nil {
-			panic(err)
+			panic(fmt.Sprintf("%s: %v", f, err))
 		}
 	}
 	code := m.Run()
@@ -58,7 +64,8 @@ func newServer(t *testing.T) (*http.ServeMux, storage.Store) {
 	// tracks behind made one test count rows from the test before it and
 	// report a double publish that never happened.
 	if _, err := pool.Exec(ctx, `truncate catalog.uploads, catalog.outbox_events,
-	                                      catalog.artists, catalog.albums, catalog.tracks cascade`); err != nil {
+	                                      catalog.artists, catalog.albums, catalog.tracks,
+	                                      catalog.tags cascade`); err != nil {
 		t.Fatal(err)
 	}
 	media, err := storage.NewFilesystem(t.TempDir())
@@ -78,12 +85,14 @@ func newAPI(t *testing.T, media storage.Store) *api.Server {
 	s := api.New(store.New(pool), media)
 	s.Signing = []byte(testSecret)
 	s.MediaBase = "http://media.test"
+	s.Uploaders, _ = api.ParseUploaders("*")
+	s.Trusted = s.Uploaders
 	return s
 }
 
 func upload(t *testing.T, mux *http.ServeMux, user, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/uploads?title=Qurultoy&artist=Nazira", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/uploads?licence=CC-BY-4.0&title=Qurultoy&artist=Nazira", strings.NewReader(body))
 	if user != "" {
 		req.Header.Set("X-Earshot-User", user)
 	}
@@ -157,7 +166,11 @@ func TestAnUploadNeedsATitleAndAnArtist(t *testing.T) {
 	// Deriving them from a filename gives you tracks called
 	// "final_mix_v3 (1)" and no way to tell which were meant.
 	mux, _ := newServer(t)
-	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira"} {
+	const ok = "?licence=CC-BY-4.0&title=T&artist=A"
+	for _, q := range []string{"", "?title=Only", "?artist=Only", "?title=&artist=Nazira",
+		// And half of where it goes on an album is not where it goes.
+		ok + "&album=B", ok + "&position=1", ok + "&album=B&position=0", ok + "&album=B&position=101",
+		ok + "&album=B&position=first", ok + "&album=" + strings.Repeat("b", 301) + "&position=1"} {
 		req := httptest.NewRequest(http.MethodPost, "/uploads"+q, strings.NewReader("x"))
 		req.Header.Set("X-Earshot-User", uuid.NewString())
 		rec := httptest.NewRecorder()

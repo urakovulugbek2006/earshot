@@ -174,8 +174,25 @@ The row and its outbox event go in **one transaction** — the point of
 upload exists and nothing has been told about it, and none where an event
 names a row that rolled back.
 
+**Nothing is taken without a licence**, and what somebody else made needs the page
+it was taken from as well. Both go with the upload to its track, and from there to
+wherever it is played ([ADR-0034](adr/0034-every-track-says-on-what-terms-it-is-here.md)).
+
 The size cap is applied **while reading**, not after. `Content-Length` is a
 claim; the reader stops at the limit either way.
+
+That is a file in one request, which is how a terminal sends one. **From outside
+it comes in parts**: `POST /api/v1/uploads` on the BFF says what it is and how big,
+and `PUT /api/v1/uploads/{id}/parts/{n}` brings five megabytes of it at a time. A
+connection that breaks costs the part that was on its way. The server says which
+parts it has and what their checksums are, and the page `/upload` sends the rest,
+by itself or after somebody has chosen the file again. Why it goes this way is
+[ADR-0032](adr/0032-a-file-goes-through-the-bff.md) and
+[ADR-0033](adr/0033-a-file-comes-in-parts.md). Who may is `UPLOADERS`.
+
+**What is transcoded is not heard yet.** Unless its uploader is one of
+`TRUSTED_UPLOADERS`, the track waits for a moderator
+([ADR-0035](adr/0035-a-moderator-listens-first.md)).
 
 One thing worth copying elsewhere: **the storage key contains the row's id.**
 The first version generated a uuid for the key and let Postgres generate
@@ -191,6 +208,11 @@ the morning, so there is now one id and a test that says so.
 | An unknown or malformed uploader is refused | Go test, three shapes including `' or 1=1 --` |
 | A body over the cap is refused and nothing is kept | Go test asserting zero rows afterwards |
 | A failed upload cannot be recorded without a reason | Go test: the check constraint refuses it |
+| A file that takes longer than the server's patience is still answered | Go test with a slow body, and 200 MB in 40 s through Next, the BFF and catalogd |
+| Parts in any order, one of them wrong at first, are the file that was sent | Go test: cut up, sent backwards, and published by the real worker |
+| The last two parts at once make it work once | Go test, twenty rounds, counting the events |
+| A line that breaks costs one part, and a page that is closed no more | Chromium, taken offline and reloaded in the third part of three |
+| A sender who goes away in the middle leaves nothing behind | TypeScript test over real sockets: the connection onwards breaks and does not end |
 
 ## Part 8 — publishing
 
@@ -274,12 +296,29 @@ Publishing twice is refused by the claim itself: only an upload in
 `transcoding` can be published, so a retried report gets `409` instead of
 making a second track from one set of bytes.
 
+**An upload can say which album it is on, and its number there** (`album` and
+`position`, both or neither). The album is made by whichever of its tracks is
+published first and found by the rest, by name among its artist's, under the
+same lock that keeps an artist from being made twice. The number is said and not
+counted: workers finish in any order, short files before long ones, so "the next
+free place" would be whoever won. Two tracks with one number is a failed upload
+with that as its reason. Moving the second one to the end would leave an album
+out of order where nobody looks.
+
+**A worker that is stopped halfway says nothing**, so an upload that has been
+worked on for fifteen minutes is given to the next one that asks. A worker gives
+up on a file after ten, so two are never at the same one.
+
 ### Failure has to be recorded
 
 A worker that fails and says nothing leaves an upload that will never finish
 and never fail — the worst outcome available, because nothing is wrong and
 nothing happens. `/failed` requires a reason; the check constraint refuses a
 row without one.
+
+The reason is shown to whoever sent the file, so it is about the file: not one of
+the four formats, too short, a number on the album that is taken. Anything else is
+"Something went wrong", and the details are in the worker's log.
 
 | Verified | How |
 |---|---|
@@ -289,6 +328,8 @@ row without one.
 | The row takes the id the media is stored under | Go test comparing the echoed id with the one sent |
 | A report without that id is refused | Go test, three shapes (absent, empty, malformed) |
 | An upload cannot be published twice | Go test: second report is 409, one track exists |
+| Six tracks finished at once by somebody new make one artist and one album | Go test, ten rounds |
+| An album is in its own order, whatever order it arrived in | Go test, and a browser playing one |
 | A failure cannot be recorded without a reason | Go test at the endpoint and at the constraint |
 | **The whole path, nothing stubbed** | Go test: real wav, real ffmpeg, real catalog over HTTP, real Postgres — upload in, published track with 3 playable ladders out |
 | A published track plays in a browser | Chromium + hls.js against the signed playlist: 12.03 s duration, 4 s played, seek to 10 s resumed at 11.4 s |
@@ -303,7 +344,7 @@ go run ./services/catalog/cmd/catalogd          # :4003
 go run ./services/media-worker/cmd/mediad       # :4002
 go run ./services/media-worker/cmd/worker -loop # takes work until stopped
 
-curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira" \
+curl -X POST "http://127.0.0.1:4003/uploads?title=Qurultoy&artist=Nazira&licence=CC-BY-4.0" \
      -H "X-Earshot-User: $(uuidgen)" --data-binary @song.wav
 
 go run ./services/media-worker/cmd/worker -link tracks/xx/<track-id>/128/index.m3u8
@@ -334,7 +375,7 @@ the ticket, not on the listing).
 ### Why `/tracks` exists when `/search` is in the contract
 
 `/search` reads the search projection, which is built from the event log and
-is therefore seconds behind the catalogue. Handing that to somebody who has
+is therefore a moment behind the catalogue. Handing that to somebody who has
 just uploaded a file and wants to hear it is the wrong answer. `/tracks`
 reads the catalogue directly, so a track appears the moment it is published.
 They are different questions and they deserve different endpoints.

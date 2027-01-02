@@ -122,37 +122,23 @@ describe('identity over HTTP', () => {
     assert.equal(attempts[0]!.statusCode, 401);
   });
 
-  it('rotates: the new refresh token works and the old one does not', async () => {
+  it('rotates, and kills the whole family when a spent token comes back', async () => {
     const first = (await register()).json();
-    const rotated = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    });
+    const refresh = (refreshToken: string) =>
+      app.inject({ method: 'POST', url: '/sessions/refresh', payload: { refreshToken } });
+    const rotated = await refresh(first.refreshToken);
     assert.equal(rotated.statusCode, 200);
     const second = rotated.json();
     assert.notEqual(second.refreshToken, first.refreshToken);
     assert.equal(second.user.id, first.user.id);
+    const third = (await refresh(second.refreshToken)).json();
 
-    const replay = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    });
+    const replay = await refresh(first.refreshToken);
     assert.equal(replay.statusCode, 401);
     assert.equal(replay.json().code, 'refresh_reused');
-  });
 
-  it('kills the whole family when a spent token comes back', async () => {
-    const first = (await register()).json();
-    const second = (await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    })).json();
-
-    // Replaying the first token revokes the family, so the token that was
-    // still live a moment ago stops working too.
-    await app.inject({ method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken } });
-
-    const after = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: second.refreshToken },
-    });
-    assert.equal(after.statusCode, 401);
+    // The one that was still live a moment ago stops working too.
+    assert.equal((await refresh(third.refreshToken)).statusCode, 401);
   });
 
   it('signs out, and signing out twice is not an error', async () => {
@@ -179,6 +165,32 @@ describe('identity over HTTP', () => {
       payload: { email: anEmail(), password: PASSWORD, isAdmin: true },
     });
     assert.equal(res.statusCode, 422);
+  });
+
+  it('renames, and 404s for somebody who does not exist', async () => {
+    const { user } = (await register()).json();
+    assert.equal(user.displayName, null, 'an account without a name must say so, not invent one');
+    const rename = (id: string, displayName: string) =>
+      app.inject({ method: 'PATCH', url: `/users/${id}`, payload: { displayName } });
+    assert.equal((await rename(user.id, '  Nazira   K. ')).json().displayName, 'Nazira K.');
+    assert.equal((await rename(crypto.randomUUID(), 'Nazira')).statusCode, 404);
+
+    const refused = await rename(user.id, '\u202eevil');
+    assert.equal(refused.statusCode, 422);
+    assert.equal(refused.json().code, 'validation_failed');
+  });
+
+  it('names people by id without their email, and skips ids nobody has', async () => {
+    const { user } = (await register()).json();
+    const res = await app.inject({ url: `/users?ids=${user.id},${crypto.randomUUID()}` });
+    assert.deepEqual(res.json(), { items: [{ id: user.id, displayName: null }] });
+  });
+
+  it('refuses more than a hundred ids, or something that is not one', async () => {
+    const ids = Array.from({ length: 101 }, () => crypto.randomUUID()).join(',');
+    for (const bad of [ids, 'nope', '']) {
+      assert.equal((await app.inject({ url: `/users?ids=${bad}` })).statusCode, 422);
+    }
   });
 
   it('answers problem+json for an unknown route too', async () => {

@@ -14,3 +14,11 @@
    semantic layer into utilities (bg-surface, text-muted, border-hair), so
    Tailwind has to see it. */
 @import '@earshot/tokens/theme.css';
+
+/* Going back with Shift+Tab stops at the top edge of the window, and the player
+   lies over it. */
+@media (min-height: 30rem) {
+  :root:has([data-player]) {
+    scroll-padding-top: 12rem;
+  }
+}

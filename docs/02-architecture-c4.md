@@ -125,7 +125,7 @@ graph TB
 | `playback-svc` | Queue, now-playing, signed media URLs | Catalog metadata, room state | Go — latency-sensitive, lots of Redis I/O |
 | `social-svc` | Rooms, playback clock, presence, chat, **and the library: playlists, likes, follows** ([ADR-0018](adr/0018-social-owns-the-library.md)) | Track metadata, user credentials | Go — tens of thousands of idle WS connections, goroutines are the right model |
 | `media-worker` | Transcoding, derived media artifacts | Serving media | Go — ffmpeg orchestration + easy concurrency |
-| `analytics-svc` | Event ingestion, aggregates | Any write path the user sees | Go — simple consumer |
+| `analytics-svc` | Plays, and how many there are ([ADR-0030](adr/0030-a-play-is-thirty-seconds-heard.md)) | Any write path the user sees | Go — simple consumer |
 
 ### Rules we will not break
 
@@ -138,8 +138,10 @@ graph TB
 4. **Every inter-service call carries the trace context and the caller identity.**
    Internal mTLS in k3s, service tokens before that.
 5. **Media bytes never pass through the application tier.** Clients get a signed
-   URL and fetch from MinIO/CDN directly. Uploads go direct to MinIO with a
-   presigned PUT.
+   URL and fetch from MinIO/CDN directly. Uploads were to go direct to MinIO with
+   a presigned PUT; until there is a bucket they go through the BFF, which passes
+   them on without keeping them
+   ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)).
 
 ### Deliberate "wrong" choices, documented
 

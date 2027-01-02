@@ -10,6 +10,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -31,7 +32,9 @@ const browser = await chromium.launch({
   args: ['--no-sandbox'],
   ...(executablePath ? { executablePath } : {}),
 });
-const page = await browser.newPage({ viewport: { width: 760, height: 720 } });
+const forbidden = refusedBy(browser);
+const context = await browser.newContext({ viewport: { width: 760, height: 720 } });
+const page = await context.newPage();
 const shot = async (name) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, scale: 'css' });
 };
@@ -87,6 +90,67 @@ try {
   await page.getByText('session open').waitFor({ timeout: 10000 });
   check(true, 'the account created a moment ago still works');
   await shot('04-signed-in-again');
+
+  console.log('7. a page that asks for several things at once when the token runs out');
+  // Each of them is told that it has, as the BFF would fifteen minutes later,
+  // and each then wants a new one. The cookie can be traded once.
+  const refused = new Set();
+  let trades = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith('/auth/refresh')) trades++;
+  });
+  await page.route('**/api/v1/me/**', async (route) => {
+    const url = route.request().url();
+    if (refused.has(url)) return route.continue();
+    refused.add(url);
+    return route.fulfill({ status: 401, contentType: 'application/problem+json', body: '{"code":"session_expired"}' });
+  });
+  await page.getByRole('link', { name: 'Listen' }).click();
+  await page.getByRole('link', { name: 'Library' }).click();
+  await page.getByText('No playlists yet.').waitFor({ timeout: 10000 });
+  await page.getByText('Nobody yet.').waitFor({ timeout: 10000 });
+  check(refused.size >= 4 && trades === 1, `${refused.size} refusals make one trade (saw ${trades})`);
+  await page.unroute('**/api/v1/me/**');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByText('No playlists yet.').waitFor({ timeout: 10000 });
+  check(true, 'and the session is still there');
+
+  console.log('8. two tabs at the same moment');
+  // They have one cookie, and it can be traded once.
+  const other = await context.newPage();
+  for (let i = 0; i < 6; i++) {
+    await Promise.all([page, other].map((p) => p.goto(BASE)));
+    await Promise.all([page, other].map((p) => p.getByText('session open').waitFor({ timeout: 10000 })));
+  }
+  check(true, 'both are still signed in, six times over');
+  // A page that goes away in the middle never sees the answer.
+  for (let i = 0; i < 12; i++) {
+    const trade = page.waitForRequest(/auth\/refresh/);
+    await page.reload({ waitUntil: 'commit' });
+    await trade;
+    await page.waitForTimeout(i * 4);
+  }
+  await page.reload();
+  check(
+    await page.getByText('session open').waitFor({ timeout: 10000 }).then(() => true, () => false),
+    'and so is somebody who reloads before it is traded, twelve times'
+  );
+
+  console.log('9. what somebody else wrote is not run');
+  await page.goto(`${BASE}/nowhere`);
+  await page.getByText('There is nothing here').waitFor();
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
+  const ran = await page.evaluate(async () => {
+    const into = document.body.appendChild(document.createElement('div'));
+    into.innerHTML = '<img src="data:," onerror="window.ran = true">';
+    const script = document.createElement('script');
+    script.textContent = 'window.ran = true';
+    into.append(script);
+    const told = await fetch('https://example.org/?cookie=1').then(() => true, () => false);
+    await new Promise((done) => setTimeout(done, 200));
+    return { ran: window.ran ?? false, told };
+  });
+  check(!ran.ran && !ran.told && forbidden.length >= 3, `neither it nor what it would tell (${JSON.stringify(ran)}, ${forbidden.length} refused)`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot('99-failure');

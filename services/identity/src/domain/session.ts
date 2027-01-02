@@ -6,12 +6,19 @@
  * successor and marks the old one spent.
  *
  * The rule that matters is what happens when a SPENT token comes back. A
- * legitimate client never does that: it discarded the old token the moment it
- * got the new one. So a replay means a copy exists somewhere it should not —
- * the token leaked from storage, a log, or a proxy. We cannot tell whether the
- * caller is the victim or the thief, so we revoke the whole family and make
- * both sign in again. This is the OAuth 2 BCP recommendation for public
- * clients, and it is the only cheap way to bound the damage from a leak.
+ * client that got the new one has discarded the old. So a replay means a copy
+ * exists somewhere it should not — the token leaked from storage, a log, or a
+ * proxy. We cannot tell whether the caller is the victim or the thief, so we
+ * revoke the whole family and make both sign in again. This is the OAuth 2 BCP
+ * recommendation for public clients, and it is the only cheap way to bound the
+ * damage from a leak.
+ *
+ * A client that did NOT get the new one has nothing else to come with: somebody
+ * reloaded the page, or went through a tunnel, before the answer was there. So
+ * for a moment, and only while nobody has come with the answer, the old token
+ * is answered again, and the answer that got lost is spent. Were it not lost
+ * but in somebody's hands, they will come with it, and that is a replay
+ * (ADR-0037).
  *
  * All of this is pure: no SQL, no crypto, no clock of its own. The decision is
  * a function of the stored token plus "now", which is what makes it testable
@@ -34,9 +41,16 @@ export type StoredRefreshToken = {
   expiresAt: Date;
   /** Set the moment the token is spent. Non-null means "already used". */
   usedAt: Date | null;
+  /** It was answered, and nobody has come with the answer yet. */
+  unclaimed: boolean;
   /** Set when the family is revoked, by reuse detection or by signing out. */
   revokedAt: Date | null;
 };
+
+/** How long an answer may have been lost for. Longer than a page takes to load
+ *  again on a bad line, and far shorter than the 15 minutes after which
+ *  whoever did get it comes back. */
+export const LOST_ANSWER_MS = 30_000;
 
 export type RotationOutcome =
   | { kind: 'rotate'; spend: TokenId; sessionId: SessionId }
@@ -62,7 +76,12 @@ export function decideRotation(
 
   // Order matters. Reuse is checked BEFORE expiry: a replayed token that also
   // happens to be expired is still a leak, and still has to revoke the family.
-  if (token.usedAt !== null) {
+  const lost =
+    token.usedAt !== null &&
+    token.unclaimed &&
+    token.revokedAt === null &&
+    now.getTime() - token.usedAt.getTime() <= LOST_ANSWER_MS;
+  if (token.usedAt !== null && !lost) {
     return { kind: 'reuse-detected', revokeSession: token.sessionId };
   }
 

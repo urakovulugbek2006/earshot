@@ -42,7 +42,7 @@ Ranked by what hurts most, which is not the same as what is most likely.
 | 2 | **Credentials and sessions** | Account takeover. Compounding: a stolen session becomes a stolen upload permission | Credential stuffers, phishers |
 | 3 | **Signed media URLs** | Leeching — someone embeds our bandwidth in their site. Cheap to exploit, directly costs money | Anyone with a link |
 | 4 | **Room state** | Griefing. One person hijacks the queue of a room of 40 people. Not a breach; still the reason people leave | Trolls |
-| 5 | **Play events** | Inflated counts. Matters the moment play counts are shown publicly, and matters enormously if royalties are ever attached | Artists gaming the chart |
+| 5 | **Play events** | Inflated counts. They are shown publicly now, so it matters: a play is thirty seconds of the server's time and not the player's word ([ADR-0030](adr/0030-a-play-is-thirty-seconds-heard.md)), and matters enormously if royalties are ever attached | Artists gaming the chart |
 
 Note what is *not* on the list: there is no payment data, no PII beyond an email
 address, no private messages. That is a scope decision from
@@ -65,12 +65,12 @@ protect data is not to hold it.**
 
 | | Threat | Control | Status |
 |---|---|---|---|
-| **S** | Credential stuffing with a leaked password list | Rate limit per IP *and* per email; argon2id makes each guess expensive | ⬜ week 2 |
+| **S** | Credential stuffing with a leaked password list | Rate limit per IP *and* per email ([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)); argon2id makes each guess expensive | ✅ |
 | **T** | Attacker modifies a request in flight | TLS, HSTS, no mixed content | ⬜ week 8 |
 | **R** | "I never skipped that track" / "I never uploaded that" | Append-only event log with actor + timestamp (the outbox from ADR-0007 gives this for free) | ✅ designed |
-| **I** | XSS steals the session | Refresh token in an **httpOnly** cookie so JavaScript cannot read it; strict CSP; React escapes by default | 🟡 cookie designed, CSP not |
-| **D** | Request flood | Token bucket in Redis at the BFF; connection cap at Caddy | ⬜ week 7 |
-| **E** | A normal user reaches an admin action | Every endpoint checks authorisation *in the use case*, never only in the controller | ✅ pattern set |
+| **I** | XSS steals the session | Refresh token in an **httpOnly** cookie so JavaScript cannot read it; strict CSP ([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)); React escapes by default | ✅ |
+| **D** | Request flood | Token bucket in Redis at the BFF; connection cap at Caddy | ✅ bucket; ⬜ cap, and a limit on pages, which do not come by the BFF, week 8 |
+| **E** | A normal user reaches an admin action | Every endpoint checks authorisation *in the use case*, never only in the controller. Reviewing uploads is not behind this door at all: catalogd serves it on an address of its own, inside WireGuard, with a password per moderator ([ADR-0035](adr/0035-a-moderator-listens-first.md)) | ✅ pattern set; ⬜ WireGuard, week 8 |
 
 ### Boundary 2 — edge → BFF
 
@@ -94,7 +94,9 @@ data. A BFF that decides permissions can be talked into deciding wrongly.
 | Threat | Control |
 |---|---|
 | Upload of a crafted file that exploits the decoder | **Re-encode everything.** The worker already transcodes to HLS/AAC — so the original is never served, and a polyglot or malformed container dies in ffmpeg instead of in a user's browser. The security property is free |
-| `Content-Type: audio/mpeg` on a file that is not audio | Sniff the magic bytes; never trust the declared type |
+| `Content-Type: audio/mpeg` on a file that is not audio | Nobody looks at the declared type. ffmpeg goes by the content, and is allowed four formats |
+| A playlist uploaded as a song, naming files on the worker or addresses inside the network for ffmpeg to open and publish | The same list of formats, and no protocol but `file` |
+| Half a file, from a connection that broke, published as a whole one | The BFF breaks the connection onwards instead of ending it ([ADR-0032](adr/0032-a-file-goes-through-the-bff.md)) |
 | Upload bomb (10 GB "song") | Hard size cap before the body is read, plus a duration cap after probe |
 | Segment leeching | See decision S1 below |
 
@@ -176,8 +178,9 @@ most of the value for a tenth of the work.
    credential in this project is `*_dev_only` for exactly this reason. The
    production ones must never exist on a laptop.
 2. **A dependency, not our code.** 900 lines of ours, tens of thousands of
-   theirs. `pnpm audit` in CI and Dependabot on, from week 2. This is the
-   single highest-yield control in the document and it takes ten minutes.
+   theirs. `pnpm audit` and `govulncheck` in CI, on every change and once a
+   week, and Dependabot. It was written here in week 2 and done in week 7, and
+   by then there were 80 known holes in the packages, 5 of them critical.
 3. **The forgotten open port.** `docker-compose.yml` exposes Postgres on 5432
    because that is convenient in development. The day that compose file is
    copied to a server, the database is on the internet with a password that is

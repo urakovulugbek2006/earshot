@@ -18,12 +18,15 @@
     "contracts": "pnpm --filter @earshot/contracts build"
   },
   "devDependencies": {
-    "turbo": "2.3.3",
+    "turbo": "2.11.19",
     "typescript": "5.7.2"
   },
   "pnpm": {
     "overrides": {
-      "@tailwindcss/oxide": "4.3.5"
+      "@tailwindcss/oxide": "4.3.5",
+      "next>postcss": "^8.5.23",
+      "@typescript-eslint/typescript-estree>minimatch": "^11.0.25",
+      "minimatch>@isaacs/nonrecursive-glob-match": "^1.1.11"
     }
   }
 }

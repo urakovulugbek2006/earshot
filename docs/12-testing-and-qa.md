@@ -24,7 +24,7 @@ between a suite that protects you and a suite that lies to you.
 
 **The rule that matters: prefer fakes.** A mocked repository asserts that your
 code called `rotate()`. A fake proves that `rotate()` is *atomic* — that two
-requests presenting the same refresh token cannot both succeed. Only one of
+requests presenting the same refresh token leave one live token behind. Only one of
 those is the property anyone cares about.
 
 ### Shapes
@@ -175,6 +175,9 @@ is readable. The scenario that matters is not "N requests per second" — it is
 thing whose failure mode is unknown. Ladder: 10 → 40 → 100 → 250 in one room,
 and record where sync breaks. *That number is a product fact*, not a
 performance metric: it decides the room size cap.
+
+**Done, without k6**, and why is in [docs/17](17-load-test.md): one room came apart at
+100 and, mended, holds 500.
 
 ### T4 — CI strictness
 

@@ -28,13 +28,14 @@ that **structure and skin are independent**:
 | Token | Night (primary) | Light | Role |
 |---|---|---|---|
 | `accent` | `#A78BFA` | `#5B21B6` | **Actions only** — play, publish, join, sign in |
-| `status.live` | `#F3C84E` | `#75590A` | **Means live** — in-sync chip, on-air rooms |
+| `status.live` | `#F3C84E` | `#74580A` | **Means live** — in-sync chip, on-air rooms |
 | `status.warn` | `#E0953A` | `#954309` | Drifting, reconnecting |
 | `status.error` | `#F0564A` | `#9E2B22` | Failed jobs |
 | `status.info` | `#8AA8F5` | `#1B45C4` | Tertiary fills |
 | `bg.base` | `#0D0916` | `#E6DEF7` | Ground — **violet**, not grey |
 | `bg.surface` | `#17122A` | `#F1EBFB` | Lightest surface — **and the on-accent text** |
 | `border.hair` | `#2C2442` | `#C9BBE8` | The 1px signature |
+| `border.control` | `#8D85A6` | `#7D6AAD` | Round what is typed in or chosen from |
 
 ### The grounds are violet, and there is no white token
 

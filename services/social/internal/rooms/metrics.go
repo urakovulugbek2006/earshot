@@ -24,6 +24,12 @@ type Metrics struct {
 	Drift       prometheus.Histogram
 	RTT         prometheus.Histogram
 	Corrections *prometheus.CounterVec
+	Ready       prometheus.Histogram
+	Chat        *prometheus.CounterVec
+	// What went wrong talking to the shared state, by what was being done.
+	// Nothing here is fatal -- the room degrades to this pod -- which is
+	// exactly why it needs counting: a quiet failure is one nobody fixes.
+	BackplaneErrors *prometheus.CounterVec
 }
 
 // NewMetrics registers the room collectors. reg may be nil, which returns a
@@ -65,7 +71,28 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5}),
 		Corrections: f.counterVec("earshot_room_corrections_total",
 			"What clients did about their drift.", "action"),
+		Chat: f.counterVec("earshot_room_chat_messages_total",
+			"Chat messages received, by what became of them.", "outcome"),
+		BackplaneErrors: f.counterVec("earshot_room_backplane_errors_total",
+			"Failed calls to the shared room state, by operation.", "op"),
+		// The number LeadMs is supposed to be set from. Buckets are dense
+		// around the 1.5 s guess it replaces, because the question this
+		// answers is "is p95 above or below that line", and a bucket edge
+		// at the line is what makes the answer readable off a graph.
+		Ready: f.histogram("earshot_room_ready_seconds",
+			"Client-reported time from receiving a new track to being able to play it.",
+			[]float64{0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10}),
 	}
+}
+
+// ObserveReady records how long one client took to get a freshly loaded track
+// to the point of playing. Same distrust as ObserveReport: a missing value is
+// not a report of zero, and a hostile one must not be able to move the sum.
+func (m *Metrics) ObserveReady(readyMs float64) {
+	if readyMs <= 0 || math.IsNaN(readyMs) || math.IsInf(readyMs, 0) {
+		return
+	}
+	m.Ready.Observe(math.Min(readyMs, 60_000) / 1000)
 }
 
 // ObserveReport folds one client's self-report into the histograms.

@@ -8,243 +8,167 @@
  * This is the first page where the whole system is doing something a person
  * would recognise as the product.
  */
-import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
-import { Button, Label, Panel, StatusChip } from '@earshot/ui';
+import { Field, Label, Panel, Select } from '@earshot/ui';
 
-import { RequestFailed, useSession } from '../lib/session';
-
-type Artist = { id: string; name: string };
-type Track = {
-  id: string;
-  title: string;
-  durationMs: number;
-  album: { id: string; title: string; kind: string; artist: Artist };
-  artists: (Artist & { role: string })[];
-};
-
-type PlayerState =
-  | { status: 'idle' }
-  | { status: 'loading'; track: Track }
-  | { status: 'playing'; track: Track }
-  | { status: 'paused'; track: Track }
-  | { status: 'error'; track: Track; message: string };
-
-const mmss = (ms: number) => {
-  const total = Math.round(ms / 1000);
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-};
+import { AddTrack } from '../lib/add-track';
+import type { Genre, Track } from '../lib/library';
+import { LinkButton } from '../lib/link-button';
+import { PageFrame } from '../lib/page-frame';
+import { PagedList } from '../lib/paged-list';
+import { usePlayer } from '../lib/player';
+import { SearchResults } from '../lib/search-results';
+import { useSession } from '../lib/session';
+import { TrackRow } from '../lib/track-row';
+import { usePages } from '../lib/use-pages';
+import { useSearch } from '../lib/use-search';
 
 export default function Listen() {
-  const { state, authedFetch } = useSession();
-  const [tracks, setTracks] = useState<Track[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
-  const [player, setPlayer] = useState<PlayerState>({ status: 'idle' });
+  const { state } = useSession();
+  const [genres, setGenres] = useState<Genre[] | null>(null);
+  const [asked, setAsked] = useState('');
+  const { playNow } = usePlayer();
+  const [typed, setTyped] = useState('');
+  // One that is not among those to choose from is no genre at all, or the page
+  // would keep to something it does not say it is keeping to.
+  const genre = genres?.find((g) => g.id === asked)?.id ?? null;
+  const ready = asked === '' || genres !== null;
+  const search = useSearch(ready ? typed : '', genre);
+  // A track can be in the catalogue and among what was found, fetched at
+  // different times. This is what has been pressed since.
+  const [likes, setLikes] = useState<ReadonlyMap<string, boolean>>(new Map());
 
-  const audio = useRef<HTMLAudioElement | null>(null);
-  // hls.js holds buffers and a worker, so an instance that is not destroyed
-  // keeps fetching segments for a track nobody is listening to.
-  const hls = useRef<{ destroy(): void } | null>(null);
+  // In the address, so that coming back from a playlist comes back to what was
+  // found. Replaced and not pushed: nobody wants to go back letter by letter.
+  useEffect(() => {
+    const at = new URLSearchParams(window.location.search);
+    setTyped(at.get('q') ?? '');
+    setAsked(at.get('genre') ?? '');
+  }, []);
+  function lookFor(text: string, of: string) {
+    setTyped(text);
+    setAsked(of);
+    const at = new URLSearchParams();
+    if (text.trim() !== '') at.set('q', text);
+    if (of !== '') at.set('genre', of);
+    window.history.replaceState(null, '', `${window.location.pathname}${at.size > 0 ? `?${at}` : ''}`);
+  }
 
   useEffect(() => {
     let cancelled = false;
-    // Browsing needs no account, so this is a plain fetch -- see the note on
-    // the BFF route: a shop window does not ask for a password.
-    void fetch('/api/v1/tracks?limit=50')
-      .then(async (res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        return (await res.json()) as { items: Track[] };
-      })
-      .then((page) => {
-        if (!cancelled) setTracks(page.items);
-      })
-      .catch(() => {
-        if (!cancelled) setListError('Could not reach the catalogue.');
+    void fetch('/api/v1/genres')
+      .then(async (res) => (res.ok ? ((await res.json()) as { items: Genre[] }).items : []))
+      // Without them there is nothing to choose, and everything else is there.
+      .catch(() => [])
+      .then((all) => {
+        if (!cancelled) setGenres(all);
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Whatever happens to this page, the player stops. Leaving audio running
-  // after a route change is the bug every music app ships once.
-  useEffect(
-    () => () => {
-      hls.current?.destroy();
-      hls.current = null;
-    },
-    []
-  );
-
-  const play = useCallback(
-    async (track: Track) => {
-      hls.current?.destroy();
-      hls.current = null;
-      setPlayer({ status: 'loading', track });
-
-      let playlistUrl: string;
-      try {
-        // The ticket needs a session: segments are bandwidth, and bandwidth
-        // is a bill (ADR-0021, and the 401 in the contract).
-        const res = await authedFetch(`/tracks/${track.id}/playback`);
-        if (!res.ok) {
-          throw new RequestFailed(await res.json().catch(() => ({})), res.status);
-        }
-        ({ playlistUrl } = (await res.json()) as { playlistUrl: string });
-      } catch (err) {
-        const message =
-          err instanceof RequestFailed && err.status === 401
-            ? 'Sign in to listen.'
-            : 'Could not get a playback ticket.';
-        setPlayer({ status: 'error', track, message });
-        return;
-      }
-
-      const el = audio.current;
-      if (el === null) return;
-
-      // Safari plays HLS natively and hls.js refuses to run there, so the
-      // native path is not a fallback -- it is the only path on iOS, which
-      // is half the phones a music app meets.
-      if (el.canPlayType('application/vnd.apple.mpegurl') !== '') {
-        el.src = playlistUrl;
-        await el.play().catch(() => setPlayer({ status: 'error', track, message: 'Playback failed.' }));
-        return;
-      }
-
-      // Loaded on demand: hls.js is ~120 KiB (measured in spikes/hls-sync),
-      // and a visitor who only browses should never pay for it.
-      const { default: Hls } = await import('hls.js');
-      if (!Hls.isSupported()) {
-        setPlayer({ status: 'error', track, message: 'This browser cannot play HLS.' });
-        return;
-      }
-      const instance = new Hls({ enableWorker: true });
-      hls.current = instance;
-      instance.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        // A 403 means the six-hour signature expired (ADR-0017). The fix is
-        // another ticket, not an error message -- but only once, or a dead
-        // track becomes an infinite loop against our own endpoint.
-        setPlayer({
-          status: 'error',
-          track,
-          message: data.response?.code === 403 ? 'That link expired. Press play again.' : 'Playback failed.',
-        });
-      });
-      instance.loadSource(playlistUrl);
-      instance.attachMedia(el);
-      await el.play().catch(() => {
-        /* A browser that blocks autoplay is not an error: the controls work. */
-      });
-    },
-    [authedFetch]
-  );
-
-  const current = 'track' in player ? player.track : null;
+  const row = (track: Track) => {
+    const liked = likes.get(track.id) ?? track.liked;
+    return (
+      <TrackRow
+        key={track.id}
+        track={liked === undefined ? track : { ...track, liked }}
+        onPlay={() => playNow(track)}
+        onLiked={(now) => setLikes((had) => new Map(had).set(track.id, now))}
+      >
+        {state.status === 'signed-in' && <AddTrack track={track} />}
+      </TrackRow>
+    );
+  };
 
   return (
-    <main className="min-h-dvh bg-base px-4 py-12 text-primary">
-      <div className="mx-auto w-full max-w-2xl">
-        <header className="mb-8 flex items-end justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-semibold tracking-tight">Earshot</h1>
-            <p className="mt-1 text-[11.5px] text-muted">Everything published, newest first.</p>
-          </div>
-          <div className="flex gap-2">
-            <Link href="/rooms">
-              <Button variant="ghost">Rooms</Button>
-            </Link>
-            <Link href="/">
-              <Button variant="quiet">{state.status === 'signed-in' ? 'Account' : 'Sign in'}</Button>
-            </Link>
-          </div>
-        </header>
+    <PageFrame
+      title="Listen"
+      heading="Earshot"
+      intro="Everything published, newest first."
+      actions={
+        <>
+          <LinkButton href="/library" variant="ghost">Library</LinkButton>
+          <LinkButton href="/rooms" variant="ghost">Rooms</LinkButton>
+          <LinkButton href="/" variant="quiet">
+            {state.status === 'signed-in' ? 'Account' : 'Sign in'}
+          </LinkButton>
+        </>
+      }
+    >
 
-        <Panel
-          title="Catalogue"
-          aside={
-            tracks === null ? null : <Label>{tracks.length === 1 ? '1 track' : `${tracks.length} tracks`}</Label>
-          }
-        >
-          {listError !== null ? (
-            <p role="alert" className="p-4 text-[11.5px] text-error">
-              {listError}
-            </p>
-          ) : tracks === null ? (
-            <p className="p-4 text-[11.5px] text-muted">Reading the catalogue…</p>
-          ) : tracks.length === 0 ? (
-            <p className="p-4 text-[11.5px] text-muted">
-              Nothing published yet. Upload a file and it appears here the moment the worker
-              finishes.
-            </p>
-          ) : (
-            <ul>
-              {tracks.map((track) => {
-                const isCurrent = current?.id === track.id;
-                return (
-                  <li
-                    key={track.id}
-                    className="flex items-center gap-3 border-t border-hair px-4 py-3 first:border-t-0"
-                  >
-                    <Button
-                      variant={isCurrent && player.status === 'playing' ? 'ghost' : 'accent'}
-                      size="sm"
-                      aria-label={`Play ${track.title}`}
-                      onClick={() => void play(track)}
-                    >
-                      {isCurrent && player.status === 'loading' ? '…' : 'Play'}
-                    </Button>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12.5px]">{track.title}</p>
-                      <p className="truncate text-[11px] text-muted">
-                        {track.artists.map((a) => a.name).join(', ')}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[11px] text-muted">{mmss(track.durationMs)}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Panel>
-
-        <div className="mt-6">
-          <Panel
-            title="Player"
-            aside={
-              player.status === 'playing' ? (
-                <StatusChip tone="live">playing</StatusChip>
-              ) : player.status === 'error' ? (
-                <StatusChip tone="error">stopped</StatusChip>
-              ) : null
-            }
+      <form role="search" className="mb-6 flex gap-3" onSubmit={(e) => e.preventDefault()}>
+        <Field
+          id="search"
+          label="Search"
+          type="search"
+          autoComplete="off"
+          maxLength={200}
+          className="min-w-0 flex-1"
+          placeholder={state.status === 'signed-in' ? 'Tracks, artists, playlists' : 'Tracks and artists'}
+          value={typed}
+          onChange={(e) => lookFor(e.target.value, asked)}
+        />
+        {genres !== null && genres.length > 0 && (
+          <Select
+            id="genre"
+            label="Genre"
+            className="w-28 sm:w-44"
+            value={genre ?? ''}
+            onChange={(e) => lookFor(typed, e.target.value)}
           >
-            <div className="p-4">
-              <p className="text-[12.5px]" data-testid="now-playing">
-                {current === null ? 'Nothing selected' : current.title}
-              </p>
-              {player.status === 'error' && (
-                <p role="alert" data-testid="player-error" className="mt-1 text-[11.5px] text-error">
-                  {player.message}
-                </p>
-              )}
-              {/* The browser's own controls. A custom transport belongs with
-                  the room player, where position is shared; building one here
-                  would be a second thing to keep in sync. */}
-              <audio
-                ref={audio}
-                controls
-                className="mt-3 w-full"
-                data-testid="player"
-                onPlaying={() => setPlayer((p) => ('track' in p ? { status: 'playing', track: p.track } : p))}
-                onPause={() => setPlayer((p) => ('track' in p ? { status: 'paused', track: p.track } : p))}
-              />
-            </div>
-          </Panel>
-        </div>
-      </div>
-    </main>
+            <option value="">Any</option>
+            {genres.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </Select>
+        )}
+      </form>
+
+      {!ready ? (
+        <Panel title="Catalogue">
+          <p className="p-4 text-[11.5px] text-muted">Reading…</p>
+        </Panel>
+      ) : search.status === 'idle' ? (
+        // Made afresh for another genre, so that what is shown is never the
+        // last one's.
+        <Catalogue key={genre} genre={genre} row={row} />
+      ) : (
+        <SearchResults search={search} row={row} />
+      )}
+    </PageFrame>
+  );
+}
+
+function Catalogue({ genre, row }: { genre: string | null; row: (track: Track) => ReactNode }) {
+  // Browsing needs no account -- see the note on the BFF route: a shop window
+  // does not ask for a password.
+  const tracks = usePages<Track>(genre === null ? '/tracks' : `/tracks?genre=${genre}`, { open: true });
+  const count = tracks.items?.length ?? 0;
+  return (
+    <Panel
+      title="Catalogue"
+      aside={
+        // Not of a list that goes on: it would be how many are on the page.
+        tracks.items !== null &&
+        tracks.more === null && <Label>{count === 1 ? '1 track' : `${count} tracks`}</Label>
+      }
+    >
+      <PagedList
+        of={tracks}
+        empty={
+          genre === null
+            ? 'Nothing published yet. What is uploaded appears here as soon as it is ready.'
+            : 'Nothing of this genre any more.'
+        }
+        unreachable="Could not reach the catalogue."
+      >
+        {tracks.items?.map(row)}
+      </PagedList>
+    </Panel>
   );
 }

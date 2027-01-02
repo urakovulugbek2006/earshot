@@ -25,10 +25,17 @@ assertExact<Exact<Schemas['Track']['album'], Schemas['Album']>>(true);
 assertExact<Exact<Schemas['Artist']['bio'], string | null | undefined>>(true);
 assertExact<Exact<Schemas['Playlist']['description'], string | null | undefined>>(true);
 
+/* A withdrawn track keeps its place in a playlist, with nothing to show for it. */
+assertExact<Exact<Schemas['PlaylistItem']['track'], Schemas['Track'] | null>>(true);
+
+assertExact<Exact<Schemas['QueueItem']['track'], Schemas['Track'] | null>>(true);
+
 /* The error code is a closed set, so a switch over it can be exhaustive. */
 type Code = Schemas['Problem']['code'];
 const describeFailure = (code: Code): string => {
   switch (code) {
+    case 'not_published': return 'still being processed';
+    case 'already_sent': return 'all of it is here already';
     case 'email_taken': return 'that address already has an account';
     case 'invalid_credentials': return 'wrong email or password';
     case 'session_expired': return 'signed out — sign in again';
@@ -39,6 +46,8 @@ const describeFailure = (code: Code): string => {
     case 'rate_limited': return 'too many tries — wait a moment';
     case 'track_unavailable': return 'this track is no longer available';
     case 'room_closed': return 'the host closed this room';
+    case 'search_unavailable': return 'search is not answering';
+    case 'playing_elsewhere': return 'playing on another device';
     // No default. Adding a code to the spec breaks this line, which is the
     // point: a new failure mode should force someone to write its wording.
   }

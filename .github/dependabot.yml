@@ -1,0 +1,21 @@
+# One pull request a week for each of these, and not one for each package.
+# Holes that are known come on their own and at once.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      minor: { update-types: [minor, patch] }
+    open-pull-requests-limit: 5
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      minor: { update-types: [minor, patch] }
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      all: { patterns: ['*'] }

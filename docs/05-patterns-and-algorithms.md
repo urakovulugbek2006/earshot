@@ -116,6 +116,16 @@ Implement: key generation between two bounds, rebalancing when keys grow long,
 and the tie-break when two clients generate the same key. Then prove it with a
 concurrency test.
 
+**Built for playlists and the queue** in `pkg/order`. A list like that has one
+owner, so two keys can only collide from two tabs, and the tie-break is simply
+not to have one: the row of the list is locked while a key is chosen. A queue shared by a whole room will want something better. Two things that were
+not obvious beforehand:
+
+- The database has to compare the keys the way the code does. In `en_US`, which
+  the postgres image defaults to, `aa` sorts before `aV`.
+- Rebalancing has to move every key out of the way before writing the new ones,
+  because a unique index is checked row by row and not at the end.
+
 #### ★ 2. Clock offset estimation and drift control (week 6)
 Already specified in `04-listening-rooms-design.md`. The algorithmic content:
 
@@ -139,6 +149,9 @@ complaint is real with a histogram, then implement artist-aware spreading
 (Spotify published their approach). This is a perfect lesson in *the correct
 algorithm being the wrong answer*.
 
+**Built for the queue** in `services/playback/internal/queue/shuffle.go`, and
+measured in [notes/shuffle.md](notes/shuffle.md).
+
 ### Everything else, by week
 
 | Week | Problem | Technique | Data structure |
@@ -146,7 +159,7 @@ algorithm being the wrong answer*.
 | 2 | ★ Rate limiting | **Token bucket** vs sliding-window log vs sliding-window counter — implement all three in Redis Lua and compare memory/accuracy | Redis hash, sorted set |
 | 2 | Password hashing cost tuning | argon2id parameter selection against a latency budget | — |
 | 3 | ★ Waveform peaks from PCM | min/max **decimation** over windows; then **LTTB** (Largest-Triangle-Three-Buckets) for visually honest downsampling | Fixed-size float array |
-| 3 | Resumable upload | chunk accounting, checksum verification | Bitmap of received chunks |
+| 3 | Resumable upload | chunk accounting, checksum verification | A row for each chunk that arrived, with its checksum ([ADR-0033](adr/0033-a-file-comes-in-parts.md)) |
 | 3 | Backoff scheduling | **decorrelated jitter** — compare against full jitter and fixed interval | Priority queue |
 | 4 | ★ Seek → HLS segment | **binary search** over cumulative segment durations | Sorted interval array |
 | 4 | ★ Client segment cache | **LRU** — hash map + doubly linked list, O(1) get and put. The canonical interview question, with a real purpose for once | Hash map + DLL |

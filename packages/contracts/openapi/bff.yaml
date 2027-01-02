@@ -25,6 +25,10 @@ info:
 
     Errors are RFC 9457 problem details. The `code` extension is the field to
     switch on; `title` and `detail` are for humans and may be reworded.
+
+    **Anything can answer 429** with `rate_limited`, and then `Retry-After` says
+    in how many seconds to ask again (ADR-0036). Listed are those that have a
+    limit of their own, lower than the one on everything together.
   license:
     name: AGPL-3.0-or-later
     identifier: AGPL-3.0-or-later
@@ -39,13 +43,15 @@ tags:
   - name: auth
     description: Registration, sign-in, and the rotating refresh token.
   - name: catalog
-    description: Artists, albums, tracks, search. Read-only to clients.
+    description: Artists, albums, tracks, search. Read-only here; see uploads.
   - name: playback
     description: The queue, what is playing, and getting a playable URL.
   - name: library
     description: Playlists, likes, follows, recently played.
   - name: rooms
     description: Creating and joining rooms. Live playback is over WebSocket.
+  - name: uploads
+    description: Putting music in, and changing what one put in.
 
 security:
   - accessToken: []
@@ -62,7 +68,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/Credentials' }
+            schema: { $ref: '#/components/schemas/Registration' }
       responses:
         '201':
           description: |
@@ -78,8 +84,7 @@ paths:
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
-        '429':
-          $ref: '#/components/responses/Problem'
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /auth/login:
     post:
@@ -108,8 +113,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '429':
-          $ref: '#/components/responses/Problem'
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /auth/refresh:
     post:
@@ -137,10 +141,12 @@ paths:
       tags: [auth]
       summary: Revoke this session
       operationId: logout
-      description: Signing out twice is not an error.
+      security: []
+      description: |
+        Of the cookie, and of whoever has it: an access token that has run out is
+        no reason to stay signed in. Signing out twice is not an error.
       responses:
         '204': { description: Signed out. }
-        '401': { $ref: '#/components/responses/Problem' }
 
   /me:
     get:
@@ -156,12 +162,66 @@ paths:
         '401':
           $ref: '#/components/responses/Problem'
 
+    patch:
+      tags: [auth]
+      summary: Change what other listeners see you called
+      operationId: updateMe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName]
+              properties:
+                displayName: { $ref: '#/components/schemas/DisplayName' }
+      responses:
+        '200':
+          description: Changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /users:
+    get:
+      tags: [rooms]
+      summary: What these people are called
+      operationId: listPeople
+      description: |
+        A room and its chat speak in user ids; this turns them into names.
+        Ids nobody has are left out. Never an email address: `Person` is what
+        one listener may learn about another.
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: One to a hundred user ids, separated by commas.
+          schema: { type: string, minLength: 36, maxLength: 3699 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Person' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
   # ── catalog ────────────────────────────────────────────────────────────
   /search:
     get:
       tags: [catalog]
       summary: Typo-tolerant search over tracks, artists, albums and playlists
       operationId: search
+      # As for `/tracks`: with a token, tracks say whether they are liked.
+      security: [{}, { accessToken: [] }]
       parameters:
         - name: q
           in: query
@@ -173,40 +233,76 @@ paths:
           schema:
             type: string
             enum: [track, artist, album, playlist]
-        - name: genre
+        - $ref: '#/components/parameters/Genre'
+        - name: limit
           in: query
-          schema: { type: string }
-        - $ref: '#/components/parameters/Limit'
+          description: Of each kind.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
           description: |
             Results come from the search projection, which is built from the
-            event log and is therefore seconds behind the catalogue
-            (ADR-0007). A track published a moment ago may not be here yet.
+            event log and is therefore a moment behind the catalogue
+            (ADR-0007). A track just published may not be here yet; one just
+            withdrawn, or a playlist just made private, never is.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SearchResults' }
+        '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /artists/{artistId}:
     get:
       tags: [catalog]
       summary: One artist
       operationId: getArtist
+      security: [{}, { accessToken: [] }]
+      description: |
+        There for as long as something of theirs can be heard. With a token it
+        says whether the listener follows them.
       parameters: [{ $ref: '#/components/parameters/ArtistId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/Artist' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+
+  /artists/{artistId}/tracks:
+    get:
+      tags: [catalog]
+      summary: An artist's tracks, newest first
+      operationId: listArtistTracks
+      security: [{}, { accessToken: [] }]
+      description: |
+        Everything they can be heard on, including what they are only featured
+        on. With a token the tracks say whether they are liked, as on
+        `/tracks`. They say how often they were played with or without one.
+      parameters:
+        - $ref: '#/components/parameters/ArtistId'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /artists/{artistId}/albums:
     get:
       tags: [catalog]
       summary: An artist's albums, newest first
       operationId: listArtistAlbums
+      security: [{}, { accessToken: [] }]
+      description: |
+        Without their singles. A single is an album of one track, and that one
+        is already among the artist's tracks.
       parameters:
         - $ref: '#/components/parameters/ArtistId'
         - $ref: '#/components/parameters/Cursor'
@@ -216,19 +312,28 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/AlbumPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /albums/{albumId}:
     get:
       tags: [catalog]
       summary: One album, with its tracks in order
       operationId: getAlbum
+      security: [{}, { accessToken: [] }]
+      description: |
+        There for as long as something on it can be heard. A track that was
+        withdrawn is left out, and the others keep their numbers. With a token
+        the tracks say whether they are liked, as on `/tracks`. They say how
+        often they were played with or without one.
       parameters: [{ $ref: '#/components/parameters/AlbumId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/AlbumDetail' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
 
   /tracks:
@@ -236,6 +341,10 @@ paths:
       tags: [catalog]
       summary: Published tracks, newest first
       operationId: listTracks
+      # Either. With a token the tracks say whether they are liked; a token
+      # that has expired is refused rather than quietly ignored, or a client
+      # would be shown its own likes as missing and never think to refresh.
+      security: [{}, { accessToken: [] }]
       description: |
         A plain listing straight off the catalogue, not the search projection
         -- so unlike `/search` it shows a track the moment it is published.
@@ -244,6 +353,7 @@ paths:
         that is seconds behind is the wrong thing to hand someone who has
         just uploaded a file and wants to hear it.
       parameters:
+        - $ref: '#/components/parameters/Genre'
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
       responses:
@@ -251,19 +361,42 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+
+  /genres:
+    get:
+      tags: [catalog]
+      summary: What there is to narrow a list of tracks or a search to
+      operationId: listGenres
+      security: []
+      description: |
+        The ones with something to hear, those with the most tracks first, and
+        no more than a hundred. Uploaders name them, so there is no fixed list.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Genre' } }
 
   /tracks/{trackId}:
     get:
       tags: [catalog]
       summary: One track
       operationId: getTrack
+      security: [{}, { accessToken: [] }]
       parameters: [{ $ref: '#/components/parameters/TrackId' }]
       responses:
         '200':
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/Track' } }
+        '401': { $ref: '#/components/responses/Problem' }
         '404':
           description: |
             Also returned for a withdrawn track. Tracks are never deleted
@@ -293,12 +426,18 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/PlaybackTicket' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /playback/state:
     get:
       tags: [playback]
       summary: Where this listener is, across devices
       operationId: getPlaybackState
+      description: |
+        As of now and not as of the last report: while something is playing the
+        position moves on by itself, so that another device can start on the
+        same second. A device that has not been heard of for 30 seconds is
+        taken to have stopped where it last said it was.
       responses:
         '200':
           description: OK
@@ -309,17 +448,26 @@ paths:
       tags: [playback]
       summary: Report position and whether audio is running
       operationId: putPlaybackState
+      description: |
+        Sent when something changes and every 10 seconds while playing. This is
+        also what `/me/recently-played` is made from: a report from five seconds
+        into a track or later, or the end of it, is having played it.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/PlaybackStateUpdate' }
       responses:
-        '200':
-          description: OK
-          content:
-            application/json: { schema: { $ref: '#/components/schemas/PlaybackState' } }
+        '204': { description: Noted. }
         '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409':
+          description: |
+            `playing_elsewhere`. Play was pressed on another device since this
+            one last did; stop here.
+          content:
+            application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /queue:
     get:
@@ -332,9 +480,52 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/Queue' } }
         '401': { $ref: '#/components/responses/Problem' }
+    put:
+      tags: [playback]
+      summary: Put these tracks in the queue, in place of what is there
+      operationId: replaceQueue
+      description: |
+        What pressing play in a playlist does. Ids of tracks that cannot be
+        played are kept and come back with a null track.
+
+        If the queue is shuffled it stays so, and the answer is in the order
+        these will be played in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceQueue' }
+      responses:
+        '200':
+          description: The queue as it is now.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Queue' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+    patch:
+      tags: [playback]
+      summary: Shuffle the queue, or repeat it
+      operationId: setQueueMode
+      description: |
+        Kept with the queue and so the same on every device. Shuffling puts
+        everything in it in a new order, with tracks by one artist kept apart.
+        The order it was lined up in is kept beside that one and comes back when
+        shuffle is turned off. Asking for what it already is changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QueueMode' }
+      responses:
+        '200':
+          description: The queue as it is now.
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Queue' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [playback]
-      summary: Clear the queue
+      summary: Take out everything except what is playing
       operationId: clearQueue
       responses:
         '204': { description: Cleared. }
@@ -357,6 +548,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /queue/items/{itemId}:
     patch:
@@ -380,6 +572,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/QueueItem' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
     delete:
       tags: [playback]
       summary: Remove one item
@@ -394,7 +587,7 @@ paths:
   /me/playlists:
     get:
       tags: [library]
-      summary: The listener's playlists
+      summary: The listener's playlists, last changed first
       operationId: listMyPlaylists
       parameters:
         - $ref: '#/components/parameters/Cursor'
@@ -405,6 +598,38 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistPage' } }
         '401': { $ref: '#/components/responses/Problem' }
+
+  /me/likes:
+    get:
+      tags: [library]
+      summary: Everything the listener has liked, latest first
+      operationId: listLikes
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/LikePage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /me/following:
+    get:
+      tags: [library]
+      summary: The artists the listener follows, latest first
+      operationId: listFollowing
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/FollowPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /me/recently-played:
     get:
@@ -417,10 +642,13 @@ paths:
           description: |
             Kept by `playback`, not read from analytics: the analytics store is
             fed through Kafka and is seconds behind, and this list has to show
-            the track that just finished.
+            the track that just finished. Each track once, at the time it was
+            last played. `nextCursor` is always null: there are 200 at most, and
+            a list that reorders itself is not one to page through.
           content:
             application/json: { schema: { $ref: '#/components/schemas/TrackPage' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
 
   /playlists:
     post:
@@ -451,8 +679,14 @@ paths:
           description: OK
           content:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistDetail' } }
-        '403': { $ref: '#/components/responses/Problem' }
-        '404': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404':
+          description: |
+            Also the answer for somebody else's private playlist. Saying it is
+            forbidden would say that it exists.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
     patch:
       tags: [library]
       summary: Rename, re-describe, or change who can see it
@@ -462,7 +696,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PlaylistInput' }
+            schema: { $ref: '#/components/schemas/PlaylistChanges' }
       responses:
         '200':
           description: Updated.
@@ -498,6 +732,11 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/PlaylistItem' } }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '422':
+          description: The playlist is full. It holds 500 tracks.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
 
   /playlists/{playlistId}/items/{itemId}:
     patch:
@@ -574,6 +813,168 @@ paths:
         '204': { description: Unfollowed. }
         '401': { $ref: '#/components/responses/Problem' }
 
+  # ── uploads ────────────────────────────────────────────────────────────
+  /uploads:
+    post:
+      tags: [uploads]
+      summary: Begin to send a file that is to become a track
+      operationId: beginUpload
+      description: |
+        Says what it is and how big. The file follows in parts, each as big
+        as `sending.partSize` in the answer and the last as big as what is
+        left. One that no part has come of for a week is forgotten.
+
+        By invitation (ADR-0003). `mayUpload` in `GET /me/uploads` says who has
+        one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, artist, rights, size]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 300 }
+                artist:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  description: Found by name among uploaders' artists, or made.
+                album:
+                  type: string
+                  minLength: 1
+                  maxLength: 300
+                  description: With `position`, or neither, and then it is a single.
+                position: { type: integer, minimum: 1, maximum: 100, description: Its number on the album. }
+                genres:
+                  type: array
+                  maxItems: 5
+                  items: { $ref: '#/components/schemas/GenreName' }
+                rights: { $ref: '#/components/schemas/RightsSaid' }
+                size: { type: integer, minimum: 1, description: 'Of the file, in bytes. Up to 512 MiB.' }
+      responses:
+        '201':
+          description: Begun
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '413': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
+
+  /uploads/{uploadId}/parts/{number}:
+    put:
+      tags: [uploads]
+      summary: Send a part of the file
+      operationId: sendUploadPart
+      description: |
+        In any order, and as often as it takes: a part that is sent again
+        replaces itself. It is there whole or not at all, so what to do about a
+        connection that broke is to send that part again.
+
+        With the last one missing the answer says `received`, and the rest
+        happens without anybody: `GET /me/uploads` says what came of it. From
+        then on a part is `409`, and whoever did not hear the answer to the last
+        one learns from that that it arrived.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: number
+          in: path
+          required: true
+          description: From 1.
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: {}
+      responses:
+        '200':
+          description: Arrived
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
+  /uploads/{uploadId}:
+    patch:
+      tags: [uploads]
+      summary: Change the track it became
+      operationId: editUpload
+      description: |
+        What is left out stays as it is. Withdrawing a track takes it out of
+        every list, search and playback; in the playlists that hold it, it
+        keeps its place and is unavailable. Nothing is deleted, and it can be
+        put back.
+
+        Somebody else's upload is `404`, and one with no track yet is `409`.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                title: { type: string, minLength: 1, maxLength: 300 }
+                genres: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/GenreName' } }
+                rights: { $ref: '#/components/schemas/RightsSaid' }
+                withdrawn: { type: boolean }
+      responses:
+        '200':
+          description: Changed
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/Upload' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [uploads]
+      summary: Give up one that is not all there
+      operationId: discardUpload
+      description: |
+        What arrived of it is deleted. Once it is all there it is `409`, and
+        what can be done then is to withdraw the track.
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Gone. }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+
+  /me/uploads:
+    get:
+      tags: [uploads]
+      summary: What one has uploaded, newest first
+      operationId: listMyUploads
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/UploadPage' } }
+        '401': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+
   # ── rooms ──────────────────────────────────────────────────────────────
   /rooms:
     post:
@@ -591,6 +992,7 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /rooms/{roomId}:
     get:
@@ -626,12 +1028,63 @@ paths:
       description: |
         Codes do not expire — an expiry breaks a room that is still in use.
         Rotating is the same control with a better failure mode: the host
-        chooses the moment, and nobody already inside is thrown out.
+        chooses the moment, and nobody already inside is thrown out: they can
+        come back by the room's id. Whoever left before the change cannot.
       responses:
         '200':
           description: Rotated.
           content:
             application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+
+  /rooms/{roomId}/removed:
+    get:
+      tags: [rooms]
+      summary: Who has been put out of this room
+      operationId: listRemovedPeople
+      parameters: [{ $ref: '#/components/parameters/RoomId' }]
+      responses:
+        '200':
+          description: Latest first. Only the room's owner may ask.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userIds]
+                properties:
+                  userIds: { type: array, items: { type: string, format: uuid } }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+
+  /rooms/{roomId}/removed/{userId}:
+    put:
+      tags: [rooms]
+      summary: Put somebody out, and keep them out
+      operationId: removePerson
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserId'
+      description: |
+        Closes their connections at once and refuses the invite code from then
+        on. It is the account that is refused: somebody willing to make another
+        still has the code, and rotating it is the answer to that.
+      responses:
+        '204': { description: Out. }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '422': { $ref: '#/components/responses/Problem' }
+    delete:
+      tags: [rooms]
+      summary: Let somebody back in
+      operationId: readmitPerson
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserId'
+      description: The invite code works for them again. They are not fetched.
+      responses:
+        '204': { description: They may join. }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
 
@@ -647,16 +1100,17 @@ paths:
             schema:
               type: object
               description: |
-                An invite code, or -- for the host coming back to a room
-                they opened -- its id. The host pasting their own code back
-                to themselves is a step with no purpose.
+                An invite code, or the room's id for those who may come back
+                without one: the host, and whoever was inside when the code
+                was last changed. A client that has both sends both, since it
+                cannot know whether its code still works.
               minProperties: 1
               properties:
                 inviteCode: { type: string, minLength: 16, maxLength: 64 }
                 roomId:
                   type: string
                   format: uuid
-                  description: Accepted only from the room's host.
+                  description: Used when there is no code, or the code is no longer one.
       responses:
         '200':
           description: |
@@ -666,8 +1120,13 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/RoomTicket' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '403':
+          description: The host removed this person from the room.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
 components:
   securitySchemes:
@@ -688,6 +1147,11 @@ components:
       schema: { type: string }
 
   parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     ArtistId:
       name: artistId
       in: path
@@ -723,6 +1187,13 @@ components:
       in: query
       description: Opaque. Pass back what the previous page returned as `nextCursor`.
       schema: { type: string }
+    Genre:
+      name: genre
+      in: query
+      description: |
+        Only this one. Of artists and albums, those with a track of it;
+        playlists have none, so they are left out of a search.
+      schema: { type: string, format: uuid }
     Limit:
       name: limit
       in: query
@@ -731,6 +1202,15 @@ components:
   responses:
     Problem:
       description: Something the client has to handle.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooMuch:
+      description: Too much at once.
+      headers:
+        Retry-After:
+          description: Seconds.
+          schema: { type: integer, minimum: 1 }
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
@@ -760,6 +1240,134 @@ components:
             - rate_limited
             - track_unavailable
             - room_closed
+            - search_unavailable
+            - playing_elsewhere
+            - not_published
+            - already_sent
+
+    GenreName: { type: string, minLength: 1, maxLength: 60 }
+
+    Licence:
+      type: string
+      description: |
+        By its SPDX name, but for the first: its maker lets it be played here,
+        and nothing more.
+      enum:
+        - all-rights-reserved
+        - CC0-1.0
+        - CC-BY-4.0
+        - CC-BY-SA-4.0
+        - CC-BY-ND-4.0
+        - CC-BY-NC-4.0
+        - CC-BY-NC-SA-4.0
+        - CC-BY-NC-ND-4.0
+        - CC-BY-3.0
+        - CC-BY-SA-3.0
+        - CC-BY-ND-3.0
+        - CC-BY-NC-3.0
+        - CC-BY-NC-SA-3.0
+        - CC-BY-NC-ND-3.0
+
+    RightsSaid:
+      type: object
+      description: |
+        On what terms a track may be here, as its uploader says it. All of it is
+        said again when any of it changes.
+      additionalProperties: false
+      required: [licence]
+      properties:
+        licence: { $ref: '#/components/schemas/Licence' }
+        source:
+          type: string
+          format: uri
+          maxLength: 2000
+          description: |
+            The page it was taken from, http or https. **Leaving it out says that
+            the music is the uploader's own.** Not together with
+            `all-rights-reserved`.
+        credit:
+          type: string
+          maxLength: 300
+          description: How its maker asks to be named, if not by the artist's name. Only with `source`.
+
+    Rights:
+      type: object
+      description: |
+        On what terms a track is here, with what it takes to show it. Wherever
+        somebody hears the track, all of it has to be there to see: that is what
+        the licences ask for.
+      required: [licence, name]
+      properties:
+        licence: { $ref: '#/components/schemas/Licence' }
+        name: { type: string, description: 'For people: `CC BY-SA 4.0`.' }
+        url: { type: string, format: uri, description: Its text. Absent when all rights are reserved. }
+        source: { type: string, format: uri }
+        credit: { type: string }
+
+    Upload:
+      type: object
+      description: |
+        A file somebody sent, and the track it became. Once there is one,
+        `title`, `genres`, `rights` and `withdrawn` are the track's.
+      required: [id, title, artist, genres, status, withdrawn, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        artist: { type: string, description: As it was written with the upload. }
+        album: { type: string, description: Absent for a single. }
+        position: { type: integer, minimum: 1 }
+        genres: { type: array, items: { $ref: '#/components/schemas/GenreName' } }
+        rights: { $ref: '#/components/schemas/Rights' }
+        status:
+          type: string
+          enum: [uploading, received, transcoding, reviewing, published, failed, rejected, taken_down]
+          description: |
+            `reviewing` is a track that nobody can find or play until a moderator
+            has accepted it. `rejected` was not accepted and is not a track any
+            more. `taken_down` was being heard, and is not its uploader's to put
+            back.
+        failureReason:
+          type: string
+          description: For people, and there whenever `status` is `failed`, `rejected` or `taken_down`.
+        trackId:
+          type: string
+          format: uuid
+          description: There whenever `status` is `reviewing`, `published` or `taken_down`.
+        withdrawn: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        sending:
+          type: object
+          description: There while `status` is `uploading`.
+          required: [size, partSize, arrived]
+          properties:
+            size: { type: integer, minimum: 1 }
+            partSize: { type: integer, minimum: 1 }
+            arrived:
+              type: array
+              description: |
+                With checksums, so that whoever goes on can see that what they
+                have is the same file.
+              items:
+                type: object
+                required: [number, sha256]
+                properties:
+                  number: { type: integer, minimum: 1 }
+                  sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+
+    UploadPage:
+      type: object
+      required: [items, nextCursor, mayUpload, reviewed]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Upload' } }
+        nextCursor: { type: [string, 'null'] }
+        mayUpload:
+          type: boolean
+          description: Whether they may send any more. What they sent is theirs to change either way.
+        reviewed:
+          type: boolean
+          description: |
+            Whether a moderator listens to what they send before anybody else can,
+            and looks at what they change afterwards.
 
     Credentials:
       type: object
@@ -772,12 +1380,36 @@ components:
           maxLength: 256
           description: Length only, no composition rules — that is the NIST guidance and it is what the domain enforces.
 
+    DisplayName:
+      type: string
+      maxLength: 40
+      description: |
+        Any script; not unique. Whitespace is tidied, and a name with control
+        characters or nothing visible in it is refused.
+
+    Registration:
+      allOf:
+        - $ref: '#/components/schemas/Credentials'
+        - type: object
+          properties:
+            displayName: { $ref: '#/components/schemas/DisplayName' }
+
+    Person:
+      type: object
+      required: [id, displayName]
+      properties:
+        id: { type: string, format: uuid }
+        displayName:
+          type: ['string', 'null']
+          description: Null for somebody who never gave one.
+
     User:
       type: object
-      required: [id, email, emailVerified, createdAt]
+      required: [id, email, displayName, emailVerified, createdAt]
       properties:
         id: { type: string, format: uuid }
         email: { type: string, format: email }
+        displayName: { type: ['string', 'null'] }
         emailVerified: { type: boolean }
         createdAt: { type: string, format: date-time }
 
@@ -797,7 +1429,18 @@ components:
         name: { type: string }
         bio: { type: ['string', 'null'] }
         imageUrl: { type: ['string', 'null'], format: uri }
-        followed: { type: boolean, description: Present only when signed in. }
+        followed:
+          type: boolean
+          description: |
+            Only from `/artists/{artistId}` and `/me/following`, and only when
+            signed in and the library answered.
+
+    Genre:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
 
     TrackArtist:
       type: object
@@ -848,10 +1491,21 @@ components:
           type: array
           minItems: 1
           items: { $ref: '#/components/schemas/TrackArtist' }
+        rights:
+          $ref: '#/components/schemas/Rights'
+          description: Absent for a track that was here before it was asked.
         tags:
           type: array
           items: { type: string }
         liked: { type: boolean, description: Present only when signed in. }
+        plays:
+          type: integer
+          minimum: 0
+          description: |
+            On an artist's tracks and on an album. A play is thirty seconds
+            heard, alone or in a room, so a track shorter than that has none.
+            A few seconds behind, and left out when it is not known, which is
+            not the same as 0.
 
     PlaybackTicket:
       type: object
@@ -872,7 +1526,7 @@ components:
 
     PlaybackState:
       type: object
-      required: [positionMs, isPlaying, updatedAt]
+      required: [item, positionMs, isPlaying, deviceId, updatedAt]
       properties:
         item: { oneOf: [{ $ref: '#/components/schemas/QueueItem' }, { type: 'null' }] }
         positionMs: { type: integer, minimum: 0 }
@@ -882,31 +1536,76 @@ components:
 
     PlaybackStateUpdate:
       type: object
-      required: [positionMs, isPlaying]
+      required: [deviceId, itemId, positionMs, isPlaying]
       properties:
-        itemId: { type: ['string', 'null'], format: uuid }
+        deviceId: { type: string, format: uuid, description: Made up by the player. One per open page. }
+        itemId: { type: string, format: uuid }
         positionMs: { type: integer, minimum: 0 }
         isPlaying: { type: boolean }
-        deviceId: { type: string }
+        finished: { type: boolean, description: It played to its end. }
+        take:
+          type: boolean
+          description: |
+            Somebody pressed play here. Without it a report from a device other
+            than the one that is playing is refused with `playing_elsewhere`.
 
     QueueItem:
       type: object
-      required: [id, sortKey, track, addedAt]
+      required: [id, sortKey, trackId, track, addedAt]
       properties:
         id: { type: string, format: uuid }
         sortKey: { type: string }
-        track: { $ref: '#/components/schemas/Track' }
+        trackId: { type: string, format: uuid }
+        track:
+          description: Null for a track that has been withdrawn, as in a playlist.
+          oneOf:
+            - $ref: '#/components/schemas/Track'
+            - type: 'null'
         addedBy: { type: ['string', 'null'], format: uuid, description: Who queued it. Shown in rooms. }
         addedAt: { type: string, format: date-time }
 
+    Repeat:
+      type: string
+      enum: ['off', 'all', 'one']
+      description: |
+        What the device that is playing does at the end of a track: goes on to
+        the next, goes round from the last to the first as well, or plays the
+        same one again.
+
     Queue:
       type: object
-      required: [id, items]
+      required: [id, shuffled, repeat, items]
       properties:
         id: { type: string, format: uuid }
+        shuffled: { type: boolean }
+        repeat: { $ref: '#/components/schemas/Repeat' }
         items:
+          description: In the order they are played in.
           type: array
           items: { $ref: '#/components/schemas/QueueItem' }
+
+    ReplaceQueue:
+      type: object
+      required: [trackIds]
+      properties:
+        trackIds: { type: array, minItems: 1, maxItems: 500, items: { type: string, format: uuid } }
+        first:
+          type: integer
+          minimum: 0
+          maximum: 499
+          description: Which of them to start with if the queue is shuffled, counted from 0.
+
+    QueueMode:
+      type: object
+      minProperties: 1
+      anyOf: [{ required: [shuffled] }, { required: [repeat] }]
+      properties:
+        shuffled: { type: boolean }
+        repeat: { $ref: '#/components/schemas/Repeat' }
+        first:
+          type: string
+          format: uuid
+          description: The item to start with when shuffling. What is playing, usually.
 
     AddQueueItem:
       type: object
@@ -929,9 +1628,10 @@ components:
 
     Playlist:
       type: object
-      required: [id, title, visibility, trackCount, updatedAt]
+      required: [id, ownerId, title, visibility, trackCount, updatedAt]
       properties:
         id: { type: string, format: uuid }
+        ownerId: { type: string, format: uuid }
         title: { type: string, maxLength: 200 }
         description: { type: ['string', 'null'], maxLength: 2000 }
         visibility: { type: string, enum: [private, unlisted, public] }
@@ -950,12 +1650,56 @@ components:
 
     PlaylistItem:
       type: object
-      required: [id, sortKey, track, addedAt]
+      required: [id, sortKey, trackId, track, addedAt]
       properties:
         id: { type: string, format: uuid }
         sortKey: { type: string }
-        track: { $ref: '#/components/schemas/Track' }
+        trackId: { type: string, format: uuid }
+        track:
+          description: |
+            Null for a track that has been withdrawn. It keeps its place, to be
+            shown as unavailable: a playlist that got shorter by itself would
+            look like a bug, and the track may come back.
+          oneOf:
+            - $ref: '#/components/schemas/Track'
+            - type: 'null'
         addedAt: { type: string, format: date-time }
+
+    LikePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [trackId, track]
+            properties:
+              trackId: { type: string, format: uuid }
+              track:
+                description: Null for a track that has been withdrawn.
+                oneOf:
+                  - $ref: '#/components/schemas/Track'
+                  - type: 'null'
+        nextCursor: { type: ['string', 'null'] }
+
+    FollowPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [artistId, artist]
+            properties:
+              artistId: { type: string, format: uuid }
+              artist:
+                description: Null for an artist with nothing left to hear.
+                oneOf:
+                  - $ref: '#/components/schemas/Artist'
+                  - type: 'null'
+        nextCursor: { type: ['string', 'null'] }
 
     PlaylistInput:
       type: object
@@ -964,6 +1708,15 @@ components:
         title: { type: string, minLength: 1, maxLength: 200 }
         description: { type: ['string', 'null'], maxLength: 2000 }
         visibility: { type: string, enum: [private, unlisted, public], default: private }
+
+    PlaylistChanges:
+      type: object
+      description: What is left out stays as it was. A null description removes it.
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: ['string', 'null'], maxLength: 2000 }
+        visibility: { type: string, enum: [private, unlisted, public] }
 
     AddPlaylistItem:
       type: object
@@ -1011,12 +1764,18 @@ components:
 
     SearchResults:
       type: object
-      required: [tracks, artists, albums, playlists]
+      required: [tracks, artists, albums]
       properties:
         tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
         artists: { type: array, items: { $ref: '#/components/schemas/Artist' } }
         albums: { type: array, items: { $ref: '#/components/schemas/Album' } }
-        playlists: { type: array, items: { $ref: '#/components/schemas/Playlist' } }
+        playlists:
+          type: array
+          items: { $ref: '#/components/schemas/Playlist' }
+          description: |
+            Public ones. Absent when signed out, because opening one needs an
+            account, when a genre was asked for, and when the library did not
+            answer.
 
     AlbumPage:
       type: object

@@ -1,0 +1,62 @@
+# Run with: promtool test rules ops/prometheus/rules_test.yml
+#
+# Written from the way the rules could be wrong rather than from the rules:
+# a ratio that counts the wrong bucket, or a window with no samples that
+# reports zero instead of nothing, would each make a healthy room look sick
+# or a sick one look healthy.
+rule_files:
+  - rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 90 of 100 readings inside 250 ms, accumulated linearly over ten minutes.
+  - interval: 1m
+    input_series:
+      - series: 'earshot_room_sync_drift_seconds_bucket{le="0.1"}'
+        values: "0+8x10"
+      - series: 'earshot_room_sync_drift_seconds_bucket{le="0.25"}'
+        values: "0+9x10"
+      - series: 'earshot_room_sync_drift_seconds_bucket{le="+Inf"}'
+        values: "0+10x10"
+      - series: 'earshot_room_sync_drift_seconds_count'
+        values: "0+10x10"
+    promql_expr_test:
+      - expr: earshot:room_sync_within_budget:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'earshot:room_sync_within_budget:ratio_rate5m'
+            value: 0.9
+
+  # Nobody reporting is not a perfect room. The ratio must be absent, never 0
+  # (an alert on "below 0.95" would page for an empty service) and never 1.
+  - interval: 1m
+    input_series:
+      - series: 'earshot_room_sync_drift_seconds_bucket{le="0.25"}'
+        values: "0+0x10"
+      - series: 'earshot_room_sync_drift_seconds_count'
+        values: "0+0x10"
+    promql_expr_test:
+      - expr: earshot:room_sync_within_budget:ratio_rate5m
+        eval_time: 10m
+        exp_samples: []
+
+  # Every ready time was between 1 s and 1.5 s, so the interpolated p95 sits
+  # 95% of the way up that bucket: 1.475, under the 1.5 s line the lead is
+  # compared with.
+  - interval: 1m
+    input_series:
+      - series: 'earshot_room_ready_seconds_bucket{le="1"}'
+        values: "0+0x70"
+      - series: 'earshot_room_ready_seconds_bucket{le="1.5"}'
+        values: "0+1x70"
+      - series: 'earshot_room_ready_seconds_bucket{le="+Inf"}'
+        values: "0+1x70"
+    promql_expr_test:
+      # Rounded: promtool compares floats exactly, and 0.95 * 0.5 + 1 is
+      # 1.4749999999999999 in binary.
+      - expr: round(earshot:room_ready_seconds:p95_rate1h, 0.001)
+        eval_time: 70m
+        exp_samples:
+          - labels: '{}'
+            value: 1.475

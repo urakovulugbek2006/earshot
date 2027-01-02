@@ -24,7 +24,7 @@ is less binding than one.
 
 The thinking lives in the repository, not in anyone's head:
 
-- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 23 ADRs,
+- **[docs/adr/README.md](docs/adr/README.md)** — the decision index. 37 ADRs,
   each with the options considered and *what would change this decision*. If a
   change contradicts one, the ADR is the thing to argue with first.
 - **[docs/00-project-plan.md](docs/00-project-plan.md)** — the eight-week plan.
@@ -43,15 +43,20 @@ services/
   identity/   TS    users, argon2id, refresh-token rotation      :4001
   bff/        TS    the only public HTTP door                    :4000
   catalog/    Go    uploads, tracks, playback tickets            :4003
+                    the page moderators review on, never public  :4007
   media-worker/ Go  mediad (media origin :4002) + transcode worker
   social/     Go    rooms, the sync socket, metrics        :4004 / :9404
-  playback/         migrations only — not built yet
+                    playlists, likes, follows (internal/library, no ties
+                    to rooms)
+  playback/   Go    the queue, where you are in it, recently played :4005
+  analytics/  Go    plays, in ClickHouse, and how many there are    :4006
 packages/
   tokens/           design/tokens.json -> CSS custom properties
   ui/               component library
   contracts/        OpenAPI -> generated types
   migrate/          the migration runner
-pkg/                shared Go: sign, storage, ticket, metrics
+pkg/                shared Go: sign, storage, ticket, metrics, meili, order, web,
+                    outbox, plays
 docs/               architecture, ADRs, designs
 ```
 
@@ -66,13 +71,32 @@ pnpm migrate all         # every service's schema
 pnpm lint                # turbo: all packages
 pnpm typecheck
 pnpm test                # node --test + check-css; builds the web app first
-go test ./...            # needs DATABASE_URL and a real ffmpeg on PATH
+go test ./...            # needs DATABASE_URL and a real ffmpeg on PATH;
+                         # without REDIS_URL, MEILI_URL and
+                         # CLICKHOUSE_URL some tests skip
 go test -race ./services/social/... ./pkg/...
 
 cd apps/web
 pnpm e2e                 # signing in
 pnpm e2e:listen          # playing a track
+pnpm e2e:library         # likes, follows, playlists; needs two tracks by one
+                         # artist, named differently
+pnpm e2e:queue           # a queue, carried on with on another device
+pnpm e2e:album           # needs the album that docs/10 tells how to upload
+pnpm e2e:access          # every page from the keyboard alone, and axe: docs/18
+pnpm e2e:upload          # a file sent, over a line that breaks too, reviewed,
+                         # published, renamed, hidden, taken down; brings its
+                         # own music, needs UPLOADERS=* and TRUSTED_UPLOADERS not
+pnpm e2e:plays           # how often a track was played; nobody else may be
+                         # playing it, so not at the same time as e2e:room
+pnpm e2e:search          # needs MEILI_URL, and the same two tracks,
+                         # the long one of them Folk
 pnpm e2e:room            # two browsers in one room
+
+NODE_NO_WARNINGS=1 node --experimental-strip-types ops/load/run.mts rooms
+                         # many people at once: docs/17
+NODE_NO_WARNINGS=1 node --experimental-strip-types ops/load/queries.mts
+                         # which queries are slow, over ops/load/full.sql
 ```
 
 Services run from source: the TypeScript ones under
@@ -115,15 +139,34 @@ and env vars: `docs/10-local-setup.md` and `.env.example`.
 - **Go tests truncate the catalogue at the start of each test, not the end.**
   After a run the dev database holds whatever the last test left, so `/listen`
   can show tracks with no audio behind them. Clear and re-upload.
-- **Room state is in memory and dies with the process.** What survives a
-  restart is the Postgres row: the room exists, members rejoin, it starts
-  paused at zero (ADR-0023).
+- **Room state is in memory unless `REDIS_URL` is set.** Without it the state
+  dies with the process, and what survives a restart is the Postgres row: the
+  room exists, members rejoin, it starts paused at zero (ADR-0023). With it the
+  state is in Redis and outlives a pod (ADR-0025) — and the pods' wall clocks
+  are now part of the sync budget.
+- **`begin` must not go to a `pg.Pool`.** Each query takes whichever connection is
+  free, so the parts of one transaction end up in several. One statement, or a
+  client of its own (ADR-0037).
+- **The limits count your own runs too** (ADR-0036). Thirty new accounts from one
+  address and the browser suites are told to wait; `docs/10` says how to forget it.
+- **Two pods need two ports.** `PORT` and `METRICS_ADDR` for each; the second
+  one to start otherwise dies on a bind error. `e2e/lib/round-robin.mjs` is the
+  balancer the browser suite uses.
 
 ## Where it stands
 
 Built and tested end to end: accounts and sessions, upload → transcode →
-publish, the catalogue and playback, and listening rooms with reconnection and
-metrics. Not built: search, playlists and likes, host migration, chat,
-multi-replica fan-out (the seam is `Hub.Broadcast`), and the production
-deployment. The current edge of the work is at the end of
+publish, the catalogue and playback, and listening rooms with reconnection,
+chat, names, moderation and metrics, spanning replicas through Redis; likes and
+playlists; artist pages and following; search; the queue, shuffle, repeat,
+cross-device resume and recently played; album pages, with an upload saying
+which album it is on; how often a track was played, alone or in a room; and
+genres, to narrow the catalogue and a search to; and a page to upload from, and
+to rename, retag and hide what one uploaded, which goes on where it was when the
+connection breaks; and a licence on every track, with whose it is and where it is
+from; and a moderator who listens first, and can take a track down; and limits on how
+much one person may ask for, with a policy on what a page may run; and every page
+from the keyboard, though nobody has tried it with a screen reader. Not built: the
+production deployment. The current edge of
+the work is at the end of
 `docs/04-listening-rooms-design.md`.

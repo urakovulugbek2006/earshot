@@ -2,6 +2,7 @@ import {
   Button,
   DataTable,
   Field,
+  Select,
   Label,
   Meter,
   Num,
@@ -71,7 +72,7 @@ const NAV = [
   { href: '/studio', label: 'Studio' },
 ];
 
-function Gallery() {
+function Gallery({ theme }: { theme: string }) {
   return (
     <div className="min-h-screen bg-base text-primary">
       <TopNav items={NAV}>
@@ -91,7 +92,7 @@ function Gallery() {
         bitrateKbps={256}
       />
 
-      <main className="flex flex-col gap-7 px-5 py-6">
+      <div className="flex flex-col gap-7 px-5 py-6">
         <Panel title="On air now" aside={<Label>3 rooms · 15 listening</Label>}>
           <RoomRow
             name="Late Night Lab"
@@ -161,14 +162,18 @@ function Gallery() {
 
           <Panel title="Fields">
             <div className="flex flex-col gap-4 p-4">
-              <Field id="g-title" label="Title" defaultValue="Underpass Hum" />
+              <Field id={`${theme}-title`} label="Title" defaultValue="Underpass Hum" />
               <Field
-                id="g-bpm"
+                id={`${theme}-bpm`}
                 label="BPM"
                 defaultValue="102"
                 mono
                 hint="Detected automatically. Edit if wrong."
               />
+              <Select id={`${theme}-genre`} label="Genre" defaultValue="folk">
+                <option value="folk">Folk</option>
+                <option value="jazz">Jazz</option>
+              </Select>
             </div>
           </Panel>
 
@@ -201,27 +206,29 @@ function Gallery() {
             </ul>
           </Panel>
         </div>
-      </main>
+      </div>
     </div>
   );
 }
 
 export default function Page() {
   return (
-    <>
+    <main id="main" tabIndex={-1}>
+      <title>Design gallery · Earshot</title>
+      <h1 className="sr-only">Design gallery</h1>
       {/* Both sections state their theme EXPLICITLY. Leaving the night one to
           inherit the default looks equivalent and is not: the root falls to
           light under `prefers-color-scheme: light`, so on a light OS — and in
           headless Chromium, which reports light — the "night" half rendered
           light and the comparison silently showed the same theme twice. */}
       <section aria-label="Night theme" data-theme="dark">
-        <Gallery />
+        <Gallery theme="night" />
       </section>
       {/* The same tree, one attribute different. A component that hardcoded a
           colour instead of using a token shows up here immediately. */}
       <section aria-label="Light theme" data-theme="light">
-        <Gallery />
+        <Gallery theme="light" />
       </section>
-    </>
+    </main>
   );
 }

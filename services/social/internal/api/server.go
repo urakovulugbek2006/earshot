@@ -9,6 +9,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/urakovulugbek2006/earshot/pkg/ticket"
+	"github.com/urakovulugbek2006/earshot/pkg/web"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/rooms"
 	"github.com/urakovulugbek2006/earshot/services/social/internal/store"
 )
@@ -35,10 +37,21 @@ type Server struct {
 	// Origins the browser may connect from. Empty means same-origin only,
 	// which is right for tests and wrong for a browser on another host.
 	AllowedOrigins []string
+	// How much of a track is a play. plays.After, except in tests, which would
+	// otherwise have to listen for half a minute.
+	PlayAfter time.Duration
+
+	announced announcements
 }
 
 func New(s *store.Store, hub *rooms.Hub) *Server {
-	return &Server{store: s, hub: hub, Now: time.Now}
+	server := &Server{store: s, hub: hub, Now: time.Now}
+	hub.OnPeerPresence(func(roomID string) {
+		if msg, _ := server.membersMessage(roomID); msg != nil {
+			hub.Tell(roomID, msg)
+		}
+	})
+	return server
 }
 
 func (s *Server) Routes() *http.ServeMux {
@@ -50,6 +63,9 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /rooms/{id}", s.getRoom)
 	mux.HandleFunc("DELETE /rooms/{id}", s.closeRoom)
 	mux.HandleFunc("POST /rooms/{id}/invite-code", s.rotateInviteCode)
+	mux.HandleFunc("GET /rooms/{id}/removed", s.removedPeople)
+	mux.HandleFunc("PUT /rooms/{id}/removed/{user}", s.removePerson)
+	mux.HandleFunc("DELETE /rooms/{id}/removed/{user}", s.readmitPerson)
 	mux.HandleFunc("POST /rooms/join", s.join)
 
 	// The only public door that is not the BFF's.
@@ -59,41 +75,11 @@ func (s *Server) Routes() *http.ServeMux {
 
 /* ── plumbing ─────────────────────────────────────────────────────────── */
 
-type problem struct {
-	Type   string `json:"type"`
-	Title  string `json:"title"`
-	Status int    `json:"status"`
-	Code   string `json:"code"`
-	Detail string `json:"detail,omitempty"`
-}
-
-func fail(w http.ResponseWriter, status int, code, title string, detail ...string) {
-	p := problem{
-		Type:  "https://earshot.app/problems/" + strings.ReplaceAll(code, "_", "-"),
-		Title: title, Status: status, Code: code,
-	}
-	if len(detail) > 0 {
-		p.Detail = detail[0]
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(p)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-// caller is the user the BFF says this is. No token is verified here: the
-// BFF established the identity and this service is not reachable from a
-// browser (docs/09-threat-model.md, boundary 3).
-func caller(r *http.Request) (string, bool) {
-	id := r.Header.Get("X-Earshot-User")
-	_, err := uuid.Parse(id)
-	return id, err == nil
-}
+var (
+	fail      = web.Fail
+	writeJSON = web.JSON
+	caller    = web.Caller
+)
 
 type roomJSON struct {
 	ID              string `json:"id"`
@@ -207,7 +193,13 @@ func (s *Server) rotateInviteCode(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "forbidden", "Only the host can rotate the code")
 		return
 	}
-	rotated, err := s.store.RotateInviteCode(r.Context(), room.ID, user)
+	inside, err := s.hub.Present(room.ID)
+	if err != nil {
+		// Changed without knowing who is here, it would shut them all out.
+		fail(w, http.StatusServiceUnavailable, "internal", "Could not change the code. Try again.")
+		return
+	}
+	rotated, err := s.store.RotateInviteCode(r.Context(), room.ID, user, inside)
 	if errors.Is(err, store.ErrNotFound) {
 		fail(w, http.StatusNotFound, "not_found", "No such room")
 		return
@@ -217,6 +209,31 @@ func (s *Server) rotateInviteCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toJSON(rotated, true))
+}
+
+// admit finds the room somebody is asking for, by its code or, for those who
+// may return without one, by its id. A client that has both sends both: it
+// cannot know whether the code it came in with has been changed since.
+func (s *Server) admit(ctx context.Context, user, code, roomID string) (store.Room, error) {
+	if code != "" {
+		room, err := s.store.RoomByInviteCode(ctx, code)
+		if !errors.Is(err, store.ErrNotFound) || roomID == "" {
+			return room, err
+		}
+	}
+	if _, err := uuid.Parse(roomID); err != nil {
+		return store.Room{}, store.ErrNotFound
+	}
+	room, err := s.store.Room(ctx, roomID)
+	if err != nil {
+		return store.Room{}, err
+	}
+	if may, err := s.store.MayReturn(ctx, room, user); err != nil {
+		return store.Room{}, err
+	} else if !may || room.Closed() {
+		return store.Room{}, store.ErrNotFound
+	}
+	return room, nil
 }
 
 // join trades an invite code for a ticket to the socket.
@@ -239,22 +256,11 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var room store.Room
-	var err error
-	switch {
-	case body.InviteCode != "":
-		room, err = s.store.RoomByInviteCode(r.Context(), body.InviteCode)
-	case body.RoomID != "":
-		// The host rejoining their own room without pasting their own code
-		// back to themselves. Anyone else needs the code.
-		room, err = s.store.Room(r.Context(), body.RoomID)
-		if err == nil && (room.HostUserID != user || room.Closed()) {
-			err = store.ErrNotFound
-		}
-	default:
+	if body.InviteCode == "" && body.RoomID == "" {
 		fail(w, http.StatusUnprocessableEntity, "validation_failed", "An invite code, please")
 		return
 	}
+	room, err := s.admit(r.Context(), user, body.InviteCode, body.RoomID)
 	if errors.Is(err, store.ErrNotFound) {
 		// A wrong code and a closed room are the same answer. Telling them
 		// apart tells a stranger which codes are real.
@@ -263,6 +269,17 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "internal", "Could not join")
+		return
+	}
+	removed, err := s.store.Removed(r.Context(), room.ID, user)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", "Could not join")
+		return
+	}
+	if removed {
+		// Unlike a wrong code this is said plainly: they hold a real one, so
+		// there is nothing to give away, and "no such room" would read as a bug.
+		fail(w, http.StatusForbidden, "forbidden", removedFromRoom)
 		return
 	}
 	if len(s.Ticket) == 0 {

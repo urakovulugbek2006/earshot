@@ -14,6 +14,7 @@
  *
  * Framework-free on purpose. React re-renders; a clock must not.
  */
+import { ChatLog, type ChatLine, type ChatMessage } from './chat.ts';
 
 export type RoomState = {
   version: number;
@@ -23,9 +24,14 @@ export type RoomState = {
   startedAtMs: number;
 };
 
+/** The whole log each time rather than what changed: the page renders all of
+ *  it, and an event it missed would otherwise be a message it never shows. */
 export type RoomEvent =
   | { type: 'state'; state: RoomState }
-  | { type: 'members'; members: string[] }
+  // `away` are those of `members` whose connection dropped and who are expected
+  // back; the server gives up on them after half a minute.
+  | { type: 'members'; members: string[]; away: string[]; host: string | undefined }
+  | { type: 'chat'; lines: ChatLine[] }
   | { type: 'clock'; offsetMs: number; rttMs: number }
   | { type: 'drift'; driftMs: number; action: Action }
   | { type: 'status'; status: ConnectionStatus }
@@ -80,6 +86,19 @@ export function backoffMs(attempt: number, random: () => number = Math.random): 
  *  the system clock or the user changes timezone, and a clock that jumps
  *  makes every client seek at once. */
 const mono = () => performance.now();
+
+/** Who the server says holds the controls. Absent, not empty-string, when it
+ *  did not say: the page then falls back to the room's owner instead of
+ *  treating "unknown" as "nobody". */
+const hostOf = (msg: Record<string, unknown>): string | undefined =>
+  typeof msg['host'] === 'string' && msg['host'] !== '' ? msg['host'] : undefined;
+
+const membersOf = (msg: Record<string, unknown>): RoomEvent => ({
+  type: 'members',
+  members: (msg['members'] as string[] | undefined) ?? [],
+  away: (msg['away'] as string[] | undefined) ?? [],
+  host: hostOf(msg),
+});
 
 type Sample = { offset: number; rtt: number; at: number };
 
@@ -174,13 +193,15 @@ export function actionFor(driftMs: number, canSeek: boolean): Action {
   return 'reload';
 }
 
+type Admission = { socketUrl: string; socketToken: string } | { refused: string };
+
 export type RoomSyncOptions = {
   /** Fetches a socket address and a fresh ticket. Called for every attempt,
    *  not once: tickets live 60 seconds (pkg/ticket), so a reconnect after a
-   *  two-minute tunnel needs a new one. Returning null means the room is no
-   *  longer open to this user — a closed room, a revoked invite — and the
-   *  client stops trying rather than hammering a door that will not open. */
-  ticket(): Promise<{ socketUrl: string; socketToken: string } | null>;
+   *  two-minute tunnel needs a new one. `refused` means the room is no longer
+   *  open to this user — closed, a revoked invite, put out by the host — and
+   *  the client stops trying rather than hammering a door that will not open. */
+  ticket(): Promise<Admission>;
   audio: HTMLAudioElement;
   /** Turns a track id into a playable URL. The room never carries one:
    *  playlist URLs expire (ADR-0017) and the room may outlive them. */
@@ -191,6 +212,7 @@ export type RoomSyncOptions = {
 export class RoomSync {
   private ws: WebSocket | null = null;
   private readonly clock = new ClockEstimate();
+  private readonly chat = new ChatLog();
   private state: RoomState | null = null;
   private loadedTrack: string | null = null;
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -203,6 +225,11 @@ export class RoomSync {
    *  measure drift — it happens in two browsers — so this is how the
    *  product's central claim becomes a number on a graph. */
   private report: { driftMs: number; action: Action } | null = null;
+  /** How long the last new track took to become playable. Separate from
+   *  `report` on purpose: a track loaded while the room is paused has this and
+   *  no drift, and tying them together would drop exactly that measurement. */
+  private readyMs: number | null = null;
+  private cancelReady: (() => void) | null = null;
   private onVisible: (() => void) | null = null;
 
   private readonly o: RoomSyncOptions;
@@ -244,7 +271,7 @@ export class RoomSync {
     if (this.stopped) return;
     this.o.on({ type: 'status', status });
 
-    let credentials: { socketUrl: string; socketToken: string } | null;
+    let credentials: Admission;
     try {
       credentials = await this.o.ticket();
     } catch {
@@ -253,11 +280,13 @@ export class RoomSync {
       this.retry();
       return;
     }
-    if (credentials === null) {
+    if ('refused' in credentials) {
       // An answer, and the answer is no. Retrying would be a loop.
       this.stopped = true;
+      // The audio outlives a lost connection on purpose. This is not one.
+      this.o.audio.pause();
       this.o.on({ type: 'status', status: 'closed' });
-      this.o.on({ type: 'error', code: 'room_closed', detail: 'That room is no longer open.' });
+      this.o.on({ type: 'error', code: 'refused', detail: credentials.refused });
       return;
     }
     if (this.stopped) return;
@@ -273,6 +302,8 @@ export class RoomSync {
     ws.onopen = () => {
       this.attempt = 0;
       this.o.on({ type: 'status', status: 'open' });
+      // Whatever the last connection took with it, or was typed since.
+      for (const m of this.chat.unconfirmed) this.send({ type: 'chat', ...m });
       // Eight samples 200 ms apart, as the room fills. Enough to find a
       // good one; few enough to be done before the first track starts.
       for (let i = 0; i < 8; i++) setTimeout(() => this.ping(), i * 200);
@@ -308,16 +339,17 @@ export class RoomSync {
    *  measurements if it has made any since the last one. */
   private heartbeat(): void {
     const report = this.report;
+    const readyMs = this.readyMs;
     this.report = null;
-    if (report === null) {
-      this.send({ type: 'heartbeat' });
-      return;
-    }
+    this.readyMs = null;
     this.send({
       type: 'heartbeat',
-      driftMs: report.driftMs,
-      rttMs: this.clock.rttMs,
-      action: report.action,
+      // Spread, not `undefined`: an absent field means "no measurement" to the
+      // server, and JSON.stringify drops undefined but a null would not be.
+      ...(report === null
+        ? {}
+        : { driftMs: report.driftMs, rttMs: this.clock.rttMs, action: report.action }),
+      ...(readyMs === null ? {} : { readyMs }),
     });
   }
 
@@ -333,6 +365,20 @@ export class RoomSync {
   }
   seek(positionMs: number): void {
     this.send({ type: 'seek', positionMs: Math.max(0, Math.round(positionMs)) });
+  }
+
+  /** Says something, now or as soon as there is a connection. `again` is the id
+   *  of a refused message being retried. */
+  say(body: string, again?: string): void {
+    const id = again ?? crypto.randomUUID();
+    this.chat.add(id, body);
+    this.o.on({ type: 'chat', lines: this.chat.lines });
+    this.send({ type: 'chat', id, body });
+  }
+
+  /** Takes a message back, for everybody. */
+  unsay(id: string): void {
+    this.send({ type: 'unsay', id });
   }
 
   get serverNowMs(): number {
@@ -377,7 +423,7 @@ export class RoomSync {
       case 'state': {
         const state = msg['state'] as RoomState | undefined;
         if (msg['members'] !== undefined) {
-          this.o.on({ type: 'members', members: msg['members'] as string[] });
+          this.o.on(membersOf(msg));
         }
         if (state === undefined) return;
         const resumed =
@@ -395,9 +441,22 @@ export class RoomSync {
         return;
       }
       case 'members':
-        this.o.on({ type: 'members', members: msg['members'] as string[] });
+        this.o.on(membersOf(msg));
+        return;
+      case 'chat':
+        this.chat.heard((msg['messages'] as ChatMessage[] | undefined) ?? []);
+        this.o.on({ type: 'chat', lines: this.chat.lines });
         return;
       case 'error':
+        // About one message, so it belongs beside that message and not across
+        // the top of the room.
+        if (
+          typeof msg['ref'] === 'string' &&
+          this.chat.refused(msg['ref'], String(msg['detail'] ?? ''))
+        ) {
+          this.o.on({ type: 'chat', lines: this.chat.lines });
+          return;
+        }
         this.o.on({
           type: 'error',
           code: String(msg['code'] ?? ''),
@@ -413,7 +472,12 @@ export class RoomSync {
 
     if (state.trackId !== undefined && state.trackId !== this.loadedTrack) {
       this.loadedTrack = state.trackId;
+      // From the moment the room said "this track", which includes asking for
+      // the playback ticket: that is part of what the start lead has to cover.
+      const askedAt = mono();
+      this.cancelReady?.();
       audio.src = await this.o.resolveTrack(state.trackId);
+      this.watchReady(audio, askedAt);
     }
     if (state.trackId === undefined) {
       audio.pause();
@@ -434,6 +498,9 @@ export class RoomSync {
     // The buffer barrier: the server put the start in the future so every
     // client could load and seek first. Seek now, start then.
     const waitMs = state.startedAtMs - this.serverNowMs;
+    // Stopped, if it was playing: moved and left running, it would be ahead of
+    // the room by the whole wait.
+    if (waitMs > 20) audio.pause();
     audio.currentTime = state.positionMs / 1000;
     if (waitMs > 20) {
       this.startTimer = setTimeout(() => {
@@ -447,6 +514,19 @@ export class RoomSync {
     // let the drift corrector finish the job.
     audio.currentTime = targetPositionMs(state, this.serverNowMs) / 1000;
     await audio.play().catch(() => {});
+  }
+
+  /** Time until the element can play what it was just given. Listened for
+   *  after `src` is set, so a `canplay` from the previous track cannot be
+   *  mistaken for this one; this is the number the server's start lead
+   *  (`LeadMs`) is meant to be chosen from. */
+  private watchReady(audio: HTMLAudioElement, askedAt: number): void {
+    const done = (): void => {
+      this.cancelReady = null;
+      this.readyMs = mono() - askedAt;
+    };
+    audio.addEventListener('canplay', done, { once: true });
+    this.cancelReady = () => audio.removeEventListener('canplay', done);
   }
 
   /** Once a second: where are we, where should we be, and what about it. */

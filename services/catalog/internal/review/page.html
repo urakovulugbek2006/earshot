@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Query}}{{.Query}}{{else}}{{.Waiting}} to review{{end}} · Earshot</title>
+<link rel="stylesheet" href="/style.css">
+<main>
+  <header>
+    <h1>{{if .Query}}Found{{else}}To review{{end}}</h1>
+    <p>{{if .Query}}<a href="/">Back to what waits</a>{{else}}{{.Waiting}} waiting, the longest first{{end}} · {{.Name}}</p>
+  </header>
+  <form role="search" action="/">
+    <label for="q">Find a track by its title or artist</label>
+    <div class="row"><input id="q" name="q" type="search" value="{{.Query}}" maxlength="300"><button>Find</button></div>
+  </form>
+  {{range .Items}}
+  <article aria-label="{{.Title}}">
+    <h2>{{.Title}}</h2>
+    <p>{{.ArtistName}}{{with .On}} · {{.Title}}, {{.Position}}{{end}}{{with .Genres}} · {{joined .}}{{end}}{{if .DurationMs}} · {{mmss .DurationMs}}{{end}}</p>
+    {{template "rights" .Rights}}
+    {{if .ByOthers}}<p class="look">Other uploaders have {{.ByOthers}} under this artist’s name. This would be on the same page.</p>{{end}}
+    {{if and .ToReview (eq .Status "published")}}
+    <div class="look">
+      <p>Changed since it was accepted, and being heard.</p>
+      {{with .Before}}<p>It was: {{.Title}}{{with .Genres}} · {{joined .}}{{end}}</p>{{template "rights" .Rights}}{{end}}
+    </div>
+    {{end}}
+    {{if .Listen}}<audio controls preload="none" src="{{.Listen}}" aria-label="{{.Title}}"></audio>{{end}}
+    <p class="small">{{words .Status}}{{if .Withdrawn}}, hidden{{end}} · sent {{at .CreatedAt}} by {{.UploadedBy}}, who has {{.Accepted}} accepted and {{.Refused}} refused</p>
+    {{range .Reviews}}<p class="small">{{at .At}} · {{.Moderator}} {{if .Accepted}}accepted it{{else}}refused it: {{.Reason}}{{end}}</p>{{end}}
+    {{if ne .Status "rejected"}}
+    <div class="verdict">
+      {{if or .ToReview (eq .Status "taken_down")}}
+      <form method="post" action="/uploads/{{.ID}}">
+        <input type="hidden" name="seen" value="{{exact .UpdatedAt}}"><input type="hidden" name="q" value="{{.Query}}">
+        <button name="verdict" value="accept" class="yes">{{if eq .Status "reviewing"}}Publish{{else if eq .Status "taken_down"}}Put back{{else}}Leave it{{end}}</button>
+      </form>
+      {{end}}
+      {{if ne .Status "taken_down"}}
+      <form method="post" action="/uploads/{{.ID}}" class="row">
+        <input type="hidden" name="seen" value="{{exact .UpdatedAt}}"><input type="hidden" name="q" value="{{.Query}}">
+        <input name="reason" required maxlength="500" list="reasons" aria-label="Why, for its uploader" placeholder="Why, for its uploader">
+        <button name="verdict" value="refuse">{{if eq .Status "reviewing"}}Refuse{{else}}Take down{{end}}</button>
+      </form>
+      {{end}}
+    </div>
+    {{end}}
+  </article>
+  {{else}}
+  <p>{{if .Query}}Nothing is called that.{{else}}Nothing is waiting.{{end}}</p>
+  {{end}}
+  <datalist id="reasons">
+    <option>It is somebody else’s music, and there is no licence for it</option>
+    <option>The page it is from does not give that licence</option>
+    <option>The artist is not who made it</option>
+    <option>It is not music</option>
+  </datalist>
+</main>
+</html>
+{{define "rights"}}
+<p>{{if .}}{{with licence .}}{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}{{end}} ·
+  {{with .Source}}from <a href="{{.}}" target="_blank" rel="noopener noreferrer nofollow">{{.}}</a>{{else}}says that it is their own{{end}}{{with .Credit}} · credit: {{.}}{{end}}{{else}}No licence{{end}}</p>
+{{end}}

@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,10 +29,11 @@ import (
 )
 
 type Work struct {
-	UploadID    string `json:"uploadId"`
-	OriginalKey string `json:"originalKey"`
-	Title       string `json:"title"`
-	ArtistName  string `json:"artistName"`
+	UploadID string `json:"uploadId"`
+	// Where the file is, in as many pieces as it was sent in.
+	OriginalKeys []string `json:"originalKeys"`
+	Title        string   `json:"title"`
+	ArtistName   string   `json:"artistName"`
 }
 
 type rendition struct {
@@ -90,17 +92,31 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+// Longest is how long one file may take. ffmpeg on a hostile one can run for
+// ever, and catalog hands a file to somebody else after fifteen minutes.
+const Longest = 10 * time.Minute
+
 // Do processes one piece of work and reports the outcome either way.
 //
 // Exported so a test can run exactly one, with no loop and no clock.
 func (w *Worker) Do(ctx context.Context, work Work) error {
-	trackID, err := w.process(ctx, work)
+	bounded, cancel := context.WithTimeout(ctx, Longest)
+	defer cancel()
+	trackID, err := w.process(bounded, work)
 	if err != nil {
 		// Say so, rather than leaving the upload in `transcoding` forever.
 		// An upload that never finishes and never fails is the worst
 		// outcome available: nothing is wrong, and nothing happens.
+		//
+		// The reason is for whoever sent the file. What went wrong here is in
+		// this worker's log, and no business of theirs.
+		reason := "Something went wrong while it was being processed. Send it again, or send another file."
+		var refused transcode.Refused
+		if errors.As(err, &refused) {
+			reason = refused.Error()
+		}
 		if reportErr := w.report(ctx, "failed", work.UploadID,
-			map[string]string{"reason": err.Error()}); reportErr != nil {
+			map[string]string{"reason": reason}); reportErr != nil {
 			return fmt.Errorf("%w (reporting it also failed: %v)", err, reportErr)
 		}
 		return err
@@ -112,7 +128,7 @@ func (w *Worker) Do(ctx context.Context, work Work) error {
 func (w *Worker) process(ctx context.Context, work Work) (string, error) {
 	// ffmpeg reads files, not readers, so the source comes down to disk
 	// first. It goes away whatever happens next.
-	local, cleanup, err := w.fetch(ctx, work.OriginalKey)
+	local, cleanup, err := w.fetch(ctx, work.OriginalKeys)
 	if err != nil {
 		return "", fmt.Errorf("fetching the upload: %w", err)
 	}
@@ -157,13 +173,7 @@ func (w *Worker) process(ctx context.Context, work Work) (string, error) {
 	return trackID, nil
 }
 
-func (w *Worker) fetch(ctx context.Context, key string) (string, func(), error) {
-	rc, err := w.Store.Get(ctx, key)
-	if err != nil {
-		return "", nil, err
-	}
-	defer rc.Close()
-
+func (w *Worker) fetch(ctx context.Context, keys []string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "earshot-source-*")
 	if err != nil {
 		return "", nil, err
@@ -176,16 +186,28 @@ func (w *Worker) fetch(ctx context.Context, key string) (string, func(), error) 
 		cleanup()
 		return "", nil, err
 	}
-	if _, err := io.Copy(f, rc); err != nil {
-		_ = f.Close()
-		cleanup()
-		return "", nil, err
+	for _, key := range keys {
+		if err := w.append(ctx, f, key); err != nil {
+			_ = f.Close()
+			cleanup()
+			return "", nil, err
+		}
 	}
 	if err := f.Close(); err != nil {
 		cleanup()
 		return "", nil, err
 	}
 	return path, cleanup, nil
+}
+
+func (w *Worker) append(ctx context.Context, to io.Writer, key string) error {
+	rc, err := w.Store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(to, rc)
+	return err
 }
 
 func (w *Worker) claim(ctx context.Context) (Work, bool, error) {
@@ -237,6 +259,11 @@ func (w *Worker) reportInto(ctx context.Context, kind, uploadID string, body, in
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		// The one answer that is the uploader's to put right and not ours.
+		var problem struct{ Code, Title string }
+		if json.Unmarshal(detail, &problem) == nil && problem.Code == "position_taken" {
+			return transcode.Refused(problem.Title)
+		}
 		return fmt.Errorf("catalog answered %d: %s", res.StatusCode, bytes.TrimSpace(detail))
 	}
 	if into != nil {

@@ -12,6 +12,7 @@
  *   - every semantic token exists in BOTH themes, or the build fails
  *   - every {primitive.x.y} reference resolves, or the build fails
  *   - no token holds a literal #ffffff (ADR-0015), or the build fails
+ *   - what is read or typed in can be seen on every ground, in both themes
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -96,6 +97,36 @@ const lightNames = new Set(light.map(([n]) => n));
 for (const n of nightNames) if (!lightNames.has(n)) errors.push(`--${n} exists in night but not light`);
 for (const n of lightNames) if (!nightNames.has(n)) errors.push(`--${n} exists in light but not night`);
 
+/* ── contrast ────────────────────────────────────────────────────────── */
+
+const luminance = (hex) => {
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+// The least that WCAG 2.1 AA lets a text and the edge of a control have.
+const LEAST = {
+  'text-primary': 4.5, 'text-secondary': 4.5, 'text-muted': 4.5, accent: 4.5,
+  'status-live': 4.5, 'status-warn': 4.5, 'status-error': 4.5, 'status-info': 4.5,
+  'border-control': 3,
+};
+for (const theme of ['dark', 'light']) {
+  const hex = Object.fromEntries(
+    colourVars(tokens.semantic[theme]).map(([name, { $value }]) => [name, at($value.slice(1, -1))?.$value])
+  );
+  const see = (name, ground, least) => {
+    if (!hex[name] || !hex[ground]) return errors.push(`${theme}: nothing to hold --${name} against --${ground}`);
+    const [more, less] = [luminance(hex[name]), luminance(hex[ground])].sort((a, b) => b - a);
+    const ratio = (more + 0.05) / (less + 0.05);
+    if (ratio < least) errors.push(`${theme}: --${name} on --${ground} is ${ratio.toFixed(2)}:1, under ${least}:1`);
+  };
+  for (const [name, least] of Object.entries(LEAST))
+    for (const ground of ['bg-base', 'bg-surface', 'bg-raised']) see(name, ground, least);
+  see('text-on-accent', 'accent', 4.5);
+}
+
 /* ── scales ──────────────────────────────────────────────────────────── */
 
 const fontFamily = (arr) =>
@@ -131,6 +162,7 @@ const BRIDGE = {
   'color-primary': 'text-primary', 'color-secondary': 'text-secondary',
   'color-muted': 'text-muted', 'color-on-accent': 'text-on-accent',
   'color-hair': 'border-hair', 'color-strong': 'border-strong',
+  'color-control': 'border-control',
   'color-accent': 'accent', 'color-accent-soft': 'accent-soft',
   'color-live': 'status-live', 'color-warn': 'status-warn',
   'color-error': 'status-error', 'color-info': 'status-info',
@@ -211,7 +243,8 @@ ${Object.entries(BRIDGE).map(([u, t]) => `  --${u}: var(--${t});`).join('\n')}
   --ease-standard: var(--ease-standard);
 }
 
-/* base */
+/* base. In a layer, or no class on an element could say otherwise. */
+@layer base {
 body {
   margin: 0;
   background: var(--bg-base);
@@ -251,6 +284,7 @@ select {
     transition-duration: 0.01ms !important;
   }
 }
+}
 `;
 
 mkdirSync(dirname(OUT), { recursive: true });
@@ -259,5 +293,5 @@ console.log(
   `tokens -> ${OUT.replace(repo + '/', '')}\n` +
   `  ${primitives.length} primitives · ${night.length} semantic tokens x 2 themes · ` +
   `${scales.filter(Boolean).length} scale values\n` +
-  `  checks passed: refs resolve, themes match, no pure white`
+  `  checks passed: refs resolve, themes match, no pure white, contrast`
 );

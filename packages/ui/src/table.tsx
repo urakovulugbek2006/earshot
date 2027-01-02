@@ -35,7 +35,13 @@ export function DataTable<Row>({
   return (
     // The one place a horizontal scroll is allowed: a wide table on a narrow
     // screen scrolls inside its own box rather than making the page scroll.
-    <div className="overflow-x-auto rounded-sm border border-hair bg-surface">
+    // It can be reached, or nobody without a mouse would see its other end.
+    <div
+      role="region"
+      aria-label={caption}
+      tabIndex={0}
+      className="overflow-x-auto rounded-sm border border-hair bg-surface focus-visible:outline-offset-[-2px]"
+    >
       <table className="w-full border-collapse" style={{ minWidth }}>
         <caption className="sr-only">{caption}</caption>
         <thead>

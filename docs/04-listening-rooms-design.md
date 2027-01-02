@@ -145,7 +145,9 @@ everyone.
 
 With more than one `social-svc` pod, members of one room land on different pods.
 
-**Chosen approach: Redis Pub/Sub fanout.**
+**Chosen approach: Redis Pub/Sub fanout.** (Built — what the design left
+open, and what was decided, is [ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md);
+see *Across more than one pod* under Implementation notes.)
 
 ```
 pod A receives command → validates → writes authoritative state to Redis
@@ -422,6 +424,83 @@ The cut is done by the test's own proxy rather than by restarting the
 service, because restarting drops every client at once — a different failure,
 and one that hides whether *this* client recovered.
 
+### Presence, and the flap that reconnection exposed
+
+Once reconnection worked, the member list became the next thing to look wrong:
+a blink in the guest's network showed the host "1 here" and then "2 here" two
+seconds later, which reads as somebody walking out and back in. The server could
+not tell the two apart, because it was treating every dead socket as a goodbye.
+
+The protocol does tell them apart. A browser that leaves on purpose — a closed
+tab, the page's own `close()` — sends a close frame. A network that died sends
+nothing: the read just fails, or times out after twice the heartbeat. So
+`socket.go` now records whether the socket ended with a close frame:
+
+| How it ended | What the room is told |
+| --- | --- |
+| Close frame | `Hub.Leave`: gone at once, announced at once |
+| Anything else | `Hub.Drop`: announced as reconnecting; the person stays in `Members` for `PresenceGrace` (30 s, from the design above) |
+
+A reconnect inside the window removes the "away" mark, and the list the room
+sees afterwards is the one it saw before. If they do not come back, a timer
+announces the shortened list when the window closes.
+
+The cost is stated in `hub.go`: somebody whose battery dies is listed for 30
+seconds after they stopped hearing anything. That is the same trade the design
+chose when it preferred "reconnecting" to "gone", and it is bounded.
+
+`TestAConnectionThatDropsAndReturnsIsNeverListedAsGone` drives it over real
+sockets. With the old behaviour put back it fails with what the host used to
+see: *the host was told the room had [host] between the drop and the return* —
+a list with only themselves in it. `TestPresenceArrivesAndLeaves` used to close with `CloseNow`,
+which is an abrupt drop and so is now (correctly) held; it says goodbye with a
+close frame instead, which is what it had always meant to model.
+
+The thirty seconds are visible now. `members` and `snapshot` carry `away`, the
+subset of the list whose connection dropped and who has not been given up on,
+and the page writes "reconnecting" beside them. It is announced when the
+connection drops, not when somebody next arrives; a client that ignores the
+field still shows the right people. When a whole pod dies there is no drop to
+see, so its people are marked only once its key expires, up to 20 seconds later.
+`pnpm e2e:room` cuts the guest's socket and checks the host's page says so, and
+stops saying so.
+
+### When the host leaves
+
+Until now "host" meant the user in the stored row, and a `host_only` room whose
+host went away stayed up with the play button disabled for everybody. The word
+was doing two jobs, so they are split (ADR-0024): the **owner** is who the room
+belongs to and can close it or rotate its code, and does not move; the
+**controller** is who may steer playback right now, which starts as the owner
+and moves.
+
+`Hub.Reconcile` picks it from who is actually connected, whenever somebody
+arrives, leaves or a presence grace runs out. The owner holds it whenever they
+are present; otherwise the current controller keeps it while they count as
+present, which includes the 30-second grace, so **a blink never hands the room
+away**; otherwise the longest-connected member, ties broken by id. It rides in
+the `members` message (and the snapshot) as `host`.
+
+Tests, from the way it goes wrong rather than from the code: the longest-present
+and not the first in a map; a dropped host keeps the room; a host who never
+returns is replaced and the owner takes it back on return; an owner-less room
+is taken by whoever is in it. Two of them were broken on purpose and failed —
+one with a blink moving control, one picking the newest instead of the oldest.
+Over real sockets, a guest is refused while the host is there, told it is in
+charge when they leave, and its `load` then takes effect.
+
+`e2e:room` has a tenth phase: the host's tab is closed, the guest's "put
+something on" panel appears, and what they press plays. The panel is shown
+only to somebody who may steer, and the guest is not the owner, so it appearing
+can only be the migration. The tab close sends a close frame, so it is believed
+at once (0.0 s in the run); a host who vanished without one would be held for
+the 30-second grace first, and that path is covered by the hub test, not the
+browser.
+
+A returning owner takes the controls back immediately, even from a guest
+partway through choosing. Simple, and a surprise for the guest — ADR-0024 says
+what to change if it annoys.
+
 ### What is actually exported
 
 `sociald` serves Prometheus metrics on a second port (`METRICS_ADDR`,
@@ -440,8 +519,9 @@ coping to anyone who asked.
 | `earshot_room_sync_drift_seconds` | **The product's claim, as a number** |
 | `earshot_room_clock_rtt_seconds` | The round trip of the sample each client's clock is using |
 | `earshot_room_corrections_total{action}` | `none`, `nudge`, `seek`, `reload` |
+| `earshot_room_ready_seconds` | How long a client took to get a new track playable — what `LeadMs` should be chosen from |
 
-The last three are reported by the clients, not measured here, and that is
+The last four are reported by the clients, not measured here, and that is
 unavoidable: whether two people hear the same second is a fact about two
 browsers. Each client folds its numbers into the heartbeat it already sends,
 so this costs no extra messages. They are self-reported, so they are clamped
@@ -459,16 +539,241 @@ earshot_room_sync_drift_seconds_sum 0.568       # ~44 ms mean, including the bad
 earshot_room_corrections_total{action="none"} 13
 ```
 
+`earshot_room_ready_seconds` after the same run: two samples (host and guest),
+0.037 s in total. That is the loopback floor — local disk, no network between
+the client and the media origin — and **is not evidence that 1500 ms is too
+long**. The lead has to cover the worst client, and the worst client is not on
+this machine.
+
+What the number is, precisely: the clock starts when the room's state message
+arrives (so it includes asking for the playback ticket) and stops at the audio
+element's first `canplay` for the new source. The design called for READY
+messages and a PREPARE/READY barrier; what shipped has no such exchange — play
+simply starts at `now + LeadMs` — so this is the nearest honest measurement of
+the same quantity, and it is reported inside the heartbeat like the drift
+numbers are. It is an upper bound on what a `play` needs when the track was
+loaded earlier, and the right figure for someone who joins a room mid-track.
+A `reload` correction loads the source again and is counted too.
+
 Thirteen drift samples and not one correction needed: every reading was
 inside the 50 ms dead zone, the degraded phase included.
 
+### Reading the metrics
+
+Prometheus joined the compose file behind a profile, with a scrape config and
+three recording rules (`ops/prometheus`). The rules are tested with
+`promtool test rules`, and the test found a real mistake on its first run: the
+within-budget ratio divided by the number of readings, which with no readings
+is 0/0 — `NaN`, not "no data". Every comparison an alert makes is false for
+`NaN`, so a silent service would have read as neither healthy nor sick. The
+divisor is now filtered to be non-zero, which makes the series absent instead.
+That was then checked against a real `sociald` and a real Prometheus: the
+target scraped, and the ratio came back empty rather than `NaN`.
+
+Two things were not done from here. The compose service itself was not started,
+because this environment has no Docker daemon, so the pinned image and the
+`host.docker.internal` route are untested. And the ratio has not been
+evaluated over real drift data, only over synthetic series in the unit test;
+the first browser run with Prometheus attached will be its first real reading.
+
+The scrape needs `METRICS_ADDR=0.0.0.0:9404`, because a container cannot reach
+the loopback address the port binds to by default. That default stays, since
+the port publishes room and listener counts.
+
+### Chat
+
+One frame type each way on the socket that was already there. `chat` in, with an
+id the client made up; `chat` out, to everybody including the sender, once it is
+stored. The decisions in it:
+
+- **Stored, then said.** The other way round, a line everybody read could be
+  missing for the next person to arrive.
+- **The client names the message.** A client whose connection died cannot know
+  whether its last line arrived. It sends everything unconfirmed again under the
+  same id; the server finds the first copy and answers the sender with it, and
+  the room hears nothing twice. Until the room says it back, the page shows the
+  line as "sending…".
+- **Arriving and coming back are the same thing**: the last 50 messages, merged
+  by id. Somebody away for more than 50 has a gap, and is not told so.
+- **Whoever has the invite code can read what was said before they came.** That
+  follows from history being the room's and there being no membership to check.
+- **The limit is a count over the messages**, 20 in any 60 seconds per person per
+  room, inside the insert. One limit across tabs and pods with no counter in
+  Redis; two tabs racing can overshoot it by one.
+- **Chat may not delay the clock.** The read loop answers pings, and a ping
+  waiting behind an insert reports a round trip that is not the network's. Each
+  connection's chat runs beside it, in order.
+  `TestASlowChatDoesNotDelayTheClock` locks the table and times a ping.
+- **If Redis is down when a line is said**, it is stored but only heard on the
+  sender's pod; the others get it with the history when they next connect.
+
+`e2e:room` cuts the guest's connection and types a line in the same breath, and
+checks that both pages show the same three lines once each. With the resend
+taken out of the client it fails there.
+
+### Across more than one pod
+
+What shipped is [ADR-0025](adr/0025-rooms-live-in-redis-so-a-second-pod-can-serve-them.md):
+the hub keeps only this pod's sockets, and everything two pods must agree on
+goes through a `Backplane` with an in-memory implementation (the default, one
+pod) and a Redis one (`REDIS_URL`). The design above held up; four things in it
+did not survive contact:
+
+- **Publishing after the compare-and-set is not the same as publishing in it.**
+  The sketch above says "writes state → PUBLISH" as if that were one step. Two
+  pods winning one after the other can publish in the opposite order, and
+  `TestConcurrentSwapsOnTwoPodsAreAnnouncedInVersionOrder` fails on almost every
+  run when the publish is moved out of the Lua script.
+- **`ZADD room:{id}:members` cannot be the presence.** A single sorted set
+  scored by last-seen has no way to forget a pod that died: its members look
+  alive until each one's own score ages out, and a reader on another pod cannot
+  tell "silent" from "gone". Presence is per pod, behind a per-pod alive key.
+  Also dropped: the leader-pod reaper, which was only there to stop N pods
+  broadcasting N leave events; here each pod announces only what it saw.
+- **The clock was the process's.** See ADR-0025 decision 4.
+- **A pod's death is a presence event with nobody left to announce it.** The
+  first version let a dead pod's people vanish from the union, which had three
+  faults, each now a test: a clean shutdown handed the owner's room to a guest,
+  a pod restarted under the same `POD_NAME` kept its predecessor's listeners in
+  the list for ever, and a quiet room was never told that somebody had gone.
+  All three went away with one reading: a pod dying is its people *dropping*,
+  at the time it was last heard from.
+- **A lock per room per pod.** Without it, forty concurrent commands on one pod
+  exhausted their compare-and-set retries against each other (the test that
+  found it: 40 commands from two pods, `lost the race 8 times`).
+
+Measured, once, on loopback with two sociald processes sharing a local Redis and
+a round-robin TCP balancer in front: `e2e:room` passes all ten phases unchanged,
+with the host and the guest on different pods (both pods' counters moved);
+drift 0–1 ms, 38 ms on the 400 ms link, the guest took the controls 0.0 s after
+the host closed the tab. That is a correctness result, not a latency one:
+loopback hides the Redis round trip that a real deployment will pay.
+
+A real `kill -9` of one of two sociald processes, with the default timings and
+three socket clients, two of them on the pod that died: the one that reconnected
+was back on the other pod a second later, `resumed`, with the room still playing
+version 3; the one that did not was shown as reconnecting at 15.2 s and gone at
+25.3 s (30 s after the dead pod's last heartbeat), with nobody touching the room.
+`TestARoomSurvivesTheDeathOfThePodItWasOn` is the same in CI, on short timings.
+
+Not run: a real deployment with Redis on another machine, a Redis failover, or a
+pod killed under the browser suite.
+
+### Names
+
+The socket carries user ids and nothing else about a person. Names belong to
+identity, so the page asks the BFF for them (`GET /users?ids=`), a hundred at a
+time, and asks again about anybody who walks back in.
+
+- **Not in the join ticket or the members message.** That would be a second
+  copy with nobody to keep it fresh, and it would still not name the author of
+  a chat line who left before this page arrived.
+- **An email is never a fallback.** Somebody without a name is the first eight
+  characters of their id, and the answer about other people has no email in it.
+- **Names are not unique, so labels are.** Two people whose names look the same,
+  or somebody called "you", get a piece of their id beside the name. Otherwise
+  chat would let anybody speak as somebody else.
+- A name may be in any script. Control characters and text-direction overrides
+  are refused, because they change how the rest of the line reads.
+
+Looking names up exposed an older fault. Renewing an expired access token gave
+the page a new `authedFetch`, and the room's connection is an effect that
+depends on it, so the room hung up and dialled again. It needed a request made
+after the token's fifteen minutes, such as the ticket for the next track.
+`e2e:room` now expires a token on arrival and counts the sockets opened: two
+before the fix, one after.
+
+### Moderation
+
+The owner can take back a message or put out a person, and anybody can take
+back a message of their own.
+
+- **The owner, not whoever holds the controls.** A stand-in (ADR-0024) is chosen
+  for having been there longest. That is a reason to let them pick the music and
+  not to let them put people out, so both checks read the stored row.
+- **A removed message keeps its row and loses its words**, and a constraint holds
+  the table to that. The id has to survive: with the row gone, a client that
+  never heard its message had arrived would send it again and bring it back.
+- **Removing a person is a row in Postgres and then a hang-up.** The row is what
+  keeps them out: `join` refuses the code they still hold, and the socket asks
+  again after joining, because a ticket is good for a minute after it was
+  minted. The hang-up is a published message to the pods, so the request can
+  land on any of them. If it is lost they stay connected and hear the music
+  until their next reconnect, but the insert refuses what they say.
+- **Their place is not held.** The 30 s presence grace is for people who may be
+  coming back.
+- **The music stops for them.** Audio outlives a lost connection on purpose; a
+  refusal is not one, and the client now pauses on any refused join.
+- **It can be undone.** The owner sees who was removed and can let them back in.
+- **It is weak against somebody determined**, who still has the code and can
+  open another account. Changing the code answers that; see below.
+
+This also turned up a fault in what "a slow client is dropped" meant. The hub
+closed the connection's outgoing half and the socket stayed open: heartbeats
+kept it alive, it stayed on the member list, and it never heard another word.
+The writer stopping now ends the connection, and the client reconnects.
+
+### Changing the code
+
+"Nobody inside is thrown out" was true of the change and false a moment later.
+A page comes back by the code in its link, so the first reload or dropped
+connection after a change was refused, and the owner's remedy for one unwanted
+guest slowly emptied the room.
+
+- **The change writes down who is inside** (`room_admissions`), and they may
+  come back by the room's id. Read from the shared presence, so the 30 s grace
+  counts: somebody in a tunnel at that moment is inside.
+- **Each change replaces the list.** Kept from one to the next it would collect
+  people whom no change could ever shut out.
+- **If the shared presence cannot be read, the code is not changed.** The member
+  list falls back to what one pod knows; here that would shut out everybody on
+  the others.
+- **The client sends the code and the id together**, because it cannot know
+  whether its code still works.
+- Somebody who has a ticket and has not connected yet is not inside. They get
+  in, and need the new code the next time.
+
+### The limit on steering
+
+Ten commands in ten seconds, per person and room, over all their tabs and every
+pod. It slides: a counter that starts afresh every ten seconds would let twenty
+through in one. A refused command is not counted, and costs the room nothing;
+an accepted one makes every client re-seek, which is what this protects.
+Commands that change nothing are counted too, since they are still announced.
+
+### What many people turned up
+
+[docs/17](17-load-test.md) has the numbers.
+
+- **Moved while playing, a page has to stop until the start.** It played through the
+  1500 ms that everybody gets to load, and was ahead by all of it.
+- **A member list is not sent for each arrival.** A room is told at once, and then
+  again once a moment is over that grows with the room: 100 ms, or 4 ms for each
+  person in it. So with 500 inside a departure can take two seconds to show, and so
+  can the controls passing to somebody else.
+
 ### Still open
 
-- One hub per process, so rooms do not yet span replicas. The fan-out seam is
-  `Hub.Broadcast`, which is where Redis pub/sub goes when there is a second pod.
-- Presence flaps on a reconnect: the member list loses and regains the person.
-- Host migration, chat and `dj_rotation` are designed above and not built.
-- Nothing scrapes the metrics yet. There is no Prometheus in the compose file,
-  so today they are read with `curl`.
-- `coordinated_start_ready_latency_ms` is not exported, which means `LeadMs`
-  is still the 1500 ms guess it started as rather than a measured p95.
+- **A message published while a pod's Redis subscription is down is lost, not
+  replayed.** Every state message is the whole state, so the next one corrects
+  it, but a room that goes quiet stays wrong until somebody does something.
+- **Prometheus scrapes one address.** The recording rules sum across pods, but
+  `ops/prometheus/prometheus.yml` lists a single target; a real deployment needs
+  service discovery there.
+- **Presence does not survive Redis losing its data.** State is recreated from
+  the stored row, but nobody re-asserts who is connected until they reconnect.
+- **The two pods' clocks are now part of the sync budget** (ADR-0025). Nothing
+  measures the skew between them; a startup check against Redis `TIME` would.
+- `dj_rotation` is designed above and not built.
+- **A name changed in another tab is not seen until its owner comes back into
+  the room.** Nothing announces a rename; see *Names* above.
+- **A message removed while somebody is away, and older than the last 50, stays
+  on their page** until they reload: history is how they would hear of it.
+- Removing a person removes the account, not the human, and leaves what they
+  said; see *Moderation* above.
+- Alerting. Prometheus now scrapes the metrics and records the three numbers
+  that matter (`ops/prometheus`), but nothing watches them: no Alertmanager, and
+  no dashboard beyond Prometheus's own graph page.
+- `LeadMs` is still the 1500 ms guess. The measurement now exists
+  (`earshot_room_ready_seconds`) but only holds loopback samples, which cannot
+  justify changing it; it needs clients on real networks.

@@ -11,6 +11,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -38,6 +39,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
 const shot = async (name) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, scale: 'css' });
@@ -119,6 +121,8 @@ try {
   const nowPlaying = await page.locator('[data-testid="now-playing"]').textContent();
   check((nowPlaying ?? '') !== 'Nothing selected', `now playing: ${nowPlaying}`);
   check(await page.getByText('playing').isVisible(), 'the panel says playing');
+  const rights = await page.getByTestId('rights').textContent();
+  check(/CC|All rights reserved/.test(rights ?? ''), `and on what terms (${rights})`);
 
   console.log('5. the player was never handed a permanent URL');
   // hls.js feeds the element a blob of its own, so the signed URL is checked
@@ -134,6 +138,7 @@ try {
     return JSON.stringify(await res.json());
   });
   check(!listing.includes('.m3u8'), 'no playlist key in the listing');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   const said = await page
