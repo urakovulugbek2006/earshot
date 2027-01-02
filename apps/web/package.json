@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start --port 3000",
     "lint": "next lint --max-warnings 0",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "node scripts/check-css.mjs && node --test --experimental-strip-types test/*.test.ts",
     "e2e": "node e2e/sign-in.mjs",
     "e2e:listen": "node e2e/listen.mjs",
@@ -23,7 +23,7 @@
     "@earshot/tokens": "workspace:*",
     "@earshot/ui": "workspace:*",
     "hls.js": "1.5.20",
-    "next": "15.1.3",
+    "next": "15.5.31",
     "react": "19.0.0",
     "react-dom": "19.0.0"
   },
@@ -33,8 +33,8 @@
     "@types/react": "19.0.2",
     "@types/react-dom": "19.0.2",
     "eslint": "8.57.1",
-    "eslint-config-next": "15.1.3",
-    "playwright": "1.49.1",
+    "eslint-config-next": "15.5.31",
+    "playwright": "1.66.1",
     "tailwindcss": "4.3.5",
     "typescript": "5.7.2"
   }

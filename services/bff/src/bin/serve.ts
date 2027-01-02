@@ -9,6 +9,7 @@ import { httpIdentityClient } from '../identity-client.ts';
 import { httpPlaybackClient } from '../playback-client.ts';
 import { httpLibraryClient, httpSocialClient } from '../social-client.ts';
 import { makeApp } from '../app.ts';
+import { localLimiter, redisLimiter } from '../limits.ts';
 
 const need = (name: string): string => {
   const v = process.env[name];
@@ -18,6 +19,8 @@ const need = (name: string): string => {
   }
   return v;
 };
+
+const redis = process.env['REDIS_URL'];
 
 const app = makeApp({
   identity: httpIdentityClient(need('IDENTITY_URL')),
@@ -30,6 +33,9 @@ const app = makeApp({
   // Secure cookies need TLS; development runs on plain http and the browser
   // would silently drop them.
   secureCookies: process.env['NODE_ENV'] === 'production',
+  // Without it each bff counts on its own, which is right while there is one.
+  limiter: redis ? redisLimiter(redis) : localLimiter(),
+  trustProxy: process.env['TRUST_PROXY'] || undefined,
 });
 
 const port = Number(process.env['PORT'] ?? 4000);

@@ -59,7 +59,7 @@ jobs:
   # could not tell us the SQL is portable. This job is what makes PGlite
   # trustworthy for the fast path above.
   real-postgres:
-    name: schema + identity · against real postgres
+    name: schema, identity and limits · against real postgres and redis
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -73,6 +73,14 @@ jobs:
           --health-cmd "pg_isready -U earshot"
           --health-interval 5s
           --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +112,12 @@ jobs:
         run: pnpm --filter @earshot/identity test
         env:
           DATABASE_URL: postgres://earshot:earshot_dev_only@localhost:5432/earshot
+
+      # Half of these skip where there is no Redis, which is in the job above.
+      - name: the BFF, and what it counts
+        run: pnpm --filter @earshot/bff test
+        env:
+          REDIS_URL: redis://localhost:6379/0
 
   # Driven by a real browser against the whole chain: Chromium -> Next ->
   # BFF -> identity and catalog -> Postgres, plus audio that ffmpeg really
@@ -189,11 +203,12 @@ jobs:
       ANALYTICS_URL: http://127.0.0.1:4006
       ROOM_TICKET_SECRET: ci_only_room_ticket_secret_32_chars
       REDIS_URL: redis://localhost:6379/0
+      TRUST_PROXY: loopback
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.27'
           cache-dependency-path: go.sum
       - uses: pnpm/action-setup@v4
         with:
@@ -468,7 +483,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.27'
           cache-dependency-path: go.sum
 
       # The tests transcode real audio. Mocking ffmpeg would test that we can

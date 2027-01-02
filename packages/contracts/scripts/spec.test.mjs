@@ -22,6 +22,8 @@ const PUBLIC = new Set([
   'get /genres',
   'post /auth/register',
   'post /auth/login',
+  // Of the cookie, whether or not the access token has run out.
+  'post /auth/logout',
   'post /auth/refresh',
 ]);
 
@@ -46,13 +48,8 @@ describe('the public API description', () => {
     for (const { path, method, op } of operations) {
       for (const [status, res] of Object.entries(op.responses)) {
         if (!/^[45]/.test(status)) continue;
-        const inline = res.content ? Object.keys(res.content) : null;
-        // A $ref to the shared Problem response is the normal case; an inline
-        // body has to declare the media type itself.
-        if (inline === null) {
-          assert.ok(res.$ref?.endsWith('/Problem'), `${method} ${path} ${status}: odd error response`);
-          continue;
-        }
+        const { content } = res.$ref ? spec.components.responses[res.$ref.split('/').at(-1)] : res;
+        const inline = Object.keys(content ?? {});
         assert.deepEqual(
           inline,
           ['application/problem+json'],

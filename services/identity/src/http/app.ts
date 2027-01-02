@@ -10,7 +10,7 @@
  * case, and shapes a response; the decisions all happened before this file.
  * If a route grows an `if` about the domain, it is in the wrong place.
  */
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 
 import type { Deps } from '../app/use-cases.ts';
 import { refreshSession, registerUser, renameUser, signIn, signOut } from '../app/use-cases.ts';
@@ -60,7 +60,6 @@ export function makeApp(deps: Deps): FastifyInstance {
     logger: false,
     // Fastify answers a malformed body with its own shape by default. Every
     // failure from this service is problem+json, including that one.
-    disableRequestLogging: true,
     ajv: {
       customOptions: {
         // Fastify's default is `removeAdditional: true`, which pairs with
@@ -75,7 +74,7 @@ export function makeApp(deps: Deps): FastifyInstance {
     },
   });
 
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler<FastifyError>((err, _req, reply) => {
     const known = problemFor(err);
     if (known) {
       return reply.code(known.status).type('application/problem+json').send(known);

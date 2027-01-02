@@ -125,7 +125,12 @@ export function makeSessionRepository(sql: Sql): SessionRepository {
       // token record and never has to ask a second question.
       const { rows } = await sql.query(
         `select t.id, t.session_id, t.token_hash, t.issued_at, t.expires_at,
-                t.used_at, s.revoked_at
+                t.used_at, s.revoked_at,
+                exists (select from identity.refresh_tokens a where a.succeeds = t.id)
+                and not exists (
+                  select from identity.refresh_tokens a
+                    join identity.refresh_tokens b on b.succeeds = a.id
+                   where a.succeeds = t.id) as unclaimed
            from identity.refresh_tokens t
            join identity.sessions s on s.id = t.session_id
           where t.token_hash = $1`,
@@ -141,48 +146,37 @@ export function makeSessionRepository(sql: Sql): SessionRepository {
         issuedAt: new Date(String(r['issued_at'])),
         expiresAt: new Date(String(r['expires_at'])),
         usedAt: r['used_at'] ? new Date(String(r['used_at'])) : null,
+        unclaimed: r['unclaimed'] === true,
         revokedAt: r['revoked_at'] ? new Date(String(r['revoked_at'])) : null,
       };
       return stored;
     },
 
-    async rotate({ spendTokenId, sessionId, nextTokenHash, at, expiresAt }) {
-      await sql.query('begin');
-      try {
-        // `and used_at is null` is what makes this safe under concurrency:
-        // two requests presenting the same token both reach here, and exactly
-        // one updates a row. The loser gets zero rows and is told to treat it
-        // as reuse, which is correct — two live clients cannot hold one token.
-        const { rows: spent } = await sql.query(
-          `update identity.refresh_tokens
+    async rotate({ spendTokenId, nextTokenHash, at, expiresAt }) {
+      // One statement, because `begin` sent to a pool opens a transaction on
+      // one of its connections and the next query goes to another.
+      //
+      // `used_at is null` is what makes this safe under concurrency: a family
+      // has one live token, two requests both reach for it, and exactly one
+      // updates a row. The other waits, finds it spent, and gets nothing.
+      const { rows } = await sql.query(
+        `with spent as (
+           update identity.refresh_tokens
               set used_at = $2
-            where id = $1 and used_at is null
-        returning session_id`,
-          [spendTokenId, at]
-        );
-        if (spent.length === 0) {
-          await sql.query('rollback');
-          return null;
-        }
-
-        const { rows: next } = await sql.query(
-          `insert into identity.refresh_tokens (session_id, token_hash, issued_at, expires_at)
-                values ($1, $2, $3, $4)
-             returning id`,
-          [sessionId, nextTokenHash, at, expiresAt]
-        );
-
-        const { rows: owner } = await sql.query(
-          `select user_id from identity.sessions where id = $1`,
-          [sessionId]
-        );
-
-        await sql.query('commit');
-        return { tokenId: String(next[0]!['id']), userId: String(owner[0]!['user_id']) };
-      } catch (err) {
-        await sql.query('rollback');
-        throw err;
-      }
+            where (id = $1 or succeeds = $1) and used_at is null
+        returning session_id
+         ), next as (
+           insert into identity.refresh_tokens
+                       (session_id, token_hash, issued_at, expires_at, succeeds)
+                select session_id, $3, $2, $4, $1 from spent
+             returning id, session_id
+         )
+         select next.id, s.user_id
+           from next join identity.sessions s on s.id = next.session_id`,
+        [spendTokenId, at, nextTokenHash, expiresAt]
+      );
+      const r = rows[0];
+      return r ? { tokenId: String(r['id']), userId: String(r['user_id']) } : null;
     },
 
     async revokeSession(sessionId, at) {

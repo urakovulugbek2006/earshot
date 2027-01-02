@@ -86,19 +86,19 @@ export interface SessionRepository {
   findTokenByHash(tokenHash: string): Promise<StoredRefreshToken | null>;
 
   /**
-   * Spend `spendTokenId` and issue its successor, in ONE transaction.
+   * Spend `spendTokenId`, or the answer to it that got lost, and issue a
+   * successor, in ONE statement.
    *
    * Atomicity is the whole point: if the two halves could be separated, a
    * crash between them would either spend a token without issuing a
    * replacement (signing the user out) or issue two live tokens from one
-   * (defeating single-use). Returns null if the token was already spent by a
-   * concurrent request, which the caller must treat as reuse.
+   * (defeating single-use). Returns null if a concurrent request was first,
+   * and then the caller has to look again.
    *
    * Returns the owner too, so refreshing costs one round trip rather than two.
    */
   rotate(input: {
     spendTokenId: TokenId;
-    sessionId: SessionId;
     nextTokenHash: string;
     at: Date;
     expiresAt: Date;

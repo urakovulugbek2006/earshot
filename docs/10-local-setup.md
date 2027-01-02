@@ -6,7 +6,7 @@
 |---|---|---|
 | Node | 22+ | the web app, BFF and identity service |
 | pnpm | 10+ | workspaces across the monorepo |
-| Go | 1.24+ | catalog, playback, social, media-worker, analytics |
+| Go | 1.25+ | catalog, playback, social, media-worker, analytics |
 | Docker + Compose | recent | the six data stores |
 
 ```bash
@@ -223,6 +223,18 @@ node apps/web/e2e/lib/round-robin.mjs 4004 4014 4015 &   # :4004 -> alternately 
 Point the BFF's `SOCIAL_URL` at one pod directly (`:4014`) and leave the browser
 on `:4004`; that way the host and the guest land one on each. `POD_NAME` is
 optional and only a label for the logs and keys: a random suffix is added.
+The BFF uses the same variable for how much each person has asked for
+([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)), and counts by itself without
+it. It counts you as well: after thirty new accounts in half an hour `POST
+/auth/register` answers `429`. To start from nothing:
+
+```bash
+redis-cli --scan --pattern 'earshot:limit:*' | xargs -r redis-cli del
+```
+
+`TRUST_PROXY=loopback` has it believe the web app about where somebody is. Without it
+everybody who comes through `:3000` is one address, and its log says so.
+
 The Go tests that need Redis skip without `REDIS_URL` — and fail, not skip, when
 `CI` is set.
 

@@ -7,6 +7,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -26,6 +27,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 
 async function newPerson(name) {
   const context = await browser.newContext({ viewport: { width: 760, height: 1000 } });
@@ -191,6 +193,7 @@ try {
   await other.reload();
   await other.getByText('no such playlist').waitFor();
   check(true, 'for everybody');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot('39-failure');

@@ -25,6 +25,10 @@ info:
 
     Errors are RFC 9457 problem details. The `code` extension is the field to
     switch on; `title` and `detail` are for humans and may be reworded.
+
+    **Anything can answer 429** with `rate_limited`, and then `Retry-After` says
+    in how many seconds to ask again (ADR-0036). Listed are those that have a
+    limit of their own, lower than the one on everything together.
   license:
     name: AGPL-3.0-or-later
     identifier: AGPL-3.0-or-later
@@ -80,8 +84,7 @@ paths:
           $ref: '#/components/responses/Problem'
         '422':
           $ref: '#/components/responses/Problem'
-        '429':
-          $ref: '#/components/responses/Problem'
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /auth/login:
     post:
@@ -110,8 +113,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '429':
-          $ref: '#/components/responses/Problem'
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /auth/refresh:
     post:
@@ -139,10 +141,12 @@ paths:
       tags: [auth]
       summary: Revoke this session
       operationId: logout
-      description: Signing out twice is not an error.
+      security: []
+      description: |
+        Of the cookie, and of whoever has it: an access token that has run out is
+        no reason to stay signed in. Signing out twice is not an error.
       responses:
         '204': { description: Signed out. }
-        '401': { $ref: '#/components/responses/Problem' }
 
   /me:
     get:
@@ -247,6 +251,7 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /artists/{artistId}:
     get:
@@ -421,6 +426,7 @@ paths:
             application/json: { schema: { $ref: '#/components/schemas/PlaybackTicket' } }
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /playback/state:
     get:
@@ -856,6 +862,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '413': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /uploads/{uploadId}/parts/{number}:
     put:
@@ -985,6 +992,7 @@ paths:
           content:
             application/json: { schema: { $ref: '#/components/schemas/RoomDetail' } }
         '401': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
   /rooms/{roomId}:
     get:
@@ -1118,7 +1126,7 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
-        '429': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/TooMuch' }
 
 components:
   securitySchemes:
@@ -1194,6 +1202,15 @@ components:
   responses:
     Problem:
       description: Something the client has to handle.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooMuch:
+      description: Too much at once.
+      headers:
+        Retry-After:
+          description: Seconds.
+          schema: { type: integer, minimum: 1 }
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

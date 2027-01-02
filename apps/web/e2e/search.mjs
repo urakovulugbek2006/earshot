@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -25,6 +26,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 const page = await browser.newPage({ viewport: { width: 760, height: 1000 } });
 page.setDefaultTimeout(15000);
 const shot = async (name) => {
@@ -155,6 +157,7 @@ try {
   await setTo('Only you');
   await page.getByText('Nothing found for').waitFor();
   check((await link.count()) === 0, 'private, and gone at once');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot('49-failure');

@@ -98,6 +98,8 @@ export async function signIn(
 
 /* ── refresh ──────────────────────────────────────────────────────────── */
 
+const MOST_AT_ONCE = 10;
+
 export async function refreshSession(
   deps: Deps,
   input: { refreshToken: string }
@@ -111,46 +113,41 @@ export async function refreshSession(
 }> {
   const now = deps.clock.now();
   const presentedHash = deps.tokens.hashOf(input.refreshToken);
-  const stored = await deps.sessions.findTokenByHash(presentedHash);
-
-  const outcome = decideRotation(stored, now);
-
-  if (outcome.kind === 'reuse-detected') {
-    // Revoke first, then refuse. If this threw before revoking, a thief could
-    // keep replaying the same leaked token against an intact family.
-    await deps.sessions.revokeSession(outcome.revokeSession, now);
-    throw new RefreshTokenReused(outcome.revokeSession);
-  }
-
   const next = deps.tokens.mint();
   const expiresAt = refreshExpiryFrom(now);
 
-  const rotated = await deps.sessions.rotate({
-    spendTokenId: outcome.spend,
-    sessionId: outcome.sessionId,
-    nextTokenHash: next.hash,
-    at: now,
-    expiresAt,
-  });
+  for (let tries = 0; ; tries++) {
+    const outcome = decideRotation(await deps.sessions.findTokenByHash(presentedHash), now);
 
-  // Null means another request spent this token between our read and our
-  // write. Two live clients cannot both hold it, so this is the same leak
-  // signal as a replay, just detected a few milliseconds earlier.
-  if (rotated === null) {
-    await deps.sessions.revokeSession(outcome.sessionId, now);
-    throw new RefreshTokenReused(outcome.sessionId);
+    // As many at once with one token are not tabs of one browser.
+    if (outcome.kind === 'reuse-detected' || tries === MOST_AT_ONCE) {
+      // Revoke first, then refuse. If this threw before revoking, a thief could
+      // keep replaying the same leaked token against an intact family.
+      const session = outcome.kind === 'rotate' ? outcome.sessionId : outcome.revokeSession;
+      await deps.sessions.revokeSession(session, now);
+      throw new RefreshTokenReused(session);
+    }
+
+    const rotated = await deps.sessions.rotate({
+      spendTokenId: outcome.spend,
+      nextTokenHash: next.hash,
+      at: now,
+      expiresAt,
+    });
+    // Another request with this token was between our read and our write. What
+    // that makes of this one is for the rule to say, and not for the race.
+    if (rotated === null) continue;
+
+    const access = await deps.access.mint(rotated.userId, now);
+    return {
+      sessionId: outcome.sessionId,
+      refreshToken: next.value,
+      refreshExpiresAt: expiresAt,
+      userId: rotated.userId,
+      accessToken: access.token,
+      accessExpiresAt: access.expiresAt,
+    };
   }
-
-  const access = await deps.access.mint(rotated.userId, now);
-
-  return {
-    sessionId: outcome.sessionId,
-    refreshToken: next.value,
-    refreshExpiresAt: expiresAt,
-    userId: rotated.userId,
-    accessToken: access.token,
-    accessExpiresAt: access.expiresAt,
-  };
 }
 
 /* ── sign out ─────────────────────────────────────────────────────────── */

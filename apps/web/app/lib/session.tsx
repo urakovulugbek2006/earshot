@@ -76,6 +76,18 @@ const API = '/api/v1';
 /** How long a part that is being sent may make no progress. */
 const SILENCE = 30_000;
 
+/** A tab that waits for an answer that never comes keeps the others waiting too. */
+const PATIENCE = 15_000;
+
+/**
+ * One tab at a time. They all have the same cookie, and two that trade it at the
+ * same moment look like somebody who stole it. The second finds the new one.
+ */
+function oneTabAtATime<T>(work: () => Promise<T>): Promise<T> {
+  // Not there on a page that came over plain http, other than from localhost.
+  return navigator.locks === undefined ? work() : navigator.locks.request('earshot-refresh', work);
+}
+
 export async function readProblem(res: Response): Promise<Problem> {
   try {
     return (await res.json()) as Problem;
@@ -104,19 +116,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    * One trade at a time, shared by whoever needs it. A page that asks for four
    * lists finds out four times over that the token has expired, and a cookie
    * that is traded twice looks stolen: identity ends the session.
+   *
+   * Says whether there is a new one. Being told to sign in again is the end of
+   * the session. Any other refusal is as good as a line that broke: it throws,
+   * and the next request asks again.
    */
   const trade = useRef<Promise<boolean> | null>(null);
   const refresh = useCallback((): Promise<boolean> => {
     trade.current ??= (async () => {
-      const res = await fetch(`${API}/auth/refresh`, { method: 'POST' });
-      if (!res.ok) return false;
+      const res = await oneTabAtATime(() =>
+        fetch(`${API}/auth/refresh`, { method: 'POST', signal: AbortSignal.timeout(PATIENCE) })
+      );
+      // Said to be of no interest, or its connection is kept for whoever may
+      // still read it.
+      if (!res.ok) void res.body?.cancel();
+      if (res.status === 401) {
+        forget();
+        return false;
+      }
+      if (!res.ok) throw new Error(`refreshing was answered with ${res.status}`);
       adopt(await res.json());
       return true;
     })().finally(() => {
       trade.current = null;
     });
     return trade.current;
-  }, [adopt]);
+  }, [adopt, forget]);
 
   useEffect(() => {
     // A reload loses the token but not the cookie. No cookie, no session —
@@ -164,13 +189,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (first.status !== 401) return first;
 
       // Expired, most likely. One refresh, one retry, then give up.
-      if (!(await refresh())) {
-        forget();
-        return first;
-      }
+      if (!(await refresh())) return first;
+      void first.body?.cancel();
       return send();
     },
-    [refresh, forget]
+    [refresh]
   );
 
   const sendPart = useCallback<Ctx['sendPart']>(
@@ -206,13 +229,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       const first = await send();
       if (first.status !== 401) return first;
-      if (!(await refresh())) {
-        forget();
-        return first;
-      }
-      return send();
+      return (await refresh()) ? send() : first;
     },
-    [refresh, forget]
+    [refresh]
   );
 
   const value = useMemo<Ctx>(

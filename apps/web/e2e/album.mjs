@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -29,6 +30,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 const page = await (await browser.newContext({ viewport: { width: 375, height: 760 } })).newPage();
 page.setDefaultTimeout(15000);
 const shot = async (name) => {
@@ -91,6 +93,7 @@ try {
   await page.reload();
   await page.locator(`[aria-pressed=true][aria-label="Like ${ORDER[0]}"]`).waitFor();
   check(true, 'it says what is liked');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot('59-failure');

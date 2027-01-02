@@ -119,6 +119,7 @@ describe('decideRotation', () => {
     issuedAt: new Date('2026-01-01T00:00:00Z'),
     expiresAt: new Date('2026-02-01T00:00:00Z'),
     usedAt: null,
+    unclaimed: false,
     revokedAt: null,
   };
   const now = new Date('2026-01-10T00:00:00Z');
@@ -158,6 +159,14 @@ describe('decideRotation', () => {
     assert.throws(() => decideRotation(expired, now), RefreshTokenExpired);
   });
 
+  it('answers again while the answer may have got lost, and not for long', () => {
+    const lost = { ...base, usedAt: now, unclaimed: true };
+    const after = (ms: number) => new Date(now.getTime() + ms);
+    assert.equal(decideRotation(lost, after(30_000)).kind, 'rotate');
+    assert.equal(decideRotation(lost, after(30_001)).kind, 'reuse-detected');
+    assert.equal(decideRotation({ ...lost, revokedAt: now }, now).kind, 'reuse-detected');
+  });
+
   it('treats the expiry instant itself as expired', () => {
     assert.throws(() => decideRotation({ ...base, expiresAt: now }, now), RefreshTokenExpired);
   });
@@ -169,15 +178,19 @@ describe('decideRotation', () => {
 const MIGRATIONS = fileURLToPath(new URL('../migrations', import.meta.url));
 
 let pglite: PGlite | null = null;
-let pgClient: pg.Client | null = null;
+let pool: pg.Pool | null = null;
 
 async function connect(): Promise<Sql> {
   const url = process.env['DATABASE_URL'];
   if (url) {
-    pgClient = new pg.Client({ connectionString: url });
-    await pgClient.connect();
-    const sql = pgClient as unknown as Sql;
-    await migrate(sql, MIGRATIONS, () => {}, 'identity');
+    const one = new pg.Client({ connectionString: url });
+    await one.connect();
+    await migrate(one as unknown as Sql, MIGRATIONS, () => {}, 'identity');
+    await one.end();
+    // As the service has it: several connections, so two requests are really at
+    // it together, and nothing may count on the next query going to the same.
+    pool = new pg.Pool({ connectionString: url, max: 10 });
+    const sql = pool as unknown as Sql;
     // A real server keeps its rows between runs, and these tests assume an
     // empty table. Cascade reaches sessions and refresh_tokens.
     await sql.query('truncate identity.users cascade');
@@ -190,9 +203,9 @@ async function connect(): Promise<Sql> {
 }
 
 async function disconnect(): Promise<void> {
-  if (pgClient) await pgClient.end();
+  if (pool) await pool.end();
   if (pglite) await pglite.close();
-  pgClient = null;
+  pool = null;
   pglite = null;
 }
 
@@ -287,54 +300,63 @@ describe(`identity service [${process.env['DATABASE_URL'] ? 'real postgres' : 'p
     assert.ok(third.refreshToken);
   });
 
-  it('detects reuse: replaying a spent token revokes the whole family', async () => {
-    const first = await signIn(deps, {
-      email: 'mara@example.com',
-      password: 'correct horse battery',
-    });
-    const second = await refreshSession(deps, { refreshToken: first.refreshToken });
+  const refresh = (refreshToken: string) => refreshSession(deps, { refreshToken });
+  const live = (sessionId: string) => deps.sessions.countActiveTokens(sessionId);
+  const start = () => signIn(deps, { email: 'mara@example.com', password: 'correct horse battery' });
+
+  it('detects reuse: a token whose answer was used revokes the whole family', async () => {
+    const first = await start();
+    const second = await refresh(first.refreshToken);
+    const third = await refresh(second.refreshToken);
 
     // The leaked token comes back.
-    await assert.rejects(
-      refreshSession(deps, { refreshToken: first.refreshToken }),
-      RefreshTokenReused
-    );
+    await assert.rejects(refresh(first.refreshToken), RefreshTokenReused);
 
     // And the token the legitimate client was holding is dead too. That is the
     // point: we cannot tell victim from thief, so both are signed out.
-    await assert.rejects(
-      refreshSession(deps, { refreshToken: second.refreshToken }),
-      RefreshTokenInvalid
-    );
-
-    assert.equal(
-      await deps.sessions.countActiveTokens(first.sessionId),
-      0,
-      'no live tokens remain in the family'
-    );
+    await assert.rejects(refresh(third.refreshToken), RefreshTokenInvalid);
+    assert.equal(await live(first.sessionId), 0, 'no live tokens remain in the family');
   });
 
-  it('survives two requests racing for the same token', async () => {
-    const start = await signIn(deps, {
-      email: 'mara@example.com',
-      password: 'correct horse battery',
-    });
+  it('detects it half a minute later, whether or not the answer was used', async () => {
+    const first = await start();
+    await refresh(first.refreshToken);
+    clock.current = new Date(clock.current.getTime() + 31_000);
+    await assert.rejects(refresh(first.refreshToken), RefreshTokenReused);
+    assert.equal(await live(first.sessionId), 0);
+  });
 
-    // Both presented the same token. Exactly one may win; the loser must be
-    // treated as a leak, because two live clients cannot hold one token.
-    const [a, b] = await Promise.allSettled([
-      refreshSession(deps, { refreshToken: start.refreshToken }),
-      refreshSession(deps, { refreshToken: start.refreshToken }),
-    ]);
+  it('keeps somebody signed in whose page was reloaded before the answer came', async () => {
+    const first = await start();
+    for (let i = 0; i < 3; i++) await refresh(first.refreshToken);
+    const got = await refresh(first.refreshToken);
+    assert.equal(await live(first.sessionId), 1, 'and only one of the four answers is good');
+    assert.ok(await refresh(got.refreshToken));
+  });
 
-    const fulfilled = [a, b].filter((r) => r.status === 'fulfilled');
-    const rejected = [a, b].filter((r) => r.status === 'rejected');
-    assert.equal(fulfilled.length, 1, 'exactly one rotation succeeds');
-    assert.equal(rejected.length, 1);
-    assert.ok(
-      (rejected[0] as PromiseRejectedResult).reason instanceof RefreshTokenReused,
-      'the loser is treated as reuse'
-    );
+  it('finds the thief who was given another answer when the owner comes with the first', async () => {
+    const stolen = await start();
+    const owner = await refresh(stolen.refreshToken);
+    const thief = await refresh(stolen.refreshToken);
+    await assert.rejects(refresh(owner.refreshToken), RefreshTokenReused);
+    await assert.rejects(refresh(thief.refreshToken), RefreshTokenInvalid);
+  });
+
+  it('gives two requests racing for the same token one live token between them', async () => {
+    for (let i = 0; i < 20; i++) {
+      const { sessionId, refreshToken } = await start();
+      await Promise.all([refresh(refreshToken), refresh(refreshToken), refresh(refreshToken)]);
+      assert.equal(await live(sessionId), 1);
+    }
+  });
+
+  it('does not mix up the sessions of people who refresh at the same moment', async () => {
+    const all = await Promise.all(Array.from({ length: 24 }, start));
+    let now = all.map((s) => s.refreshToken);
+    for (let round = 0; round < 5; round++) {
+      now = (await Promise.all(now.map(refresh))).map((s) => s.refreshToken);
+    }
+    for (const s of all) assert.equal(await live(s.sessionId), 1);
   });
 
   it('expires a refresh token once its lifetime has passed', async () => {

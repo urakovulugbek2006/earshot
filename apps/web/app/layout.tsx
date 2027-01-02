@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { connection } from 'next/server';
 
 import { PlayerProvider } from './lib/player';
 import { SenderProvider } from './lib/sender';
@@ -10,7 +11,10 @@ export const metadata: Metadata = {
   description: 'A music streaming service built around synchronized social listening.',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Written for whoever asks and not once for all, because the number on its
+  // scripts is good for one page (middleware.ts).
+  await connection();
   // Night is the default theme (ADR-0012), so no data-theme attribute is set
   // here. The light theme applies under [data-theme="light"] or when the OS
   // asks for light and no explicit choice has been made.

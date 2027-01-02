@@ -7,6 +7,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -26,6 +27,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 
 const email = `queue-${Date.now()}@example.com`;
 const password = 'correct horse battery';
@@ -310,6 +312,7 @@ try {
   await playing(laptop, long);
   await strip(laptop).getByText('The queue was not saved').waitFor();
   check(true, 'plays, and says what it could not do');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`);
   await shot(laptop, '49-failure');

@@ -65,11 +65,11 @@ protect data is not to hold it.**
 
 | | Threat | Control | Status |
 |---|---|---|---|
-| **S** | Credential stuffing with a leaked password list | Rate limit per IP *and* per email; argon2id makes each guess expensive | ⬜ week 2 |
+| **S** | Credential stuffing with a leaked password list | Rate limit per IP *and* per email ([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)); argon2id makes each guess expensive | ✅ |
 | **T** | Attacker modifies a request in flight | TLS, HSTS, no mixed content | ⬜ week 8 |
 | **R** | "I never skipped that track" / "I never uploaded that" | Append-only event log with actor + timestamp (the outbox from ADR-0007 gives this for free) | ✅ designed |
-| **I** | XSS steals the session | Refresh token in an **httpOnly** cookie so JavaScript cannot read it; strict CSP; React escapes by default | 🟡 cookie designed, CSP not |
-| **D** | Request flood | Token bucket in Redis at the BFF; connection cap at Caddy | ⬜ week 7 |
+| **I** | XSS steals the session | Refresh token in an **httpOnly** cookie so JavaScript cannot read it; strict CSP ([ADR-0036](adr/0036-how-much-one-person-may-ask-for.md)); React escapes by default | ✅ |
+| **D** | Request flood | Token bucket in Redis at the BFF; connection cap at Caddy | ✅ bucket; ⬜ cap, and a limit on pages, which do not come by the BFF, week 8 |
 | **E** | A normal user reaches an admin action | Every endpoint checks authorisation *in the use case*, never only in the controller. Reviewing uploads is not behind this door at all: catalogd serves it on an address of its own, inside WireGuard, with a password per moderator ([ADR-0035](adr/0035-a-moderator-listens-first.md)) | ✅ pattern set; ⬜ WireGuard, week 8 |
 
 ### Boundary 2 — edge → BFF
@@ -178,8 +178,9 @@ most of the value for a tenth of the work.
    credential in this project is `*_dev_only` for exactly this reason. The
    production ones must never exist on a laptop.
 2. **A dependency, not our code.** 900 lines of ours, tens of thousands of
-   theirs. `pnpm audit` in CI and Dependabot on, from week 2. This is the
-   single highest-yield control in the document and it takes ten minutes.
+   theirs. `pnpm audit` and `govulncheck` in CI, on every change and once a
+   week, and Dependabot. It was written here in week 2 and done in week 7, and
+   by then there were 80 known holes in the packages, 5 of them critical.
 3. **The forgotten open port.** `docker-compose.yml` exposes Postgres on 5432
    because that is convenient in development. The day that compose file is
    copied to a server, the database is on the internet with a password that is

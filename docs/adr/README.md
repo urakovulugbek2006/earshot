@@ -42,3 +42,5 @@ Format: Context → Options → Decision → Consequences.
 | [0033](0033-a-file-comes-in-parts.md) | A file comes in parts, and the server says which are there | Proposed |
 | [0034](0034-every-track-says-on-what-terms-it-is-here.md) | Every track says on what terms it is here, and its uploader says whose it is | Proposed |
 | [0035](0035-a-moderator-listens-first.md) | A moderator listens before anybody else can, on a page that is not on the internet | Proposed |
+| [0036](0036-how-much-one-person-may-ask-for.md) | How much one person may ask for, and what a page may run | Proposed |
+| [0037](0037-a-lost-answer-is-not-a-thief.md) | A lost answer is not a thief: a spent refresh token is answered again for 30 seconds | Proposed |

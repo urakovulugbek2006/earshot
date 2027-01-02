@@ -10,6 +10,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
+import { refusedBy } from './lib/policy.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.env.WEB_URL ?? 'http://127.0.0.1:3000';
@@ -60,6 +61,7 @@ const browser = await chromium.launch({
   ...(channel ? { channel } : {}),
   ...(executablePath ? { executablePath } : {}),
 });
+const forbidden = refusedBy(browser);
 let page;
 let desk;
 /** What never got an answer, which the page only calls out of reach. */
@@ -381,6 +383,7 @@ try {
   await page.reload();
   await page.getByText('by invitation').waitFor();
   check((await page.getByLabel('File').count()) === 0, 'and who is not invited is told before they choose a file');
+  check(forbidden.length === 0, `no page asked for what its policy forbids ${forbidden}`);
 } catch (err) {
   console.error(`\n  FAIL ${err.message}`, lost);
   await shot('69-failure');

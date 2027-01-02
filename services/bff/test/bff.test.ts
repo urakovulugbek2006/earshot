@@ -27,6 +27,7 @@ import {
 import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, REFRESH_COOKIE } from '../src/app.ts';
 import type { AnalyticsClient } from '../src/analytics-client.ts';
+import { localLimiter } from '../src/limits.ts';
 import type { CatalogClient, PlaybackTicket, Track, TrackPage } from '../src/catalog-client.ts';
 import type { Answer, IdentityClient } from '../src/identity-client.ts';
 import type { PlaybackClient } from '../src/playback-client.ts';
@@ -416,6 +417,8 @@ before(async () => {
     analytics: fakeAnalytics,
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
+    // One that never says no: these are not its tests.
+    limiter: { ...localLimiter(), take: async () => 0 },
   });
   await app.ready();
 });
@@ -496,7 +499,9 @@ describe('the BFF', () => {
   it('clears the cookie when a replayed token revokes the family', async () => {
     const first = await register();
     const token = cookieFrom(first);
-    await app.inject({ method: 'POST', url: '/api/v1/auth/refresh', cookies: { [REFRESH_COOKIE]: token } });
+    const trade = (token: string) =>
+      app.inject({ method: 'POST', url: '/api/v1/auth/refresh', cookies: { [REFRESH_COOKIE]: token } });
+    await trade(cookieFrom(await trade(token)));
 
     const replay = await app.inject({
       method: 'POST', url: '/api/v1/auth/refresh', cookies: { [REFRESH_COOKIE]: token },

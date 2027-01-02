@@ -122,37 +122,23 @@ describe('identity over HTTP', () => {
     assert.equal(attempts[0]!.statusCode, 401);
   });
 
-  it('rotates: the new refresh token works and the old one does not', async () => {
+  it('rotates, and kills the whole family when a spent token comes back', async () => {
     const first = (await register()).json();
-    const rotated = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    });
+    const refresh = (refreshToken: string) =>
+      app.inject({ method: 'POST', url: '/sessions/refresh', payload: { refreshToken } });
+    const rotated = await refresh(first.refreshToken);
     assert.equal(rotated.statusCode, 200);
     const second = rotated.json();
     assert.notEqual(second.refreshToken, first.refreshToken);
     assert.equal(second.user.id, first.user.id);
+    const third = (await refresh(second.refreshToken)).json();
 
-    const replay = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    });
+    const replay = await refresh(first.refreshToken);
     assert.equal(replay.statusCode, 401);
     assert.equal(replay.json().code, 'refresh_reused');
-  });
 
-  it('kills the whole family when a spent token comes back', async () => {
-    const first = (await register()).json();
-    const second = (await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken },
-    })).json();
-
-    // Replaying the first token revokes the family, so the token that was
-    // still live a moment ago stops working too.
-    await app.inject({ method: 'POST', url: '/sessions/refresh', payload: { refreshToken: first.refreshToken } });
-
-    const after = await app.inject({
-      method: 'POST', url: '/sessions/refresh', payload: { refreshToken: second.refreshToken },
-    });
-    assert.equal(after.statusCode, 401);
+    // The one that was still live a moment ago stops working too.
+    assert.equal((await refresh(third.refreshToken)).statusCode, 401);
   });
 
   it('signs out, and signing out twice is not an error', async () => {

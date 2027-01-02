@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import type { CatalogClient, NewUpload } from './catalog-client.ts';
 import type { Answer } from './identity-client.ts';
+import { newUploads, type Bucket } from './limits.ts';
 
 type Deps = {
   catalog: CatalogClient;
@@ -17,6 +18,7 @@ type Deps = {
     reply: FastifyReply,
     then: (userId: string) => Promise<Answer<unknown>>
   ) => Promise<unknown>;
+  only: (of: (who: string) => Bucket) => (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 };
 
 /** Next, in front of this, gives a request no longer than that. */
@@ -41,13 +43,13 @@ const rights = {
   },
 } as const;
 
-export function registerUploads(app: FastifyInstance, { catalog, requireSession, forward }: Deps): void {
+export function registerUploads(app: FastifyInstance, { catalog, requireSession, forward, only }: Deps): void {
   const signedIn = { preValidation: requireSession };
 
   app.post(
     '/api/v1/uploads',
     {
-      ...signedIn,
+      preValidation: [requireSession, only(newUploads)],
       schema: {
         body: {
           type: 'object',

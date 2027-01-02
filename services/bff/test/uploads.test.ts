@@ -14,6 +14,7 @@ import type { FastifyInstance } from 'fastify';
 
 import { makeAccessTokenMinter } from '@earshot/identity';
 
+import { localLimiter, type Limiter } from '../src/limits.ts';
 import { makeVerifier } from '../src/access-token.ts';
 import { makeApp, type BffDeps } from '../src/app.ts';
 import { httpCatalogClient } from '../src/catalog-client.ts';
@@ -75,10 +76,12 @@ before(async () => {
   });
   await new Promise<void>((up) => catalogue.listen(0, '127.0.0.1', up));
 
+  const limiter: Limiter = localLimiter();
   app = makeApp({
     catalog: httpCatalogClient(address(catalogue), 2000, IDLE),
     verifyAccessToken: makeVerifier(SECRET),
     secureCookies: true,
+    limiter,
   } as BffDeps);
   bff = new URL(await app.listen({ port: 0, host: '127.0.0.1' }));
   ({ token } = await makeAccessTokenMinter(SECRET).mint(USER as never, new Date()));
@@ -135,8 +138,9 @@ describe('a part of a file on its way to the catalogue', () => {
   });
 
   it('is bytes, whatever it says it is', async () => {
-    for (const type of ['audio/wav', 'application/json', 'text/plain', '']) {
-      assert.equal((await send(Buffer.from('{not json'), { 'content-type': type })).status, 200, type);
+    for (const type of ['audio/wav', 'application/json', 'text/plain', null]) {
+      const said = type === null ? {} : { 'content-type': type };
+      assert.equal((await send(Buffer.from('{not json'), said)).status, 200, String(type));
     }
     assert.ok(seen.every((s) => s.bytes === 9));
   });

@@ -16,13 +16,14 @@
  * Request and response shapes are the ones in packages/contracts.
  */
 import cookie from '@fastify/cookie';
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 
 import type { Verifier } from './access-token.ts';
 import type { AnalyticsClient } from './analytics-client.ts';
 import type { CatalogClient, CatalogFound, SearchQuery, Track, TrackPage } from './catalog-client.ts';
 import type { Answer, IdentityClient, IssuedSession } from './identity-client.ts';
 import { registerLibrary } from './library.ts';
+import * as limits from './limits.ts';
 import { registerPlayback } from './playback.ts';
 import type { PlaybackClient } from './playback-client.ts';
 import type { LibraryClient, SocialClient } from './social-client.ts';
@@ -35,6 +36,8 @@ declare module 'fastify' {
   interface FastifyRequest {
     /** Set by requireSession, read by the room handlers. */
     earshotUser?: string;
+    /** Who the token says it is, or null. Read once, before anything else. */
+    claim: { userId: string } | null;
   }
 }
 
@@ -51,6 +54,12 @@ export type BffDeps = {
   verifyAccessToken: Verifier;
   /** False in development, where there is no TLS to be Secure about. */
   secureCookies: boolean;
+  limiter: limits.Limiter;
+  /**
+   * Whose word to take for where a request is from: the proxy's addresses. With
+   * none, the other end of the connection is the client (docs/09, boundary 2).
+   */
+  trustProxy?: string | undefined;
 };
 
 const credentials = {
@@ -81,15 +90,19 @@ const problem = (status: number, code: string, title: string) => ({
 export function makeApp(deps: BffDeps): FastifyInstance {
   const app = Fastify({
     logger: false,
-    disableRequestLogging: true,
     ajv: { customOptions: { removeAdditional: false } },
+    trustProxy: deps.trustProxy ?? false,
   });
 
   app.register(cookie);
 
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler<FastifyError>((err, _req, reply) => {
     if (err.validation) {
       return send(reply, 422, problem(422, 'validation_failed', 'That will not do'));
+    }
+    // Fastify's own, for what it cannot read: not JSON, too long, of no known type.
+    if (err.statusCode !== undefined && err.statusCode >= 400 && err.statusCode < 500) {
+      return send(reply, err.statusCode, problem(err.statusCode, 'validation_failed', 'That will not do'));
     }
     return send(reply, 500, problem(500, 'internal', 'Something went wrong'));
   });
@@ -97,6 +110,43 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   app.setNotFoundHandler((_req, reply) =>
     send(reply, 404, problem(404, 'not_found', 'No such route'))
   );
+
+  app.addHook('onSend', async (_req, reply) => {
+    // Nobody is to guess that an answer is a page, or keep one: half of them are
+    // about whoever asked.
+    reply.header('x-content-type-options', 'nosniff').header('cache-control', 'no-store');
+  });
+
+  /** Answers 429 if that is too much, and says whether it did. */
+  const tooMuch = async (reply: FastifyReply, buckets: readonly limits.Bucket[]): Promise<boolean> => {
+    const wait = await deps.limiter.take(buckets);
+    if (wait === 0) return false;
+    reply.header('retry-after', String(Math.ceil(wait / 1000)));
+    send(reply, 429, problem(429, 'rate_limited', 'Too much at once. Wait a moment.'));
+    return true;
+  };
+
+  // Of everybody together and not of each route, and before anything is read:
+  // an account is counted wherever it is, and an address only for whoever does
+  // not say who they are, or a town behind one would be one listener.
+  let told = false;
+  app.decorateRequest('claim', null);
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url === '/api/v1/health') return;
+    if (!told && req.headers['x-forwarded-for'] !== undefined && req.ips === undefined) {
+      told = true;
+      console.warn('bff: there is a proxy in front, and without TRUST_PROXY everybody behind it is one address');
+    }
+    req.claim = await identify(req, deps);
+    const who = req.claim;
+    const all = who ? limits.anything.account(who.userId) : limits.anything.address(req.ip);
+    if (await tooMuch(reply, [all])) return reply;
+  });
+
+  /** For what costs more than most. Goes after whatever finds out who it is. */
+  const only = (of: (who: string) => limits.Bucket) => async (req: FastifyRequest, reply: FastifyReply) => {
+    if (await tooMuch(reply, [of(req.claim?.userId ?? limits.networkOf(req.ip))])) return reply;
+  };
 
   app.get('/api/v1/health', async () => ({ ok: true }));
 
@@ -107,11 +157,10 @@ export function makeApp(deps: BffDeps): FastifyInstance {
    * inside the handler would answer 422 to a stranger with a bad body.
    */
   const requireSession = async (req: FastifyRequest, reply: FastifyReply) => {
-    const claim = await identify(req, deps);
-    if (claim === null) {
+    if (req.claim === null) {
       return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
     }
-    req.earshotUser = claim.userId;
+    req.earshotUser = req.claim.userId;
   };
 
   const forward = async (
@@ -150,12 +199,18 @@ export function makeApp(deps: BffDeps): FastifyInstance {
 
   app.post('/api/v1/auth/register', { schema: { body: registration } }, async (req, reply) => {
     const body = req.body as { email: string; password: string; displayName?: string };
+    if (await tooMuch(reply, [limits.newAccounts(req.ip)])) return reply;
     return open(reply, await deps.identity.register({ ...body, userAgent: ua(req) }), 201);
   });
 
   app.post('/api/v1/auth/login', { schema: { body: credentials } }, async (req, reply) => {
     const { email, password } = req.body as { email: string; password: string };
-    return open(reply, await deps.identity.login({ email, password, userAgent: ua(req) }), 200);
+    // Taken before the password is looked at, or a hundred at once would all be.
+    const guesses = limits.guesses(req.ip, email);
+    if (await tooMuch(reply, guesses)) return reply;
+    const answer = await deps.identity.login({ email, password, userAgent: ua(req) });
+    if (answer.ok) await deps.limiter.giveBack(guesses);
+    return open(reply, answer, 200);
   });
 
   app.post('/api/v1/auth/refresh', async (req, reply) => {
@@ -167,8 +222,9 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     if (!answer.ok) {
       // The session is over however it ended, so the cookie goes. Leaving a
       // dead one behind means the browser keeps presenting it and the client
-      // keeps seeing 401 without understanding why.
-      reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
+      // keeps seeing 401 without understanding why. Identity having a bad moment
+      // is not the end of anybody's session.
+      if (answer.status === 401) reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
       return passThrough(reply, answer);
     }
     return open(reply, answer, 200);
@@ -184,7 +240,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   });
 
   app.get('/api/v1/me', async (req, reply) => {
-    const claim = await identify(req, deps);
+    const { claim } = req;
     if (claim === null) {
       return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
     }
@@ -357,7 +413,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   app.get(
     '/api/v1/search',
     {
-      preValidation: whoIfAnyone,
+      preValidation: [whoIfAnyone, only(limits.searches)],
       schema: {
         querystring: {
           type: 'object',
@@ -406,11 +462,8 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     return (await markLiked(req, [answer.body]))[0];
   });
 
-  app.get('/api/v1/tracks/:trackId/playback', async (req, reply) => {
-    const claim = await identify(req, deps);
-    if (claim === null) {
-      return send(reply, 401, problem(401, 'session_expired', 'Please sign in again'));
-    }
+  const mayPlay = { preValidation: [requireSession, only(limits.tickets)] };
+  app.get('/api/v1/tracks/:trackId/playback', mayPlay, async (req, reply) => {
     const { trackId } = req.params as { trackId: string };
     const answer = await deps.catalog.playback(trackId);
     if (!answer.ok) return passThrough(reply, answer);
@@ -427,7 +480,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
     requireSession,
     forward,
   });
-  registerUploads(app, { catalog: deps.catalog, requireSession, forward });
+  registerUploads(app, { catalog: deps.catalog, requireSession, forward, only });
   registerPlayback(app, { playback: deps.playback, join, requireSession, forward });
 
   /* ── rooms ─────────────────────────────────────────────────────────── */
@@ -442,7 +495,7 @@ export function makeApp(deps: BffDeps): FastifyInstance {
   app.post(
     '/api/v1/rooms',
     {
-      preValidation: requireSession,
+      preValidation: [requireSession, only(limits.newRooms)],
       schema: {
         body: {
           type: 'object',
